@@ -103,6 +103,23 @@ release with the new names it is `reformed-agent-linux-x86_64.tar.gz`:
 gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 ```
 
+### Desktop app
+
+From v0.23.0, download the desktop installer for your platform from
+[Releases](https://github.com/yungSNAT/reformed-agent/releases) and check it
+against `SHA256SUMS`. Use the MSI on Windows x86_64, the DMG on Apple silicon
+or the AppImage on Linux x86_64.
+
+On Linux, the AppImage needs `libxkbcommon-x11` to open a window under X11.
+If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, run
+`sudo apt install libxkbcommon-x11-0`. Then launch the app from the download
+directory.
+
+```bash
+chmod +x reformed-desktop-linux-x86_64.AppImage
+./reformed-desktop-linux-x86_64.AppImage
+```
+
 ### Upgrading an existing install
 
 Before installing the renamed distribution, stop any running gateway with your
@@ -156,8 +173,30 @@ For an older verified archive with a different root executable, pass
 `--archive-member NAME` to the shell installer or `-ArchiveMember NAME.exe`
 to the PowerShell installer. Both install it as `reformed`. Set
 `HERMES_HOME` before requesting setup with an older binary.
-Docker Compose mounts the selected host directory into both services. Select
-an existing directory before running `docker compose up`.
+Docker Compose mounts one existing profile into the gateway. Its dashboard command
+enables the local API before starting that same gateway. Select the profile before
+running `docker compose up`. If an override still declares a separate dashboard,
+[remove that service before upgrading](./docs/security/network-egress-isolation.md#upgrading-an-existing-override).
+
+Stop schedulers sharing a job store and upgrade them together. Older versions
+cannot see scheduled run reservations. If a run was interrupted, check whether
+its work finished before you retry it. If a change was saved locally but the
+managed scheduler could not sync, check the reported job ID before retrying.
+Restart the scheduler after restoring access to the store to reconcile the saved jobs.
+
+For Rust callers, v0.23 adds fields to 3 public structs. Existing saved jobs and
+reports still load. Use `CronJob::new` for a new job, or set `scheduled_claim`
+to `None` and `revision` to `0` in a literal. Reload an existing job before
+editing it. In `TaskResult`, set `turns_reported`, `tokens_reported` and
+`cost_reported` according to which measurements were supplied. In
+`AggregateMetrics`, count those tasks in `tasks_with_tokens` and
+`tasks_with_cost`. Add `..` to patterns that unpack the old fields, for example
+`let CronJob { id, schedule, .. } = job;`.
+
+When registering the cron tool, bind the trusted caller with
+`ScheduledCronjobBackend::new(scheduler).with_creator(owner)`. Build `owner`
+from the caller’s identity and allowed tools at registration. An unbound
+backend can still list jobs but refuses to create one.
 
 If you use ContextLattice, copy the project name from an existing checkpoint
 and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The

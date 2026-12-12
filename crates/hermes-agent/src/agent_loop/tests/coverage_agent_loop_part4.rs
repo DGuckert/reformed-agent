@@ -74,7 +74,9 @@ mod coverage_agent_loop_part4 {
 
             // stream_max_lifetime overflow -> Config error
             let mut life_cfg = base_cfg(home.path());
-            life_cfg.stream_max_lifetime = Some(1.5e19);
+            // Windows Instant accepts a wider range than Unix timespec.
+            let oversized = if cfg!(windows) { f64::MAX } else { 1.5e19 };
+            life_cfg.stream_max_lifetime = Some(oversized);
             let life_agent = AgentLoop::new(
                 life_cfg,
                 Arc::new(ToolRegistry::new()),
@@ -375,7 +377,7 @@ mod coverage_agent_loop_part4 {
             assert!(!del_res.finished_naturally);
 
             let mut cfg_err = base_cfg(home.path());
-            cfg_err.stream_max_lifetime = Some(1.5e19);
+            cfg_err.stream_max_lifetime = Some(f64::MAX);
             let cfg_err_agent = AgentLoop::new(
                 cfg_err,
                 Arc::new(ToolRegistry::new()),

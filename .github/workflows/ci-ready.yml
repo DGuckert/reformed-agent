@@ -240,7 +240,13 @@ jobs:
         timeout-minutes: 3
         env:
           HERMES_TEST_LAUNCHD_LIFECYCLE: '1'
-        run: python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/webhook-launchd.log"
+          python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v 2>&1 | tee "$log"
+          grep -q '^test_installer_starts_restarts_and_stops_both_agents ' "$log"
+          grep -q '^test_rust_listener_restarts_and_queues_signed_deliveries ' "$log"
+          grep -Fxq OK "$log"
       - name: Write guard tests
         run: cargo test --locked -p hermes-tools --lib credential_guard
       # One thread: these tests write scripts and run them, and a fork from a parallel

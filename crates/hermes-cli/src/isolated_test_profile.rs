@@ -76,7 +76,15 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
         .env(CHILD_TEST, test)
         .args(["--exact", test, "--color", "never"]);
     #[cfg(windows)]
-    for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"] {
+    for key in [
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "SystemDrive",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+    ] {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }

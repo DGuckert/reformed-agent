@@ -50,7 +50,39 @@ use serde_json::{json, Map, Value};
 use super::history::{visible_words, MAX_TITLE_CHARS};
 use super::{valid_session_id, Handler, Request, RpcError, INVALID_PARAMS};
 
-pub(super) const METHODS: &[(&str, Handler)] = &[("session.list", |r| Box::pin(list(r)))];
+pub(super) const METHODS: &[(&str, Handler)] = &[
+    ("session.list", |r| Box::pin(list(r))),
+    ("session.most_recent", |r| Box::pin(most_recent(r))),
+];
+
+async fn read_sessions(
+    method: &'static str,
+    read: impl FnOnce() -> Result<Value, RpcError> + Send + 'static,
+) -> Result<Value, RpcError> {
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|_| (READ_FAILED, format!("{method} stopped unexpectedly")))?
+}
+
+async fn most_recent(req: Request) -> Result<Value, RpcError> {
+    tokio::task::yield_now().await;
+    let Request { chat, conn, .. } = req;
+    read_sessions("session.most_recent", move || {
+        let allowed = conn.auth_gate.caller().allowed_sessions.as_ref();
+        let id = SessionPersistence::new(chat.home())
+            .most_recent_interactive_session(|id| {
+                valid_session_id(id) && allowed.is_none_or(|ids| ids.contains(id))
+            })
+            .map_err(|_| {
+                (
+                    READ_FAILED,
+                    "the sessions database cannot be read".to_string(),
+                )
+            })?;
+        Ok(json!({"session_id": id}))
+    })
+    .await
+}
 
 /// Upstream's code for a read that stopped unexpectedly or a store that cannot be read.
 const READ_FAILED: i64 = 5000;
@@ -67,7 +99,7 @@ async fn list(req: Request) -> Result<Value, RpcError> {
     let gate = conn.auth_gate;
     let limit = count(&params, "limit", DEFAULT_LIMIT, 1, "a positive integer")?.min(MAX_LIMIT);
     let offset = count(&params, "offset", 0, 0, "a non-negative integer")?;
-    tokio::task::spawn_blocking(move || {
+    read_sessions("session.list", move || {
         page(
             chat.home(),
             limit,
@@ -76,7 +108,6 @@ async fn list(req: Request) -> Result<Value, RpcError> {
         )
     })
     .await
-    .unwrap_or_else(|_| Err((READ_FAILED, "session.list stopped unexpectedly".into())))
 }
 
 /// A count parameter: absent or null is `default`; anything else must be an integer of at

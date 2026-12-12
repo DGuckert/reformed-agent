@@ -1849,7 +1849,7 @@ mod tests {
         )
         .unwrap();
 
-        let expected = work.path().join("relative/notes.txt");
+        let expected = work.path().join("relative").join("notes.txt");
         assert_eq!(backend.1.lock().unwrap().as_deref(), expected.to_str());
     }
 

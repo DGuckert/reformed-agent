@@ -335,13 +335,18 @@ const AREAS: &[&[(&str, Handler)]] = &[
     crate::config_get::METHODS,
 ];
 
-#[cfg(test)]
-pub(crate) fn all_registered_method_names() -> Vec<&'static str> {
-    AREAS
+/// The dispatch table for this wire. Individual calls still require authorisation.
+pub(crate) fn registered_method_names(canonical: bool) -> Vec<&'static str> {
+    let mut names: Vec<_> = AREAS
         .iter()
-        .flat_map(|area| area.iter().map(|(name, _)| *name))
-        .chain(canonical::METHODS.iter().map(|(name, _)| *name))
-        .collect()
+        .copied()
+        .chain(canonical.then_some(canonical::METHODS))
+        .flatten()
+        .map(|(name, _)| *name)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// The methods served on both wires.

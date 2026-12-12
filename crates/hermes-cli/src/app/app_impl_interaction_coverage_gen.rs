@@ -384,7 +384,8 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
     app.set_stream_handle(Some(StreamHandle::from(tx)));
 
     // Block session persistence so apply_agent_result_and_persist logs warning (826 & quorum_fanout:323).
-    std::fs::remove_file(app.state_root.join("sessions.db")).ok();
+    // A live SQLite connection keeps the existing file open on Windows.
+    app.state_root = app.state_root.join("blocked-autosave");
     std::fs::create_dir_all(app.state_root.join("sessions.db")).unwrap();
 
     // Pending agent seed dispatched after slash command (59 & 97) + forced preflight auth refresh + autosave warn (826).
@@ -540,7 +541,9 @@ async fn rebuild_panic_recovery_and_autosave_skip_paths() {
     std::fs::write(blocked_snapshots.path().join("sessions"), b"not-a-dir").unwrap();
     app.state_root = blocked_snapshots.path().to_path_buf();
     let compressed = [vec![hermes_core::Message::user("compressed turn")]];
-    assert!(app.persist_compressed_session_snapshot(&compressed).is_err());
+    assert!(app
+        .persist_compressed_session_snapshot(&compressed)
+        .is_err());
     let warn_subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .with_writer(std::io::sink)

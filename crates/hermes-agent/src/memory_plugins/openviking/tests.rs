@@ -1105,7 +1105,7 @@ fn add_resource_payload_uploads_existing_local_file_and_file_uri() {
     assert_eq!(body["source_name"], "sample file.md");
     assert_eq!(upload.as_deref(), Some(sample.as_path()));
 
-    let uri = format!("file://{}", sample.to_string_lossy().replace(' ', "%20"));
+    let uri = url::Url::from_file_path(&sample).unwrap().to_string();
     let (body, upload) = add_resource_payload_for_source(&uri, &json!({"reason": "file uri"}))
         .expect("file uri payload");
     assert_eq!(body["source_name"], "sample file.md");

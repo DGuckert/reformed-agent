@@ -66,7 +66,12 @@ pub fn wire_gateway_messaging_backend(tool_registry: &Arc<ToolRegistry>, gateway
     );
 }
 
-/// Replace `cronjob` signal backend with a live scheduler-backed backend.
+/// Snapshot the same authorised tool scope as direct local CLI creation.
+pub fn local_cron_owner(cfg: &GatewayConfig) -> hermes_cron::CronJobOwner {
+    hermes_cron::CronJobOwner::local_cli(hermes_cron::configured_cron_tool_scope(cfg))
+}
+
+/// A shared gateway registry cannot assign a local identity to remote callers.
 pub fn wire_cron_scheduler_backend(
     tool_registry: &Arc<ToolRegistry>,
     scheduler: Arc<CronScheduler>,
@@ -592,7 +597,11 @@ mod tests {
         let scheduler = Arc::new(CronScheduler::new(persistence, runner));
 
         let registry = Arc::new(ToolRegistry::new());
-        wire_cron_scheduler_backend(&registry, scheduler);
+        register_cronjob_tool(
+            &registry,
+            ScheduledCronjobBackend::new(scheduler)
+                .with_creator(local_cron_owner(&hermes_config::GatewayConfig::default())),
+        );
 
         let create = registry
             .dispatch_async(

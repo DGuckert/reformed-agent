@@ -189,6 +189,38 @@ fn assert_callback_response(mut client: std::net::TcpStream, status: &str, body:
 }
 
 #[test]
+fn callback_waits_for_a_request_after_the_connection_opens() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    // An abandoned request must not consume the callback.
+    let mut abandoned = std::net::TcpStream::connect(addr).unwrap();
+    write!(abandoned, "GET {GEMINI_CALLBACK_PATH}?state=fixture&code=partial").unwrap();
+    abandoned.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    let worker = std::thread::spawn(move || {
+        wait_for_gemini_oauth_callback(&listener, "fixture", 5)
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    client.write_all(b"GET ").unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    write!(client, "{GEMINI_CALLBACK_PATH}?state=fixture").unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    write!(client, "&code=ready HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    assert_eq!(worker.join().unwrap().unwrap().as_deref(), Some("ready"));
+}
+
+#[test]
+fn callback_skips_an_idle_connection_before_the_overall_deadline() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let _idle = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _ready = queue_callback(&listener, &format!("{GEMINI_CALLBACK_PATH}?state=fixture&code=ready"));
+    assert_eq!(
+        wait_for_gemini_oauth_callback(&listener, "fixture", 5).unwrap().as_deref(),
+        Some("ready")
+    );
+}
+
+#[test]
 fn callback_ignores_unusable_requests_until_a_valid_code_arrives() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback callback");
     let invalid = queue_callback(&listener, ":not-a-port");

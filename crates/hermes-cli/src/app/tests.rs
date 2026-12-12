@@ -991,6 +991,7 @@ mod tests {
         server.verify().await;
     }
 
+    #[cfg(unix)]
     fn restrict_auth_fixture_to_loopback() {
         for proxy in ["HTTP_PROXY", "HTTPS_PROXY"] {
             std::env::set_var(proxy, "http://127.0.0.1:1");

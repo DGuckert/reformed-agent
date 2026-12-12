@@ -663,6 +663,22 @@ mod matrix_plat_b_tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_reaps_a_running_bridge_child() {
+        // Keep the child's input open so it waits until the bridge stops it.
+        let mut child = Command::new("cmd.exe")
+            .args(["/D", "/Q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .suppress_windows_console()
+            .spawn()
+            .unwrap();
+        assert!(MatrixAdapter::kill_process_tree(&mut child));
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
     #[test]
     fn join_worker_bounded_joins_fast_and_detaches_blocked() {
         let (fast_tx, fast_rx) = std::sync::mpsc::channel();

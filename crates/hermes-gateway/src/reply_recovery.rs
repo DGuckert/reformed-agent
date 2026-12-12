@@ -196,13 +196,10 @@ fn private_dir_with_create(
         tracing::debug!(path = %dir.display(), "pending reply dir is not a directory");
         return false;
     }
-    #[cfg(unix)]
     if let Err(e) = chmod(dir, 0o700) {
         tracing::warn!(error = %e, path = %dir.display(), "pending reply dir chmod failed");
         return false;
     }
-    #[cfg(not(unix))]
-    let _ = chmod;
     true
 }
 
@@ -245,7 +242,6 @@ fn lock_dir_with(
             return None;
         }
     };
-    #[cfg(unix)]
     if let Err(e) = chmod(&path, 0o600) {
         tracing::warn!(error = %e, path = %path.display(), "pending reply lock chmod failed");
         return None;
@@ -320,10 +316,7 @@ fn write_at_with_nonce(
         return false;
     };
     let result = (|| -> std::io::Result<()> {
-        #[cfg(unix)]
         chmod(&tmp_path, 0o600)?;
-        #[cfg(not(unix))]
-        let _ = chmod;
         use std::io::Write;
         file.write_all(&body)?;
         file.sync_all()?;

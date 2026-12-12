@@ -692,6 +692,12 @@ fn collect_memory_provider_external_backup_files(
         .into_iter()
         .flat_map(|provider| provider.backup_paths())
         .collect();
+    // Windows resolves the account's known folder independently of the
+    // test's HOME. Rebase provider declarations before any file lookup.
+    #[cfg(all(test, windows))]
+    let declared_paths = declared_paths
+        .into_iter()
+        .filter_map(|path| Some(home_dir.join(path.strip_prefix(dirs::home_dir()?).ok()?)));
     collect_external_backup_files_from_paths(declared_paths, hermes_dir, home_dir)
 }
 
@@ -857,7 +863,7 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
         let mut tar = tar::Builder::new(enc);
         append_home(&mut tar, &hermes_dir)
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
-        let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let home_dir = crate::account_home().unwrap_or_else(|| PathBuf::from("."));
         let external_files = collect_memory_provider_external_backup_files(&hermes_dir, &home_dir);
         for (file, archive_path) in &external_files {
             tar.append_path_with_name(file, archive_path)
@@ -911,7 +917,7 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
         })?;
         let dec = flate2::read::GzDecoder::new(file);
         let mut archive = tar::Archive::new(dec);
-        let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let home_dir = crate::account_home().unwrap_or_else(|| PathBuf::from("."));
         restore_backup_archive(&mut archive, &restore_dir, &home_dir)
     })
     .await

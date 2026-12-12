@@ -303,17 +303,7 @@ fn case_insensitive_volume_skips_uppercase_manifest_entries_and_scans_file() {
 }
 
 #[cfg(windows)]
-fn make_junction(link: &std::path::Path, target: &std::path::Path) {
-    use hermes_core::subprocess::CommandNoWindowExt;
-    let status = std::process::Command::new("cmd")
-        .suppress_windows_console()
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .status()
-        .unwrap();
-    assert!(status.success(), "mklink /J failed: {status}");
-}
+use crate::source_tree::tests::make_junction;
 
 #[cfg(windows)]
 #[test]

@@ -642,6 +642,7 @@ mod coverage_gen_commands_command_dispatch_model_quick_dispatch;
 
 #[cfg(test)]
 mod quick_dispatch_extra_cov_tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]

@@ -46,3 +46,4 @@ http-body-util = "0.1"
 tracing-subscriber = { workspace = true }
 tempfile = "3"
 aws-lc-rs = "1"
+pkcs8 = "0.11"

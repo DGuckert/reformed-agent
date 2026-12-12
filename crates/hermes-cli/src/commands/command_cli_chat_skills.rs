@@ -215,7 +215,8 @@ pub async fn handle_cli_chat(
             .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
         // An agent job runs its own loop, which the run limits do not count, so under either flag
         // no due job is polled and the tool's `run` is refused.
-        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler));
+        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler))
+            .with_creator(crate::runtime_tool_wiring::local_cron_owner(&config));
         let cron_backend = if run_limits.any() {
             cron_backend.refusing_run(
                 "`run` is refused under --max-turns or --max-cost: an agent job runs its own \

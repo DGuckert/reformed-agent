@@ -29,8 +29,15 @@ struct Uncovered<'a> {
     reason: &'a str,
 }
 
+struct CiCheck<'a> {
+    id: &'a str,
+    workflow: &'a str,
+    test: &'a str,
+}
+
 struct Registry<'a> {
     required: Vec<Required<'a>>,
+    ci_required: Vec<CiCheck<'a>>,
     uncovered: Vec<Uncovered<'a>>,
 }
 
@@ -77,6 +84,7 @@ fn registry(document: &Py) -> Result<Registry<'_>, String> {
     let mut tests = BTreeSet::new();
     let mut result = Registry {
         required: Vec::new(),
+        ci_required: Vec::new(),
         uncovered: Vec::new(),
     };
     for entry in required {
@@ -100,6 +108,16 @@ fn registry(document: &Py) -> Result<Registry<'_>, String> {
             ));
         }
         result.required.push(Required { id, package, test });
+    }
+    if document.get("ci_required").is_some() {
+        for entry in entries(document, "ci_required")? {
+            let (id, _) = id_and_reason(entry, &mut ids)?;
+            result.ci_required.push(CiCheck {
+                id,
+                workflow: field(entry, "workflow", id)?,
+                test: field(entry, "test", id)?,
+            });
+        }
     }
     for entry in entries(document, "uncovered")? {
         let (id, reason) = id_and_reason(entry, &mut ids)?;
@@ -204,6 +222,12 @@ pub fn run(args: ForkCarryArgs) -> Result<i32, String> {
     for gap in &registry.uncovered {
         println!("- UNCOVERED {}: {}", gap.id, gap.reason);
     }
+    for check in &registry.ci_required {
+        println!(
+            "- CI REQUIRED {} ({} {}, not run locally)",
+            check.id, check.workflow, check.test
+        );
+    }
     println!(
         "\n{passed}/{} required contracts passed. {} known gaps.",
         registry.required.len(),
@@ -256,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_keeps_required_contracts_and_explicit_gaps() {
+    fn registry_maps_library_and_ci_contracts() {
         let json = include_str!("../../../docs/parity/fork-carry-contracts.v1.json");
         let parsed = py::loads(json).unwrap();
         let registry = registry(&parsed).unwrap();
@@ -264,10 +288,28 @@ mod tests {
             .required
             .iter()
             .any(|entry| entry.id == "carry-replay-hash-chain"));
-        assert!(registry
-            .uncovered
-            .iter()
-            .any(|entry| entry.id == "carry-launchd-webhook-lifecycle"));
+        let workflows = [
+            ("ci.yml", include_str!("../../../.github/workflows/ci.yml")),
+            (
+                "ci-ready.yml",
+                include_str!("../../../.github/workflows/ci-ready.yml"),
+            ),
+        ];
+        for check in &registry.ci_required {
+            assert!(
+                workflows
+                    .iter()
+                    .any(|(name, yaml)| *name == check.workflow && yaml.contains(check.test)),
+                "{}",
+                check.id
+            );
+        }
+        for id in [
+            "carry-webhook-queue-backends",
+            "carry-launchd-webhook-lifecycle",
+        ] {
+            assert!(registry.ci_required.iter().any(|check| check.id == id));
+        }
     }
 
     #[test]
@@ -280,6 +322,9 @@ mod tests {
             ],
             "uncovered": []
         }"#;
+        let legacy = json.replacen("module::test", "module::first", 1);
+        let old = py::loads(&legacy).unwrap();
+        assert!(registry(&old).unwrap().ci_required.is_empty());
         let document = py::loads(json).unwrap();
         assert!(registry(&document)
             .err()

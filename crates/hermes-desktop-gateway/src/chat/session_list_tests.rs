@@ -5,6 +5,19 @@ use serde_json::Map;
 use super::super::{Chat, Conn, Origin, Request};
 use super::list;
 
+#[tokio::test]
+async fn a_panicked_reader_reports_the_method_without_disclosing_its_payload() {
+    for method in ["session.list", "session.most_recent"] {
+        let error = super::read_sessions(method, || panic!("internal database detail"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            (super::READ_FAILED, format!("{method} stopped unexpectedly"))
+        );
+    }
+}
+
 #[test]
 fn restricted_listing_reaches_a_session_after_a_whole_page_of_hidden_rows() {
     let home = tempfile::tempdir().unwrap();

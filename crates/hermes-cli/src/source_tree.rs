@@ -31,6 +31,20 @@ pub(crate) struct SourceDir {
     path: PathBuf,
 }
 
+pub(crate) fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 impl SourceDir {
     /// Opens the folder `path`, following it when it is a link: the root of
     /// a read is a folder the user named or their own.
@@ -80,11 +94,7 @@ impl SourceDir {
                 Err(err) => return Err(err.into()),
             }
             #[cfg(test)]
-            tests::BETWEEN.with(|between| {
-                if let Some(between) = &*between.borrow() {
-                    between(name);
-                }
-            });
+            tests::before_open(name);
             let flags = OFlags::RDONLY
                 | OFlags::NOFOLLOW
                 | OFlags::NONBLOCK
@@ -115,7 +125,9 @@ impl SourceDir {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(err) => return Err(err),
             };
-            Ok(Some(if meta.file_type().is_symlink() {
+            #[cfg(test)]
+            tests::before_open(name);
+            Ok(Some(if is_symlink_or_reparse(&meta) {
                 Entry::Link
             } else if meta.is_dir() {
                 Entry::Dir(Self { path })
@@ -274,7 +286,7 @@ impl Tree {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
@@ -285,6 +297,48 @@ pub(crate) mod tests {
         /// Runs between an entry's classing and its open, so a test can
         /// change the entry in between.
         pub(crate) static BETWEEN: RefCell<Hook> = RefCell::new(None);
+    }
+
+    pub(super) fn before_open(name: &OsStr) {
+        BETWEEN.with(|between| {
+            if let Some(between) = &*between.borrow() {
+                between(name);
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn make_junction(link: &Path, target: &Path) {
+        use hermes_core::subprocess::CommandNoWindowExt;
+        let status = std::process::Command::new("cmd")
+            .suppress_windows_console()
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed: {status}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junctions_are_links_and_unreadable_entries_are_errors() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        make_junction(&tmp.path().join("link"), &folder);
+        let dir = SourceDir::open(tmp.path()).unwrap();
+        assert!(matches!(dir.entry("link").unwrap(), Some(Entry::Link)));
+        assert!(dir.entry("bad\0name").is_err());
+
+        let file = tmp.path().join("busy");
+        std::fs::write(&file, "busy").unwrap();
+        assert!(SourceDir::open(&file).is_err());
+        let _locked = File::options().read(true).share_mode(0).open(file).unwrap();
+        assert!(dir.entry("busy").is_err());
     }
 
     #[test]
@@ -307,6 +361,7 @@ pub(crate) mod tests {
         assert!(dir.entry("SKILL.md").unwrap().is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn socket_or_fifo_swapped_in_between_class_and_open_becomes_other() {
         let tmp = tempfile::tempdir().unwrap();

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -62,10 +62,7 @@ fn generate_rsa2048_pair(kid: &str) -> (EncodingKey, Value) {
 
     let pair = RsaKeyPair::generate(KeySize::Rsa2048).expect("generate RSA-2048 key");
     let der: Pkcs8V1Der<'static> = pair.as_der().expect("export RSA PKCS#8 DER");
-    let pem = format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        STANDARD.encode(der.as_ref())
-    );
+    let info = pkcs8::PrivateKeyInfoRef::try_from(der.as_ref()).expect("read generated RSA key");
     let pk = pair.public_key();
     let jwk = json!({
         "kty": "RSA",
@@ -76,10 +73,7 @@ fn generate_rsa2048_pair(kid: &str) -> (EncodingKey, Value) {
         "n": URL_SAFE_NO_PAD.encode(pk.modulus().big_endian_without_leading_zero()),
         "e": URL_SAFE_NO_PAD.encode(pk.exponent().big_endian_without_leading_zero()),
     });
-    (
-        EncodingKey::from_rsa_pem(pem.as_bytes()).expect("parse RSA PEM"),
-        jwk,
-    )
+    (EncodingKey::from_rsa_der(info.private_key.as_bytes()), jwk)
 }
 
 fn rsa_jwk(kid: &str, extra: Value) -> Value {

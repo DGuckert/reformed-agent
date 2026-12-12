@@ -251,7 +251,7 @@ async fn pause_and_resume_serialize_persistence_against_removal_and_updates() {
     assert!(scheduler.get_job(&id_resume).await.is_none());
     assert!(persistence.load_jobs().await.expect("load jobs").is_empty());
 
-    // 3. Pause vs conflicting update: update waits for pause save so paused state never overwrites it.
+    // A stale edit waits for the pause and cannot silently reactivate the job.
     persistence.gate_all_saves.store(false, Ordering::SeqCst);
     let id_update = scheduler
         .create_job(due_test_job("original prompt"))
@@ -290,14 +290,14 @@ async fn pause_and_resume_serialize_persistence_against_removal_and_updates() {
     tokio::time::timeout(StdDuration::from_secs(2), update_fut)
         .await
         .expect("update after pause timed out")
-        .expect("update after pause");
+        .expect_err("a stale update must not undo a pause");
 
     let mem_job = scheduler
         .get_job(&id_update)
         .await
         .expect("updated job in memory");
-    assert_eq!(mem_job.prompt, "updated prompt");
-    assert_eq!(mem_job.status, JobStatus::Active);
+    assert_eq!(mem_job.prompt, "original prompt");
+    assert_eq!(mem_job.status, JobStatus::Paused);
     let disk_jobs = persistence.load_jobs().await.expect("load updated jobs");
     assert_eq!(disk_jobs, vec![mem_job]);
 }
@@ -345,7 +345,9 @@ async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resum
     );
 
     let pause_task = {
-        let scheduler = scheduler.clone();
+        let scheduler = CronScheduler::new_with_executor_and_managed_provider(
+            persistence.clone(), executor.clone(), Some(provider.clone()),
+        );
         let id = id.clone();
         tokio::spawn(async move { scheduler.pause_job(&id).await })
     };
@@ -376,7 +378,7 @@ async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resum
         .await
         .expect("pause job");
     wait_for("managed run cleared", || async {
-        !scheduler.running_job_ids.lock().await.contains(&id)
+        !scheduler.running_job_ids.lock().unwrap().contains(&id)
     })
     .await;
 
@@ -520,7 +522,7 @@ async fn cron_completion_reports_failures_and_persists_manual_recovery() {
     assert!(!scheduled_error.ok);
     assert_eq!(scheduled_error.error.as_deref(), Some(execution_error));
     tokio::time::timeout(StdDuration::from_secs(5), async {
-        while scheduler.running_job_ids.lock().await.contains(&id) {
+        while scheduler.running_job_ids.lock().unwrap().contains(&id) {
             sleep(StdDuration::from_millis(5)).await;
         }
     })

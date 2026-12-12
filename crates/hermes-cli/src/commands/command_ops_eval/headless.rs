@@ -155,16 +155,16 @@ mod headless_report_tests {
         let _lock = crate::test_env_lock::lock_async().await;
         let repo = tempfile::tempdir().expect("repo");
         let marker = repo.path().join("rolled-back");
-        let rollback = format!("touch '{}'", marker.display());
+        let rollback = "touch rolled-back";
         let report = repo.path().join("out/slo.json");
 
-        let violated = run_slo_rollback_cli(slo(repo.path(), "true", &rollback, false, &report))
+        let violated = run_slo_rollback_cli(slo(repo.path(), "true", rollback, false, &report))
             .await
             .expect("pass");
         assert!(!violated);
         assert!(!marker.exists());
 
-        let violated = run_slo_rollback_cli(slo(repo.path(), "false", &rollback, true, &report))
+        let violated = run_slo_rollback_cli(slo(repo.path(), "false", rollback, true, &report))
             .await
             .expect("dry run");
         assert!(violated);
@@ -173,7 +173,7 @@ mod headless_report_tests {
             serde_json::from_str(&std::fs::read_to_string(&report).expect("report")).expect("json");
         assert_eq!(written["rollback"]["reason"], "dry_run");
 
-        let violated = run_slo_rollback_cli(slo(repo.path(), "false", &rollback, false, &report))
+        let violated = run_slo_rollback_cli(slo(repo.path(), "false", rollback, false, &report))
             .await
             .expect("rollback");
         assert!(violated);

@@ -206,7 +206,16 @@ impl App {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    fn objective_pid_is_alive(pid: u32) -> bool {
+        use winsafe::{co, prelude::*, HPROCESS};
+
+        HPROCESS::OpenProcess(co::PROCESS::SYNCHRONIZE, false, pid)
+            .and_then(|process| process.WaitForSingleObject(Some(0)))
+            .is_ok_and(|status| status == co::WAIT::TIMEOUT)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn objective_pid_is_alive(_pid: u32) -> bool {
         false
     }

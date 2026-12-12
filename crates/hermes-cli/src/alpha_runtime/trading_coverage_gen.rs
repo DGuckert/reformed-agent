@@ -382,6 +382,8 @@ fn trading_refresh_env_and_canary_branches() {
             .args(["--exact", &test])
             .env(CHILD, "1")
             .env("HERMES_HOME", sandbox.path().join(".hermes"))
+            .env("TMP", sandbox.path())
+            .env("TEMP", sandbox.path())
             .env("HERMES_ALPHA_TRADING_PROJECTS", "/tmp/proj-a: :/tmp/proj-b")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", sandbox.path().join("gitconfig"));

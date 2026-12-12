@@ -784,7 +784,8 @@ fn maybe_nous_401_diagnostic_returns_hint_for_nous_auth_failures() {
     assert!(diag.contains("Nous 401 — Portal authentication failed."));
     assert!(diag.contains("hermes auth add nous"));
     assert!(diag.contains("portal.nousresearch.com"));
-    assert!(diag.contains("/tmp/hermes-home/auth.json"));
+    let path = std::path::Path::new("/tmp/hermes-home").join("auth.json");
+    assert!(diag.contains(path.to_str().unwrap()));
 }
 
 #[test]

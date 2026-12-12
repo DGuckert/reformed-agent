@@ -1298,13 +1298,18 @@ mod tests {
             home.path().join("rel.jsonl")
         );
 
-        // verify_replay_log stat error (non-NotFound): parent is a regular file.
+        // Windows reports a missing path here. Unix reports a non-directory.
         let regular_file = home.path().join("not_a_dir");
         std::fs::write(&regular_file, "x").unwrap();
-        assert!(matches!(
-            verify_replay_log(&regular_file.join("child.jsonl")),
-            Err(ToolError::ExecutionFailed(m)) if m.starts_with("stat ")
-        ));
+        let result = verify_replay_log(&regular_file.join("child.jsonl"));
+        if cfg!(windows) {
+            assert!(!result.unwrap().exists);
+        } else {
+            assert!(matches!(
+                result,
+                Err(ToolError::ExecutionFailed(m)) if m.starts_with("stat ")
+            ));
+        }
 
         // export_rows with empty path (parent() == None) fails safely on write.
         assert!(export_rows(&home.path().join("missing.jsonl"), Path::new(""), 5).is_err());

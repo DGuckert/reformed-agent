@@ -68,11 +68,14 @@ pub fn archive_pointer(content: &str) -> Option<&str> {
         return None;
     }
     let path = content.rsplit_once(ARCHIVE_POINTER_SEP)?.1.trim();
+    is_archive(path).then_some(path)
+}
+
+pub(super) fn is_archive(path: &str) -> bool {
     let file = Path::new(path);
-    let in_archive = file.is_absolute()
+    file.is_absolute()
         && file.parent().is_some_and(is_real_archive_dir)
-        && fs::symlink_metadata(file).is_ok_and(|m| m.is_file());
-    in_archive.then_some(path)
+        && fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
 }
 
 /// True when `dir` is `cache/pruned` and resolves to that folder inside its

@@ -757,6 +757,7 @@ async fn session(
             "skin": {},
             "change_events": false,
             "replay_epoch": chat.replay_epoch(),
+            "supported_methods": chat::registered_method_names(canonical),
         }},
     });
     if canonical {

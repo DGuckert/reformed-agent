@@ -221,6 +221,10 @@ mod tests {
                 "id": "carry-draft", "behaviour": "Keeps the draft",
                 "package": "carry-fixture", "test": test
             }],
+            "ci_required": [{
+                "id": "carry-native", "behaviour": "Native lifecycle",
+                "workflow": "ci-ready.yml", "test": "test_lifecycle"
+            }],
             "uncovered": [{"id": "carry-preview", "behaviour": "Preview still needs a test"}]
         });
         fs::write(&registry, document.to_string()).unwrap();
@@ -236,6 +240,8 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         assert_exit(output, code, expected);
         assert!(stdout.contains(expected), "{stdout}");
+        assert!(stdout
+            .contains("- CI REQUIRED carry-native (ci-ready.yml test_lifecycle, not run locally)"));
         assert!(stdout.contains("- UNCOVERED carry-preview: Preview still needs a test"));
         let passed = i32::from(code == 0);
         assert!(stdout.contains(&format!(
@@ -434,6 +440,15 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
         "rationale": "Synthetic divergence evidence",
         "path_prefixes": ["sample.rs"]
     });
+    let mut due = reviewed.clone();
+    due["review_date"] = json!(jiff::Zoned::now().date().tomorrow().unwrap().to_string());
+    fs::write(&registry, json!({"items": [due]}).to_string()).unwrap();
+    let upcoming = invoke("HEAD", &["--check", "--no-fetch"]);
+    assert!(
+        String::from_utf8_lossy(&upcoming.stderr).contains("divergence active is due for review")
+    );
+    assert_exit(upcoming, 0, "advance notice is not an overdue warning");
+
     let mut overdue = reviewed.clone();
     overdue["id"] = json!("overdue");
     overdue["review_date"] = json!("2000-01-01");

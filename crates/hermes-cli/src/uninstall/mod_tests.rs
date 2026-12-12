@@ -1,6 +1,70 @@
 use super::*;
 use std::ffi::OsStr;
 
+#[cfg(windows)]
+#[test]
+fn windows_uninstall_preview_preserves_a_marked_home_and_rejects_system_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join(".reformed-agent");
+    fs::create_dir(&home).unwrap();
+    create_install_marker_exclusive(&home).unwrap();
+    fs::write(home.join("notes.txt"), "keep").unwrap();
+    let preview = uninstall_home_with_options(&home, UninstallOptions::default()).unwrap();
+    assert!(preview.contains("would"), "{preview}");
+    assert_eq!(fs::read_to_string(home.join("notes.txt")).unwrap(), "keep");
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    assert!(safety::is_protected_system_path(&system).unwrap());
+    assert!(safety::is_protected_system_path(system.ancestors().last().unwrap()).unwrap());
+    assert!(!safety::is_protected_system_path(&home).unwrap());
+
+    let _lock = crate::test_env_lock::lock();
+    let _restore = crate::test_env_lock::EnvGuard::capture(&["ProgramData"]);
+    std::env::remove_var("ProgramData");
+    assert!(!safety::is_protected_system_path(&home).unwrap());
+    std::env::set_var("ProgramData", "   ");
+    assert!(!safety::is_protected_system_path(&home).unwrap());
+    std::env::set_var("ProgramData", dir.path());
+    assert!(safety::is_protected_system_path(&home).unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_uninstall_removes_a_junction_without_touching_its_target() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(".reformed-agent");
+    fs::create_dir(&home).unwrap();
+    create_install_marker_exclusive(&home).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let notes = other.path().join("notes.txt");
+    fs::write(&notes, "keep").unwrap();
+    let link = home.join("cache");
+    crate::source_tree::tests::make_junction(&link, other.path());
+
+    let options = UninstallOptions {
+        yes: true,
+        ..Default::default()
+    };
+    let locked = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&link)
+        .unwrap();
+    let err = uninstall_home_with_options(&home, options).unwrap_err();
+    assert!(matches!(err, AgentError::Io(ref message) if message.contains("cache")));
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "keep");
+    drop(locked);
+
+    uninstall_home_with_options(&home, options).unwrap();
+    assert!(!link.try_exists().unwrap());
+    assert_eq!(fs::read_to_string(notes).unwrap(), "keep");
+}
+
 #[test]
 fn remove_entry_no_follow_refuses_out_of_boundary_missing_depth_and_nested_mount() {
     let dir = tempfile::tempdir().unwrap();
