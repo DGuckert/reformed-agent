@@ -1,0 +1,43 @@
+# Saved chats in Reformed Agent Desktop
+
+Open **Chats** to find a conversation in the current profile. The list includes
+saved desktop, CLI and TUI chats. These controls need a desktop and gateway
+built from this revision.
+
+## Find and continue a chat
+
+1. Enter part of a title, the first message preview or a project name in
+   **Search**. Select **Find** or press Enter. Search includes chats beyond the
+   first page. It does not search the full transcript.
+2. Select **Open** beside a result. Wait for the current turn to finish and
+   send or clear any draft before switching.
+3. Send your next message to continue that chat, or select **Chats** then
+   **New chat** to start again.
+
+If the gateway only supports the older chat list, search filters the loaded
+page. Select **Load more chats** to include older conversations.
+
+## Try another answer from an earlier reply
+
+Select **Branch** beside the original chat. Choose **Branch at reply** under
+the answer you want to keep. The new chat includes that reply and the history
+up to it. Later turns stay in the original. Opening the branch sends no prompt
+and runs no tools. Each chat keeps its own later turns.
+
+If the window loses the confirmation, select **Retry branch** in the same
+window. It checks for the saved copy first, even if you have since continued
+the original. After closing the window, check **Chats** for an existing
+branch before making another copy.
+
+## Group chats by project
+
+Select **Project** beside a chat, enter a name or choose an existing project,
+then select **Save project**. Use the project filter to see its chats. Choose
+**Unassigned** to see chats without a project.
+
+A branch starts in the original chat's project. Moving either chat later
+leaves the other where it was. **Remove from project** keeps the chat. The
+project disappears from the list when its last chat leaves.
+
+Projects are labels within the profile. Changing a label leaves the working
+folder, tool settings and file access unchanged.
