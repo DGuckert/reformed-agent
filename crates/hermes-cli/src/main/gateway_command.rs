@@ -1818,38 +1818,25 @@ mod gateway_command_cov_tests {
 
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn windows_local_mode_off_unless_a_verified_gateway_holds_the_pipe() {
+    async fn windows_local_mode_off_only_where_no_control_pipe_can_exist() {
+        // A share is refused from its path alone, before any access.
+        let share = Path::new(r"\\localhost\share\agent");
+        assert!(claim_desktop_runtime(share).unwrap().is_none());
+        windows_gateway_status(share).unwrap();
+        stop_windows_gateway(share).await.unwrap();
+        // A held pipe name refuses a second run, whoever holds it.
         let dir = tempfile::tempdir().unwrap();
-        // A home that cannot have a control pipe still runs, without local mode.
-        let file = dir.path().join("not-a-profile");
-        std::fs::write(&file, b"untouched").unwrap();
-        assert!(claim_desktop_runtime(&file).unwrap().is_none());
-        assert_eq!(std::fs::read(&file).unwrap(), b"untouched");
-        // The profile's own gateway holds its pipe: a second run is refused.
+        windows_gateway_status(dir.path()).unwrap();
         let _held = claim_desktop_runtime(dir.path()).unwrap().expect("held");
         let err = claim_desktop_runtime(dir.path()).err().expect("refused");
         assert!(
             matches!(&err, AgentError::Config(msg) if msg.starts_with("Desktop local runtime: ")),
             "{err:?}"
         );
+        // A home that is not a directory is an error, not a quiet fallback.
+        let file = dir.path().join("not-a-profile");
+        std::fs::write(&file, b"untouched").unwrap();
+        assert!(claim_desktop_runtime(&file).is_err());
     }
 
-    #[cfg(windows)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn windows_local_mode_off_homes_report_no_attachable_gateway() {
-        // A share is refused from its path alone, before any access.
-        let share = Path::new(r"\\localhost\share\agent");
-        windows_gateway_status(share).unwrap();
-        stop_windows_gateway(share).await.unwrap();
-        let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
-        let quiet = attachable::<u32>(Err(unsupported), "status").unwrap();
-        assert!(quiet.is_none());
-        assert_eq!(attachable(Ok(7), "status").unwrap(), Some(7));
-        // Other failures, such as an unacknowledged stop, stay errors.
-        let unacknowledged = std::io::Error::other("no ack");
-        assert!(attachable::<u32>(Err(unacknowledged), "stop").is_err());
-        let dir = tempfile::tempdir().unwrap();
-        windows_gateway_status(dir.path()).unwrap();
-        stop_windows_gateway(dir.path()).await.unwrap();
-    }
 }

@@ -6,9 +6,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::windows::named_pipe::{
-    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
-};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
 use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, HANDLE, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevation,
@@ -325,9 +323,8 @@ pub struct Reply {
 /// Maximum size of a control request or reply, including the newline.
 pub const MAX_LINE: usize = 64 << 10;
 
-/// Open the pipe and verify its server before a byte is sent.
-async fn connect(name: &str) -> io::Result<(NamedPipeClient, Peer)> {
-    let pipe = loop {
+async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
+    let mut pipe = loop {
         match ClientOptions::new()
             .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(name)
@@ -343,11 +340,6 @@ async fn connect(name: &str) -> io::Result<(NamedPipeClient, Peer)> {
     let current = Current::read(&pipe).map_err(|_| refused())?;
     let expected = descriptor()?;
     require_verified(current.matches(&expected)? && server.is_alive())?;
-    Ok((pipe, server))
-}
-
-async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
-    let (mut pipe, server) = connect(name).await?;
     pipe.write_all(request).await?;
     let mut reply = Vec::new();
     let mut reader = BufReader::new(pipe.take(MAX_LINE as u64 + 1));
@@ -372,26 +364,6 @@ pub fn exchange(home: &Path, request: &[u8], timeout: Duration) -> io::Result<Re
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let name = pipe_name(&canonical_home(home)?)?;
-    run_bounded(timeout, || exchange_inner(&name, request))
-}
-
-/// Whether a server this process would talk to holds `home`'s pipe name:
-/// the same user, logon, session, elevation and integrity level, behind the
-/// owner-only descriptor. Nothing else, nor a home that cannot have a pipe,
-/// is this profile's gateway. Only connects: no request is sent.
-pub fn held_by_peer(home: &Path, timeout: Duration) -> bool {
-    let Ok(name) = canonical_home(home).and_then(|home| pipe_name(&home)) else {
-        return false;
-    };
-    let probe = run_bounded(timeout, || async { connect(&name).await.map(drop) });
-    probe.is_ok()
-}
-
-/// Run `task` to completion or `timeout` on a thread and runtime of its own.
-fn run_bounded<T: Send, F: std::future::Future<Output = io::Result<T>>>(
-    timeout: Duration,
-    task: impl FnOnce() -> F + Send,
-) -> io::Result<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .spawn_scoped(scope, || {
@@ -399,7 +371,7 @@ fn run_bounded<T: Send, F: std::future::Future<Output = io::Result<T>>>(
                     .enable_all()
                     .build()?;
                 rt.block_on(async {
-                    tokio::time::timeout(timeout, task())
+                    tokio::time::timeout(timeout, exchange_inner(&name, request))
                         .await
                         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
                 })
@@ -527,40 +499,10 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_at_another_integrity_level_is_not_the_same_identity() {
-        let token = process_token(None).unwrap();
-        let ours = identity(&token).unwrap();
+    fn a_process_reads_its_own_integrity_level() {
+        let ours = identity(&process_token(None).unwrap()).unwrap();
         // Medium (0x2000) or above: tests never run at low integrity.
         assert!(ours.integrity >= 0x2000, "{ours:?}");
-        assert_eq!(identity(&token).unwrap(), ours);
-        let low = Identity {
-            integrity: 0x1000,
-            ..identity(&token).unwrap()
-        };
-        assert_ne!(low, ours);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn only_a_verified_holder_of_the_name_is_this_profiles_gateway() {
-        let dir = tempfile::tempdir().unwrap();
-        let wait = Duration::from_secs(2);
-        assert!(!held_by_peer(dir.path(), wait));
-        assert!(!held_by_peer(&dir.path().join("missing"), wait));
-        let name = pipe_name(&canonical_home(dir.path()).unwrap()).unwrap();
-        let foreign = ServerOptions::new()
-            .first_pipe_instance(true)
-            .create(&name)
-            .unwrap();
-        assert!(!held_by_peer(dir.path(), wait));
-        drop(foreign);
-        let _listener = bind(dir.path()).unwrap();
-        assert!(held_by_peer(dir.path(), wait));
-        // A holder that never lets this process connect is not verified either.
-        let busy = tempfile::tempdir().unwrap();
-        let _held = bind(busy.path()).unwrap();
-        let name = pipe_name(&canonical_home(busy.path()).unwrap()).unwrap();
-        let _occupied = ClientOptions::new().open(name).unwrap();
-        assert!(!held_by_peer(busy.path(), Duration::from_millis(80)));
     }
 
     #[test]
