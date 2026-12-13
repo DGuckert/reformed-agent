@@ -68,6 +68,20 @@ pub(super) fn connection(store: &SessionPersistence) -> Result<Connection, RpcEr
         .map_err(unavailable)
 }
 
+// Only the original insert sets this marker. Unlike the session ID, creation
+// time and lineage, an import cannot restore it after a deletion.
+pub(super) fn verify_child(db: &Connection, id: &str, request: &str) -> Result<(), RpcError> {
+    let matches: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND desktop_branch_request=?2
+         AND platform IN ('desktop','cli','tui') AND COALESCE(end_reason,'') <> 'compression')",
+            params![id, request],
+            |row| row.get(0),
+        )
+        .map_err(unavailable)?;
+    matches.then_some(()).ok_or_else(stale)
+}
+
 async fn list(req: Request) -> Result<Value, RpcError> {
     let input: List = serde_json::from_value(Value::Object(req.params)).map_err(|_| invalid())?;
     if !valid_session_id(&input.session_id) || input.before.is_some_and(|n| n <= 0) {
@@ -128,21 +142,12 @@ async fn branch(req: Request) -> Result<Value, RpcError> {
         let through = input.through_message_id;
         let selection = json!([parent, through, input.prefix_sha256]);
         if let Some(raw) = receipt {
-            let (prior, child, created): (Value, String, String) =
+            let (prior, child): (Value, String) =
                 serde_json::from_str(&raw).map_err(unavailable)?;
             if prior != selection || !valid_session_id(&child) {
                 return Err(invalid());
             }
-            // A deleted copy must not be recreated by a delayed retry. Its
-            // former ID may even have been imported as a different chat.
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND created_at=?2
-                 AND platform IN ('desktop','cli','tui') AND COALESCE(end_reason,'') <> 'compression')",
-                params![child, created], |row| row.get(0)
-            ).map_err(unavailable)?;
-            if !exists {
-                return Err(stale());
-            }
+            verify_child(&tx, &child, &input.request_id)?;
             return Ok(json!({"branched_session_id": child}));
         }
         let live = chat.lock_sessions().get(parent).cloned();
@@ -162,9 +167,9 @@ async fn branch(req: Request) -> Result<Value, RpcError> {
         // No system prompt, host privileges, approvals, live defaults or tool
         // executions are inherited. Tool calls and their results are history.
         tx.execute(
-            "INSERT INTO sessions (id, platform, created_at, updated_at, title, parent_session_id, desktop_project)
-             SELECT ?1, 'desktop', ?2, ?2, ?3, id, desktop_project FROM sessions WHERE id=?4",
-            params![child, now, title, parent]
+            "INSERT INTO sessions (id, platform, created_at, updated_at, title, parent_session_id, desktop_project, desktop_branch_request)
+             SELECT ?1, 'desktop', ?2, ?2, ?3, id, desktop_project, ?5 FROM sessions WHERE id=?4",
+            params![child, now, title, parent, input.request_id]
         ).map_err(unavailable)?;
         let count = tx.execute(
             "INSERT INTO messages (session_id, role, content, tool_call_id, name, tool_calls, reasoning_content, created_at, active)
@@ -174,7 +179,7 @@ async fn branch(req: Request) -> Result<Value, RpcError> {
         ).map_err(unavailable)?;
         let lineage = json!({"_branched_from": parent, "_fork_after_row_id": tx.last_insert_rowid()}).to_string();
         tx.execute("UPDATE sessions SET message_count=?1, model_config=?2 WHERE id=?3", params![count as i64, lineage, child]).map_err(unavailable)?;
-        tx.execute("INSERT INTO state_meta (key,value) VALUES (?1,?2)", params![key, json!([selection, child, now]).to_string()]).map_err(unavailable)?;
+        tx.execute("INSERT INTO state_meta (key,value) VALUES (?1,?2)", params![key, json!([selection, child]).to_string()]).map_err(unavailable)?;
         tx.commit().map_err(unavailable)?;
         Ok(json!({"branched_session_id": child}))
     }).await.map_err(unavailable)?

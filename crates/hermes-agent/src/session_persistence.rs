@@ -934,6 +934,7 @@ impl SessionPersistence {
             "end_reason",
             "ended_at",
             "desktop_project",
+            "desktop_branch_request",
         ] {
             Self::ensure_text_column(&conn, "sessions", column)?;
         }

@@ -239,6 +239,46 @@ async fn a_delayed_retry_cannot_recreate_a_removed_child_or_open_a_reused_id() {
         .await
         .unwrap();
     let child = reply["branched_session_id"].as_str().unwrap();
+    let (created, config): (String, String) = connection(&store)
+        .unwrap()
+        .query_row(
+            "SELECT created_at, model_config FROM sessions WHERE id=?1",
+            [child],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let resume = json!({"session_id":child, "branch_request_id":req["request_id"]});
+    let original = chat
+        .call(&conn, "session.resume", resume.clone())
+        .await
+        .unwrap();
+    assert_eq!(original["session_id"], child);
+    assert_eq!(original["branch_request_id"], req["request_id"]);
+    for (field, value) in [
+        ("submission_id", json!("an-unrelated-submission")),
+        ("omit_messages", json!(true)),
+        ("branch_request_id", Value::Null),
+    ] {
+        let mut invalid = resume.clone();
+        invalid[field] = value;
+        assert_eq!(
+            chat.call(&conn, "session.resume", invalid)
+                .await
+                .unwrap_err()
+                .0,
+            4001
+        );
+    }
+    assert_eq!(
+        chat.call(
+            &conn,
+            "session.resume",
+            json!({"session_id":child, "branch_request_id":"0".repeat(32)})
+        )
+        .await
+        .unwrap_err(),
+        stale()
+    );
     assert!(store.delete_session(child).unwrap());
     assert_eq!(
         chat.call(&conn, "session.branch", req.clone())
@@ -247,26 +287,43 @@ async fn a_delayed_retry_cannot_recreate_a_removed_child_or_open_a_reused_id() {
         stale()
     );
     assert_eq!(store.list_session_page(10, 0).unwrap().sessions.len(), 1);
+    // An import can preserve the ID, dates and lineage verbatim. It cannot
+    // prove it is the copy created by the original local request.
     store
-        .persist_session(
-            child,
-            &[Message::user("Other chat")],
-            None,
-            Some("cli"),
-            None,
-            None,
-        )
-        .unwrap();
-    connection(&store)
-        .unwrap()
-        .execute(
-            "UPDATE sessions SET created_at='2020-01-01T00:00:00Z' WHERE id=?1",
-            [child],
-        )
+        .import_sessions(|import| {
+            import.add_session(&hermes_agent::session_persistence::ImportedSession {
+                id: child,
+                model: None,
+                platform: Some("desktop"),
+                title: None,
+                system_prompt: None,
+                model_config: Some(&config),
+                parent_session_id: Some(PARENT),
+                created_at: &created,
+                updated_at: &created,
+                ended_at: None,
+                end_reason: None,
+                messages: &[(Message::user("Other chat"), created.clone())],
+            })
+        })
         .unwrap();
     assert_eq!(
         chat.call(&conn, "session.branch", req).await.unwrap_err(),
         stale()
+    );
+    // A replacement between a successful branch call and its resume also
+    // fails, even when the earlier session is still live in the gateway.
+    assert_eq!(
+        chat.call(&conn, "session.resume", resume)
+            .await
+            .unwrap_err(),
+        stale()
+    );
+    assert_eq!(
+        chat.call(&conn, "session.resume", json!({"session_id": child}))
+            .await
+            .unwrap()["messages"][0]["content"],
+        "Other chat"
     );
     assert_eq!(
         store.load_session(child).unwrap()[0].content.as_deref(),

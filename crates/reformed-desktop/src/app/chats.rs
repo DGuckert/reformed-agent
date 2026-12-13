@@ -221,6 +221,18 @@ impl DesktopApp {
                 serde_json::from_value(value).map_err(|_| "Could not read the saved replies.")?;
             return self.state.chats.load_replies(&id, before, page);
         }
+        let branch_key = if let UiAction::BranchChat { id, .. } = &request.action {
+            let (_, key) = self
+                .state
+                .chats
+                .retries
+                .get(id)
+                .filter(|(action, _)| action == &request.action)
+                .ok_or("The branch selection changed. Check All chats.")?;
+            Some(key.as_str())
+        } else {
+            None
+        };
         let next = match (&request.action, &request.phase) {
             (UiAction::BranchChat { id, .. }, Phase::Action) => {
                 let child = value["branched_session_id"]
@@ -233,12 +245,16 @@ impl DesktopApp {
                 let seq = value["latest_seq"].as_u64()
                     .filter(|_| matches!(&request.source, SessionLifecycle::Ready { epoch, .. } if value["epoch"].as_str() == Some(epoch)))
                     .ok_or("The chat connection changed. Refresh and try again.")?;
+                let mut params = json!({"session_id": id});
+                if let Some(key) = branch_key {
+                    params["branch_request_id"] = key.into();
+                }
                 Some((
                     Phase::Resume {
                         id: id.clone(),
                         seq,
                     },
-                    ("session.resume", json!({"session_id": id})),
+                    ("session.resume", params),
                 ))
             }
             _ => None,
@@ -255,6 +271,9 @@ impl DesktopApp {
                 ..request
             });
             return Ok(());
+        }
+        if branch_key.is_some_and(|key| value["branch_request_id"] != key) {
+            return Err("The engine could not verify this branch. Check All chats.");
         }
         let target: SavedChat =
             serde_json::from_value(value).map_err(|_| "Could not read the saved conversation.")?;

@@ -260,6 +260,23 @@ impl Chat {
             Some(Ok(rows)) => rows,
         };
         let session = {
+            // Check after reading history and before subscribing. A replacement
+            // cannot acquire the deleted copy's local marker through import.
+            if let Some(request) = params.get("branch_request_id") {
+                if params.contains_key("submission_id")
+                    || params.get("omit_messages") == Some(&Value::Bool(true))
+                {
+                    return Err((
+                        REFUSED,
+                        "invalid_params: branch requires full history".into(),
+                    ));
+                }
+                let key = request
+                    .as_str()
+                    .ok_or_else(|| (REFUSED, "invalid_params: invalid branch_request_id".into()))?;
+                let db = super::branch::connection(&super::SessionPersistence::new(&self.home))?;
+                super::branch::verify_child(&db, id, key)?;
+            }
             let mut sessions = self.lock_sessions();
             match sessions.get(id) {
                 Some(session) => Arc::clone(session),
@@ -272,6 +289,11 @@ impl Chat {
             }
         };
         session.subscribe(conn.id, &conn.outbox);
+        if let Some(request) = params.get("branch_request_id") {
+            let mut snapshot = self.snapshot(id, &session, rows, false);
+            snapshot["branch_request_id"] = request.clone();
+            return Ok(snapshot);
+        }
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
         Ok(self.snapshot(id, &session, rows, omit))
     }
