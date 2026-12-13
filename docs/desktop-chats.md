@@ -1,0 +1,75 @@
+# Saved chats in Reformed Agent Desktop
+
+Open **Chats** to find a conversation in the current profile. The list includes
+saved desktop, CLI and TUI chats. These controls need a desktop and gateway
+built from this revision.
+
+## Find and continue a chat
+
+1. Enter part of a title, the first message preview, a project name, a chat
+   ID or a source in **Search**. Select **Find** or press Enter. Search
+   includes chats beyond the first page.
+2. Select **Open** beside a result. Wait for the current turn to finish and
+   send or clear any draft before switching.
+3. Send your next message to continue that chat, or select **Chats** then
+   **New chat** to start again.
+
+If the gateway only supports the older chat list, search filters the loaded
+page. Select **Load more chats** to include older conversations.
+
+## Find a phrase in a saved message
+
+Enter a phrase and select **Find including messages**. This also searches
+saved user messages and assistant replies in the selected view and project.
+Punctuation such as `%` and `_` matches literally. Chats found this way show
+**Match in a saved message**. The list keeps the original preview.
+
+Select **Search older chats** to continue, even if the first group has no
+matches. If a chat is too large to search in one pass, the list warns that
+some messages could not be searched. Opening a chat shows recent history,
+so an older match may be outside the visible messages.
+
+Select **Find** to return to the usual search or **Clear** to remove the
+query. Older gateways may omit **Find including messages**.
+
+## Pin or archive a chat
+
+Select **Pin** to add a chat to **Pinned**. It stays in **Active** too.
+**Unpin** removes it from **Pinned**. Each view shows the newest chats first.
+Search and project filters apply within the selected view.
+
+Select **Archive** to move a chat out of both lists. Open **Archived** to
+read it or select **Restore** to return it to **Active**. Restoring a pinned
+chat also returns it to **Pinned**. A branch starts active and unpinned.
+
+These controls organise the desktop list only. Archiving keeps the messages
+and project, leaves the current chat open and does not stop a running turn.
+Other clients can still find the chat. If another window changes the list,
+select **Refresh** and check the current state before trying again.
+
+Older gateways may show a single list without these controls.
+
+## Try another answer from an earlier reply
+
+Select **Branch** beside the original chat. Choose **Branch at reply** under
+the answer you want to keep. The new chat includes that reply and the history
+up to it. Later turns stay in the original. Opening the branch sends no prompt
+and runs no tools. Each chat keeps its own later turns.
+
+If the window loses the confirmation, select **Retry branch** in the same
+window. It checks for the saved copy first, even if you have since continued
+the original. After closing the window, check **Chats** for an existing
+branch before making another copy.
+
+## Group chats by project
+
+Select **Project** beside a chat, enter a name or choose an existing project,
+then select **Save project**. Use the project filter to see its chats. Choose
+**Unassigned** to see chats without a project.
+
+A branch starts in the original chat's project. Moving either chat later
+leaves the other where it was. **Remove from project** keeps the chat. The
+project disappears from the list when its last chat leaves.
+
+Projects are labels within the profile. Changing a label leaves the working
+folder, tool settings and file access unchanged.

@@ -99,6 +99,17 @@ async fn list(req: Request) -> Result<Value, RpcError> {
     let gate = conn.auth_gate;
     let limit = count(&params, "limit", DEFAULT_LIMIT, 1, "a positive integer")?.min(MAX_LIMIT);
     let offset = count(&params, "offset", 0, 0, "a non-negative integer")?;
+    if let Some(options) = params.get("catalogue") {
+        return super::catalogue::list(
+            &chat,
+            &gate,
+            options.clone(),
+            params.get("chat_view"),
+            limit,
+            offset,
+        )
+        .await;
+    }
     read_sessions("session.list", move || {
         page(
             chat.home(),
@@ -183,7 +194,7 @@ fn page(
 }
 
 /// One session's entry; `None` for a row that is not one a client can open.
-fn entry(session: SessionListing) -> Option<Value> {
+pub(super) fn entry(session: SessionListing) -> Option<Value> {
     let seconds = |text: &str| hermes_core::time::parse_rfc3339(text).map(|t| t.as_second());
     let (started, updated) = (seconds(&session.created_at)?, seconds(&session.updated_at)?);
     if !valid_session_id(&session.id) {

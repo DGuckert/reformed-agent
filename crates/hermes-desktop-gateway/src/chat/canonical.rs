@@ -281,10 +281,28 @@ impl Chat {
         let _publication = session.publication.lock().await;
         let rows = history()?;
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
+        // Check after reading history and before subscribing. A replacement
+        // cannot acquire the deleted copy's local marker through import.
+        if let Some(request) = params.get("session_instance") {
+            if input.is_some() || omit {
+                return Err((
+                    REFUSED,
+                    "invalid_params: opening a saved chat requires full history".into(),
+                ));
+            }
+            let key = request
+                .as_str()
+                .ok_or_else(|| (REFUSED, "invalid_params: invalid session_instance".into()))?;
+            let db = super::branch::connection(&super::SessionPersistence::new(&self.home))?;
+            super::branch::verify_instance(&db, id, key)?;
+        }
         let input = input.map(String::as_str);
         let row = self.recorded(id, input)?;
         session.subscribe(conn.id, &conn.outbox);
         let mut snapshot = self.snapshot(id, &session, rows, omit, input);
+        if let Some(instance) = params.get("session_instance") {
+            snapshot["session_instance"] = instance.clone();
+        }
         if let Some(row) = row {
             snapshot["submission"] = self.resume_receipt(&session, row, omit);
         }

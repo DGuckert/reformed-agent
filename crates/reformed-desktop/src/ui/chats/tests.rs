@@ -1,0 +1,217 @@
+use super::*;
+use serde_json::{json, Value};
+
+fn row(id: &str, name: &str) -> Value {
+    json!({"id":id,"title":name,"source":"desktop","updated_at":0,"preview":"", "session_instance":"a".repeat(32)})
+}
+
+fn page(value: Value) -> Page {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn real_names_take_precedence_over_generated_numbers_across_pages() {
+    let mut chats = Chats::default();
+    chats
+        .load(
+            0,
+            page(json!({"sessions":[row("b","Plan"), row("a","Plan")], "next_offset":2})),
+        )
+        .unwrap();
+    chats
+        .load(
+            2,
+            page(json!({"sessions":[row("a","Plan"),row("c","Plan (1)")]})),
+        )
+        .unwrap();
+    let labels: Vec<_> = chats
+        .page
+        .sessions
+        .iter()
+        .map(|entry| chats.label(entry))
+        .collect();
+    assert_eq!(labels, ["Plan (3)", "Plan (2)", "Plan (1)"]);
+    assert!(chats.page.projects.is_none());
+    assert_eq!(chats.page.next_offset, None);
+    assert!(chats.load(2, page(json!({"sessions":[]}))).is_err());
+}
+
+#[test]
+fn stale_or_crossed_pages_do_not_replace_the_visible_entries() {
+    let mut chats = Chats::default();
+    let first = json!({"sessions":[row("c","Plan")],"next_offset":1,
+        "next_cursor":["2026","c"],"projects":["A","B"],"next_project":"B"});
+    chats.load(0, page(first.clone())).unwrap();
+    for (offset, mut value) in [(2, first.clone()), (1, first.clone()), (0, first)] {
+        value["next_offset"] = json!(offset + 1);
+        if offset == 0 {
+            value["projects"] = json!(["B", "A"]);
+        }
+        if offset == 1 {
+            value["next_cursor"] = json!(["2027", "c"]);
+        }
+        assert!(chats.load(offset, page(value)).is_err());
+        assert_eq!(chats.page.sessions.len(), 1);
+        assert_eq!(chats.page.next_offset, Some(1));
+    }
+    for invalid in [
+        json!({"sessions":[row("b","Plan")],"next_offset":2}),
+        json!({"sessions":[row("b","Plan")],"next_offset":2,"next_cursor":["2025","not-b"]}),
+        json!({"sessions":[row("","Plan")]}),
+    ] {
+        assert!(chats.load(1, page(invalid)).is_err());
+    }
+    let names = |projects: Value| serde_json::from_value(json!({"projects":projects})).unwrap();
+    assert!(chats.load_projects("A", names(json!(["C"]))).is_err());
+    assert!(chats.load_projects("B", names(json!(["B"]))).is_err());
+    chats.load_projects("B", names(json!(["C"]))).unwrap();
+    chats
+        .load(1, page(json!({"sessions":[row("b","Plan")]})))
+        .unwrap();
+    assert_eq!(chats.page.projects.unwrap(), ["A", "B", "C"]);
+    assert_eq!(chats.page.sessions.len(), 2);
+}
+
+#[test]
+fn only_acknowledged_views_accept_their_own_rows_and_pages() {
+    let mut chats = Chats {
+        view: View::Archived,
+        ..Default::default()
+    };
+    let mut one = row("one", "Plan");
+    one["organisation"] = json!({"pinned":true,"archived":true,"revision":2});
+    let mut archive = json!({"chat_view":"archived", "projects":[], "sessions":[one],
+        "next_cursor":["2026","one"],"next_offset":1});
+    chats.load(0, page(archive.clone())).unwrap();
+    // An older gateway cannot confirm the next page belongs in this view.
+    assert!(chats
+        .load(1, page(json!({"sessions":[row("old","Other")]})))
+        .is_err());
+    archive["chat_view"] = json!("active");
+    assert!(chats.load(0, page(archive.clone())).is_err());
+    archive["chat_view"] = json!("archived");
+    archive["sessions"][0]["organisation"]["archived"] = json!(false);
+    assert!(chats.load(0, page(archive.clone())).is_err());
+    archive["sessions"][0]["organisation"] = Value::Null;
+    assert!(chats.load(0, page(archive)).is_err());
+    assert_eq!(chats.page.sessions[0].id, "one");
+    assert_eq!(chats.page.chat_view, Some(View::Archived));
+    // A full reload against an older gateway drops the controls and their filter.
+    chats
+        .load(
+            0,
+            page(json!({"projects":[], "sessions":[row("old","Other")]})),
+        )
+        .unwrap();
+    assert_eq!(chats.page.chat_view, None);
+    assert_eq!(chats.view, View::Active);
+}
+
+#[test]
+fn a_message_search_rejects_the_wrong_mode_and_resumes_past_non_matching_chats() {
+    let mut chats = Chats {
+        query: "phrase".into(),
+        search_messages: true,
+        ..Default::default()
+    };
+    let mut first = json!({"projects":[], "chat_view":"active", "sessions":[],
+        "next_offset":30, "next_cursor":["2026","b"]});
+    assert!(chats.load(0, page(first.clone())).is_err());
+    first["search_messages"] = json!(false);
+    assert!(chats.load(0, page(first.clone())).is_err());
+    first["search_messages"] = json!(true);
+    first["search_incomplete"] = json!(true);
+    chats.load(0, page(first.clone())).unwrap();
+    assert!(chats.page.sessions.is_empty());
+    assert!(chats.load(30, page(first.clone())).is_err());
+    let mut hit = row("a", "Plan");
+    hit["organisation"] = json!({"pinned":false,"archived":false,"revision":0});
+    hit["message_match"] = json!(true);
+    let mut last = json!({"sessions":[hit],"chat_view":"active","search_messages":true});
+    chats.load(30, page(last.clone())).unwrap();
+    assert!(chats.page.search_incomplete);
+    assert_eq!(chats.page.sessions[0].id, "a");
+    chats.search_messages = false;
+    last["search_messages"] = json!(false);
+    last["projects"] = json!([]);
+    assert!(chats.load(0, page(last)).is_err());
+    chats
+        .load(0, page(json!({"projects":[],"sessions":[]})))
+        .unwrap();
+    assert!(!chats.page.search_incomplete);
+}
+
+#[test]
+fn empty_message_results_offer_the_next_group_and_explain_skipped_messages() {
+    use egui_kittest::{kittest::Queryable, Harness};
+
+    let mut state = AppState {
+        screen: Screen::Chats,
+        ..Default::default()
+    };
+    state.chats.query = "ferry".into();
+    state.chats.search_messages = true;
+    let first = page(
+        json!({"chat_view":"active", "projects":[], "search_messages":true,
+        "sessions":[], "next_offset":30, "next_cursor":["2026","b"]}),
+    );
+    state.chats.load(0, first).unwrap();
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(show, state);
+    h.run();
+    let more = "No matches in this group. Search older chats to continue.";
+    let partial = "Some messages could not be searched.";
+    h.get_by_label(more);
+    assert!(h.query_by_label(partial).is_none());
+    h.get_by_label("Search older chats").click();
+    h.step();
+    assert_eq!(h.state_mut().take_actions(), [UiAction::ListChats(30)]);
+
+    let last = page(
+        json!({"chat_view":"active", "sessions":[], "search_messages":true,
+        "search_incomplete":true}),
+    );
+    h.state_mut().chats.load(30, last).unwrap();
+    h.run();
+    h.get_by_label(partial);
+    assert!(h.query_by_label(more).is_none());
+    assert!(h.query_by_label("Search older chats").is_none());
+    assert!(h
+        .query_by_label("No chats match. Clear the search or choose another project.")
+        .is_none());
+}
+
+#[test]
+fn older_replies_require_the_same_chat_and_a_decreasing_cursor() {
+    let mut chats = Chats::default();
+    let cursor = |id| (id, "f".repeat(64));
+    let reply = |id: &str, through: i64, next: Option<i64>| {
+        serde_json::from_value(json!({"session_id":id, "points":[{"number":1,
+            "through_message_id":through,"prefix_sha256":"f".repeat(64),"question":"Q","answer":"A"}],
+            "next_before":next.map(cursor)})).unwrap()
+    };
+    chats
+        .load_replies("chat", None, reply("chat", 20, Some(20)))
+        .unwrap();
+    for invalid in [
+        serde_json::from_value(json!({"session_id":"chat", "points":[]})).unwrap(),
+        reply("other", 10, None),
+        reply("chat", 21, None),
+        reply("chat", 10, Some(9)),
+        reply("chat", 0, None),
+    ] {
+        assert!(chats
+            .load_replies("chat", Some(cursor(20)), invalid)
+            .is_err());
+    }
+    assert!(chats
+        .load_replies("chat", Some(cursor(19)), reply("chat", 10, None))
+        .is_err());
+    chats
+        .load_replies("chat", Some(cursor(20)), reply("chat", 10, None))
+        .unwrap();
+    let page = chats.replies.unwrap();
+    assert_eq!(page.points.len(), 2);
+    assert_eq!(page.next_before, None);
+}

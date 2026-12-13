@@ -14,6 +14,8 @@ use crate::proposal_review::{
 use crate::ui::UiAction;
 use crate::{bridge, ui};
 
+mod chats;
+
 const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Outcome of an off-paint `skills.proposals.*` JSON-RPC call tagged with its monotonic sequence
@@ -136,6 +138,7 @@ pub struct DesktopApp {
     proposal_tx: mpsc::Sender<ProposalRpcOutcome>,
     proposal_rx: mpsc::Receiver<ProposalRpcOutcome>,
     proposal_req_seq: u64,
+    chat_request: Option<chats::Pending>,
     verify_timeout: Duration,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     last_confirmed_seq: u64,
@@ -178,6 +181,7 @@ impl DesktopApp {
             proposal_tx,
             proposal_rx,
             proposal_req_seq: 0,
+            chat_request: None,
             verify_timeout: DEFAULT_VERIFY_RPC_TIMEOUT,
             wake: None,
             last_confirmed_seq: 0,
@@ -208,6 +212,8 @@ impl DesktopApp {
     /// Attaches a live [`bridge::Bridge`] after UI construction, keeping unit tests and
     /// `--exit-after-first-frame` decoupled from engine startup.
     pub fn with_bridge(mut self, bridge: bridge::Bridge) -> Self {
+        self.state.chats = Default::default();
+        self.chat_request = None;
         self.state.engine_status = Some(bridge.status());
         self.state.chat = Some(bridge.chat_snapshot());
         self.bridge = Some(bridge);
@@ -297,6 +303,7 @@ impl DesktopApp {
         while let Ok(outcome) = self.proposal_rx.try_recv() {
             apply_proposal_outcome(&mut self.state.proposals, self.proposal_req_seq, outcome);
         }
+        self.poll_chat_request();
         let Some(bridge) = &self.bridge else {
             return;
         };
@@ -309,6 +316,17 @@ impl DesktopApp {
             if snap.confirmed_prompt.as_deref() == Some(self.state.composer.as_str()) {
                 self.state.composer.clear();
             }
+        }
+        if self.state.screen == ui::Screen::Chats
+            && self
+                .state
+                .chat
+                .as_ref()
+                .is_some_and(|old| old.lifecycle != snap.lifecycle)
+        {
+            self.chat_request = None;
+            self.state.chats.forget_page();
+            self.state.chats.error = Some("The engine connection changed. Refresh the list.");
         }
         self.state.chat = Some(snap);
     }
@@ -378,6 +396,16 @@ impl DesktopApp {
                 }
                 UiAction::RefreshProposals => {
                     self.dispatch_proposal_list(None, false);
+                }
+                action @ (UiAction::ListChats(_)
+                | UiAction::MoreProjects(_)
+                | UiAction::SetProject { .. }
+                | UiAction::OrganizeChat { .. }
+                | UiAction::OpenChat(_)
+                | UiAction::NewChat
+                | UiAction::ListReplies { .. }
+                | UiAction::BranchChat { .. }) => {
+                    self.request_chat(action);
                 }
                 UiAction::ProposalReview(act) => {
                     self.dispatch_proposal_action(act);

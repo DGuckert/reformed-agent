@@ -933,13 +933,20 @@ impl SessionPersistence {
             "model_config",
             "end_reason",
             "ended_at",
+            "desktop_project",
+            "desktop_instance",
         ] {
             Self::ensure_text_column(&conn, "sessions", column)?;
         }
+        Self::ensure_desktop_instances(&conn)
+            .map_err(|e| AgentError::Io(format!("Failed to mark saved chats: {e}")))?;
         Self::ensure_text_column(&conn, "messages", "reasoning_content")?;
         Self::ensure_text_column(&conn, "messages", "name")?;
         for (table, column, def) in [
             ("sessions", "rewind_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("sessions", "desktop_pinned", "INTEGER NOT NULL DEFAULT 0"),
+            ("sessions", "desktop_archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("sessions", "desktop_revision", "INTEGER NOT NULL DEFAULT 0"),
             ("messages", "active", "INTEGER NOT NULL DEFAULT 1"),
             ("sessions", "spent_usd", "REAL NOT NULL DEFAULT 0"),
             ("sessions", "budget_pending", "INTEGER NOT NULL DEFAULT 0"),

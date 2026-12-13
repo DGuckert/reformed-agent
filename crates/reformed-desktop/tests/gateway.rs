@@ -2,6 +2,7 @@
 //! (the way the engine serves the app) with a scripted model: create a session, submit a
 //! prompt, and the turn's events arrive in order.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::response::IntoResponse;
@@ -10,6 +11,15 @@ use axum::Router;
 use reformed_desktop::client::{Client, Error, Event, Events, Token};
 use serde::Deserialize;
 use serde_json::json;
+
+#[allow(dead_code)]
+#[path = "support/chat_helpers.rs"]
+mod chat_helpers;
+#[allow(dead_code)]
+#[path = "support/fake.rs"]
+mod fake;
+#[path = "gateway/saved_chats.rs"]
+mod saved_chats;
 
 /// A token of the length the gateway needs, built at run time.
 fn secret() -> String {
@@ -51,43 +61,67 @@ struct Submitted {
     admission_id: String,
 }
 
+async fn configured_gateway(
+    home: &tempfile::TempDir,
+    requests: Arc<Mutex<Vec<serde_json::Value>>>,
+) -> (tokio::net::TcpListener, hermes_desktop_gateway::Chat) {
+    let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model_addr = model.local_addr().unwrap();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+            requests.lock().unwrap().push(body);
+            complete()
+        }),
+    );
+    tokio::spawn(async move { axum::serve(model, app).await });
+    std::fs::write(
+        home.path().join("config.yaml"),
+        format!(
+            "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
+                 api: http://{model_addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
+                 key_env: DESKTOP_CLIENT_TEST_KEY\n    models:\n      mock-model: {{}}\n\
+                 agent:\n  code_index_enabled: false\n"
+        ),
+    )
+    .unwrap();
+    let config = hermes_config::load_config(home.path().to_str()).unwrap();
+    let chat = hermes_desktop_gateway::Chat::new(config);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    (listener, chat)
+}
+
+async fn start_gateway(
+    home: &tempfile::TempDir,
+    requests: Arc<Mutex<Vec<serde_json::Value>>>,
+) -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+) {
+    let (listener, chat) = configured_gateway(home, requests).await;
+    let addr = listener.local_addr().unwrap();
+    let served = tokio::spawn(hermes_desktop_gateway::serve_private(
+        listener,
+        secret(),
+        chat,
+    ));
+    (addr, served)
+}
+
 #[test]
 fn a_turn_streams_its_events_in_order_and_closing_stops_the_gateway() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let home = tempfile::tempdir().unwrap();
-    let (addr, served) = runtime.block_on(async {
-        let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let model_addr = model.local_addr().unwrap();
-        let app = Router::new().route("/v1/chat/completions", post(complete));
-        tokio::spawn(async move { axum::serve(model, app).await });
-        std::fs::write(
-            home.path().join("config.yaml"),
-            format!(
-                "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
-                 api: http://{model_addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
-                 key_env: DESKTOP_CLIENT_TEST_KEY\n    models:\n      mock-model: {{}}\n"
-            ),
-        )
-        .unwrap();
-        let config = hermes_config::load_config(home.path().to_str()).unwrap();
-        let chat = hermes_desktop_gateway::Chat::new(config);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let served = tokio::spawn(hermes_desktop_gateway::serve_private(
-            listener,
-            secret(),
-            chat,
-        ));
-        (addr, served)
-    });
+    let (addr, served) = runtime.block_on(start_gateway(&home, Arc::default()));
 
     let (client, mut events) = Client::new(|| {});
     client.connect(addr, Token::new(secret()).unwrap(), 1);
+    let connected = next(&mut events);
     let Event::Connected {
         version, run: 1, ..
-    } = next(&mut events)
+    } = connected
     else {
-        panic!("expected Connected");
+        panic!("expected Connected, received {connected:?}");
     };
     assert_eq!(version, env!("CARGO_PKG_VERSION"));
 

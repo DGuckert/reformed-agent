@@ -503,7 +503,7 @@ fn push_bounded(queue: &mut std::collections::VecDeque<String>, value: String) {
     queue.push_back(value);
 }
 
-fn bound_text(text: &str, max_bytes: usize) -> String {
+pub(super) fn bound_text(text: &str, max_bytes: usize) -> String {
     let end = text.floor_char_boundary(max_bytes.min(text.len()));
     text[..end].to_owned()
 }

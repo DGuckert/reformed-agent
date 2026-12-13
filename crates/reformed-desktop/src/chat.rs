@@ -9,7 +9,9 @@ use crate::session_controls::SessionDefaultsState;
 
 mod defaults;
 mod events;
+mod navigation;
 mod types;
+pub(crate) use navigation::SavedChat;
 use types::can_submit_pair;
 pub use types::*;
 

@@ -371,6 +371,27 @@ impl Bridge {
         client.map(|c| c.request(method, params))
     }
 
+    pub(crate) fn is_current_chat(&self, source: &SessionLifecycle) -> bool {
+        self.state.lock().unwrap().chat.lifecycle() == source
+    }
+
+    /// Commit a user-selected chat only while its originating view is still current.
+    pub(crate) fn open_chat(
+        &self,
+        source: &SessionLifecycle,
+        last_seq: u64,
+        target: crate::chat::SavedChat,
+    ) -> Result<(), &'static str> {
+        let effect = self
+            .state
+            .lock()
+            .unwrap()
+            .chat
+            .open_chat(source, last_seq, target)?;
+        self.dispatcher.dispatch(effect);
+        Ok(())
+    }
+
     /// Submits `text` on the active chat session off-paint, enforcing all [`ChatState`] invariants.
     pub fn submit_prompt(&self, text: &str) -> Result<(), SubmitRejected> {
         let effect = {
