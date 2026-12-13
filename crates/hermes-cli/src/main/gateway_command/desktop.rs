@@ -24,19 +24,25 @@ fn run_gateway_ensure(timeout: &str) -> ExitCode {
 #[cfg(windows)]
 fn detach_ensure_streams() -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
+    stop_inheriting([
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ])
+}
+
+#[cfg(windows)]
+fn stop_inheriting(streams: [std::os::windows::io::RawHandle; 3]) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::{
         SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
     };
 
-    for handle in [
-        std::io::stdin().as_raw_handle(),
-        std::io::stdout().as_raw_handle(),
-        std::io::stderr().as_raw_handle(),
-    ] {
+    for handle in streams {
+        // A process started without a standard stream has none to detach.
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             continue;
         }
-        // SAFETY: the standard stream owns the handle. This only clears
+        // SAFETY: the system validates the handle. This only clears
         // inheritance for future children of this short-lived CLI process.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
@@ -49,7 +55,19 @@ fn detach_ensure_streams() -> std::io::Result<()> {
 #[cfg(any(unix, windows))]
 fn ensure_verdict(timeout: std::time::Duration) -> (String, i32) {
     #[cfg(windows)]
-    if let Err(e) = detach_ensure_streams() {
+    let detached = detach_ensure_streams();
+    #[cfg(unix)]
+    let detached = Ok(());
+    ensure_verdict_after(detached, timeout)
+}
+
+// Start nothing when the streams could not be detached: the caller would wait on the child.
+#[cfg(any(unix, windows))]
+fn ensure_verdict_after(
+    detached: std::io::Result<()>,
+    timeout: std::time::Duration,
+) -> (String, i32) {
+    if let Err(e) = detached {
         return (
             serde_json::json!({
                 "client_code_sha": null, "detail": e.to_string(), "endpoint": null,

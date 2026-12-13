@@ -360,13 +360,10 @@ async fn run_gateway(
             println!("Gateway is ready. Press Ctrl+C to stop.");
             #[cfg(windows)]
             let shutdown = shutdown.map(|signal| async {
-                if let Some(runtime) = desktop.as_ref() {
-                    tokio::select! {
-                        () = signal => {},
-                        () = runtime.stop_requested() => {},
-                    }
-                } else {
-                    signal.await;
+                let stop = desktop.as_ref().map(|runtime| runtime.stop_requested());
+                tokio::select! {
+                    () = signal => {},
+                    Some(()) = futures::future::OptionFuture::from(stop) => {},
                 }
             });
             let stopping = await_gateway_shutdown(shutdown).await;
@@ -1771,7 +1768,7 @@ mod gateway_command_cov_tests {
         finish_gateway_pid_terminate(12345, &pid_path, Err(std::io::Error::other("EPERM")));
         assert!(pid_path.exists());
 
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             handle_desktop_runtime_serve_result::<&str>(Ok(()), &pid_path)
                 .await
@@ -1785,5 +1782,37 @@ mod gateway_command_cov_tests {
             );
             assert!(!pid_path.exists());
         }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn ensure_starts_no_gateway_when_its_streams_stay_attached() {
+        let (line, code) = ensure_verdict_after(
+            Err(std::io::Error::other("stream busy")),
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(code, 7);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({
+                "client_code_sha": null, "detail": "stream busy", "endpoint": null,
+                "reason_code": "runtime_start_failed", "state": "inaccessible"
+            })
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn absent_streams_are_skipped_and_an_unusable_one_is_reported() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+
+        let absent = std::ptr::null_mut();
+        stop_inheriting([absent, INVALID_HANDLE_VALUE, absent]).unwrap();
+        let file = tempfile::tempfile().unwrap();
+        stop_inheriting([file.as_raw_handle(), absent, absent]).unwrap();
+        // The low 2 bits of a handle are tags, so this value names no object.
+        let unusable = std::ptr::without_provenance_mut(1);
+        assert!(stop_inheriting([absent, absent, unusable]).is_err());
     }
 }

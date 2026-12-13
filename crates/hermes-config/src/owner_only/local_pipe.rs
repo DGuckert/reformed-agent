@@ -37,6 +37,14 @@ fn refused() -> io::Error {
     )
 }
 
+fn require_verified(verified: bool) -> io::Result<()> {
+    if verified {
+        Ok(())
+    } else {
+        Err(refused())
+    }
+}
+
 fn check_drive(path: &Path) -> io::Result<()> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return Err(refused());
@@ -47,10 +55,11 @@ fn check_drive(path: &Path) -> io::Result<()> {
     let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
     // SAFETY: drive is a NUL-terminated absolute drive root.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    match unsafe { GetDriveTypeW(drive.as_ptr()) } {
-        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK => Ok(()),
-        _ => Err(refused()),
-    }
+    let kind = unsafe { GetDriveTypeW(drive.as_ptr()) };
+    require_verified(matches!(
+        kind,
+        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK
+    ))
 }
 
 /// Resolve aliases once and reject shares and mapped network drives.
@@ -132,24 +141,31 @@ pub struct Listener {
     next: NamedPipeServer,
 }
 
+// A discovery client can time out before a cold gateway enters accept.
+// Only a vanished client is retryable. Keep other failures visible to the owner.
+fn client_connected(result: io::Result<()>) -> io::Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(|code| code as u32),
+                Some(ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 impl Listener {
     pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
         loop {
             let result = self.next.connect().await;
             let next = create(&self.name, false)?;
             let stream = std::mem::replace(&mut self.next, next);
-            match result {
-                Ok(()) => return Ok(stream),
-                // Discovery can time out before a cold gateway enters accept.
-                Err(e)
-                    if matches!(
-                        e.raw_os_error().map(|code| code as u32),
-                        Some(ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
-                    ) =>
-                {
-                    continue
-                }
-                Err(e) => return Err(e),
+            if client_connected(result)? {
+                return Ok(stream);
             }
         }
     }
@@ -220,9 +236,7 @@ fn identity(token: &OwnedHandle) -> io::Result<Identity> {
         {
             return Err(io::Error::last_os_error());
         }
-        if written as usize != size {
-            return Err(refused());
-        }
+        require_verified(written as usize == size)?;
     }
     Ok(Identity {
         sid: user_from_token(token, &mut [0u64; 16])?,
@@ -260,9 +274,8 @@ fn peer(pipe: &impl AsRawHandle, server: bool) -> io::Result<Peer> {
     };
     // SAFETY: the connected pipe and the output buffer are live throughout.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { get_pid(pipe.as_raw_handle(), &mut pid) } == 0 || pid == 0 {
-        return Err(refused());
-    }
+    let found = unsafe { get_pid(pipe.as_raw_handle(), &mut pid) };
+    require_verified(found != 0 && pid != 0)?;
     // SAFETY: OpenProcess validates the PID and returns an owned handle or null.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let raw: HANDLE = unsafe {
@@ -272,24 +285,19 @@ fn peer(pipe: &impl AsRawHandle, server: bool) -> io::Result<Peer> {
             pid,
         )
     };
-    if raw.is_null() {
-        return Err(refused());
-    }
+    require_verified(!raw.is_null())?;
     // SAFETY: the non-null result above has a single owner.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let process = unsafe { OwnedHandle::from_raw_handle(raw) };
     let token = process_token(Some(process.as_raw_handle()))?;
-    if identity(&token)? != identity(&process_token(None)?)? {
-        return Err(refused());
-    }
+    let current = process_token(None)?;
+    require_verified(identity(&token)? == identity(&current)?)?;
     let peer = Peer {
         pid,
         process,
         _token: token,
     };
-    if !peer.is_alive() {
-        return Err(refused());
-    }
+    require_verified(peer.is_alive())?;
     Ok(peer)
 }
 
@@ -304,7 +312,8 @@ pub struct Reply {
     pub server: Peer,
 }
 
-const MAX_LINE: usize = 64 << 10;
+/// Maximum size of a control request or reply, including the newline.
+pub const MAX_LINE: usize = 64 << 10;
 
 async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
     let mut pipe = loop {
@@ -321,9 +330,8 @@ async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
     };
     let server = peer(&pipe, true)?;
     let current = Current::read(&pipe).map_err(|_| refused())?;
-    if !current.matches(&descriptor()?)? || !server.is_alive() {
-        return Err(refused());
-    }
+    let expected = descriptor()?;
+    require_verified(current.matches(&expected)? && server.is_alive())?;
     pipe.write_all(request).await?;
     let mut reply = Vec::new();
     let mut reader = BufReader::new(pipe.take(MAX_LINE as u64 + 1));
@@ -340,7 +348,11 @@ async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
 /// One newline-framed request. Both the CLI and the desktop call this from
 /// synchronous code, sometimes on a thread already hosting a Tokio runtime.
 pub fn exchange(home: &Path, request: &[u8], timeout: Duration) -> io::Result<Reply> {
-    if request.len() > MAX_LINE || !request.ends_with(b"\n") {
+    if request.len() > MAX_LINE
+        || request
+            .strip_suffix(b"\n")
+            .is_none_or(|line| line.contains(&b'\n'))
+    {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let name = pipe_name(&canonical_home(home)?)?;
@@ -390,7 +402,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("ordinary-file");
         std::fs::write(&file, b"untouched").unwrap();
-        for data in [b"missing terminator".to_vec(), vec![b'\n'; MAX_LINE + 1]] {
+        for data in [
+            vec![],
+            b"missing terminator".to_vec(),
+            b"one\ntwo\n".to_vec(),
+            vec![b'\n'; MAX_LINE + 1],
+        ] {
             let err = exchange(&file, &data, Duration::from_secs(2))
                 .err()
                 .unwrap();
@@ -443,6 +460,28 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn accept_only_retries_when_the_client_disappeared() {
+        for code in [ERROR_NO_DATA, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED] {
+            let err = io::Error::from_raw_os_error(code as i32);
+            assert!(!client_connected(Err(err)).unwrap());
+        }
+        let failure = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            client_connected(Err(failure)).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn an_ordinary_file_proves_neither_a_peer_nor_an_identity() {
+        let file = tempfile::tempfile().unwrap();
+        let err = peer(&file, true).err().expect("not a named pipe");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let handle = OwnedHandle::from(file);
+        assert!(identity(&handle).is_err());
     }
 
     #[test]

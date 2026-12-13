@@ -46,6 +46,19 @@ fn an_occupied_shared_marker_refuses_a_new_prompt_and_preserves_the_draft() {
 }
 
 #[test]
+fn a_turn_is_not_restored_before_its_session_is_known() {
+    let bridge = Bridge::stopped(String::new());
+    let before = bridge.chat_snapshot().submit;
+    let mut state = bridge.state.lock().unwrap();
+    state
+        .chat
+        .restore_interruption("ours".into(), None, "prompt".into(), "unknown");
+    assert!(state.chat.transcript().is_empty());
+    drop(state);
+    assert_eq!(bridge.chat_snapshot().submit, before);
+}
+
+#[test]
 fn an_uncertain_turn_can_be_recorded_or_dismissed_before_close() {
     for dismiss in [true, false] {
         let tmp = tempfile::tempdir().unwrap();

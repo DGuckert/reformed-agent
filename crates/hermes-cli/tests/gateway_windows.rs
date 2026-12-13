@@ -8,7 +8,7 @@ use std::time::Duration;
 use hermes_desktop_gateway::local;
 use serde_json::Value;
 
-fn gateway(home: &Path, args: &[&str]) -> assert_cmd::Command {
+fn command(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(assert_cmd::cargo::cargo_bin!("reformed"));
     command
         .env_clear()
@@ -38,7 +38,11 @@ fn gateway(home: &Path, args: &[&str]) -> assert_cmd::Command {
         command.env(key, home);
     }
     command.env("HERMES_MANAGED_DIR", home.join("managed"));
-    let mut command = assert_cmd::Command::from_std(command);
+    command
+}
+
+fn gateway(home: &Path, args: &[&str]) -> assert_cmd::Command {
+    let mut command = assert_cmd::Command::from_std(command(home, args));
     command.timeout(Duration::from_secs(60));
     command
 }
@@ -146,8 +150,43 @@ fn ensure_reuses_each_profiles_gateway_and_stop_ignores_another_profiles_pid() {
     assert!(String::from_utf8_lossy(&status.get_output().stdout).contains(&format!("PID {pid_a}")));
     gateway(&a, &["stop"]).assert().success();
     assert_eq!(local::running_pid(&a).unwrap(), None);
+    let stopped = gateway(&a, &["status"]).assert().success();
+    assert!(String::from_utf8_lossy(&stopped.get_output().stdout)
+        .contains("Gateway status: not running"));
     assert_eq!(local::running_pid(&b).unwrap(), Some(pid_b));
     assert_eq!(ensure(&b), second);
     gateway(&b, &["stop"]).assert().success();
     assert_eq!(local::running_pid(&b).unwrap(), None);
+}
+
+#[test]
+fn restart_stops_the_profiles_gateway_and_serves_it_from_the_new_process() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("managed")).unwrap();
+    let _owner = Owner(home.path());
+    let first = ensure(home.path());
+    let old = local::running_pid(home.path()).unwrap().unwrap();
+    let restarted = command(home.path(), &["restart"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let new = restarted.id();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !matches!(local::running_pid(home.path()), Ok(Some(pid)) if pid == new) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the restarted gateway never answered"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_ne!(ensure(home.path())["instance_id"], first["instance_id"]);
+    gateway(home.path(), &["stop"]).assert().success();
+    let output = restarted.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&format!("Stopped gateway PID {old}."))
+    );
+    assert_eq!(local::running_pid(home.path()).unwrap(), None);
 }

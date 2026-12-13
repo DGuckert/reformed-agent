@@ -120,6 +120,8 @@ mod gateway_pid_repair_tests {
             "doctor",
         ]);
         let path = gateway_pid_path_for_cli(&cli);
+        let invalid = dir.path().join("invalid\0name");
+        assert!(gateway_pid_record(&invalid).is_err());
         let inspect = || {
             let mut checks = Vec::new();
             let mut report = String::new();

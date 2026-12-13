@@ -17,6 +17,11 @@ fn main() -> ExitCode {
                 .block_on(run_main())
         })
         .expect("failed to spawn the main runtime thread");
+    join_main(runtime_thread)
+}
+
+/// A panic on the runtime thread ends the process as one on the main thread would.
+fn join_main(runtime_thread: std::thread::JoinHandle<ExitCode>) -> ExitCode {
     match runtime_thread.join() {
         Ok(code) => code,
         Err(panic) => std::panic::resume_unwind(panic),

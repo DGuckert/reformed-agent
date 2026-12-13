@@ -52,12 +52,7 @@ impl LocalRuntime {
 
 pub(super) async fn serve_control(claim: Arc<Claim>, control: Arc<Control>) {
     let mut listener = claim.listener.lock().await;
-    loop {
-        let Ok(mut stream) = listener.accept().await else {
-            // A gateway without a control channel cannot be discovered or stopped.
-            claim.stop.notify_one();
-            return;
-        };
+    while let Ok(mut stream) = listener.accept().await {
         let result =
             tokio::time::timeout(CONTROL_TIMEOUT, answer(&mut stream, &claim, &control)).await;
         if let Ok(Ok(stop)) = result {
@@ -65,11 +60,12 @@ pub(super) async fn serve_control(claim: Arc<Claim>, control: Arc<Control>) {
             // consume its line and close, without letting it hold the listener.
             let _ = tokio::time::timeout(CONTROL_TIMEOUT, stream.read_u8()).await;
             if stop {
-                claim.stop.notify_one();
-                return;
+                break;
             }
         }
     }
+    // A gateway without a control channel cannot be discovered or stopped.
+    claim.stop.notify_one();
 }
 
 async fn answer(
@@ -238,6 +234,55 @@ mod tests {
         tokio::time::timeout(CONTROL_TIMEOUT, runtime.stop_requested())
             .await
             .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oversized_replies_and_a_changed_profile_leave_the_listener_usable() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let runtime = claim(home.path()).unwrap().unwrap();
+        let mut control = Control {
+            home: runtime.home.clone(),
+            instance_id: runtime.instance_id.clone(),
+            api_origin: "http://127.0.0.1:9000".into(),
+            tickets: Arc::clone(&runtime.tickets),
+        };
+        let mut listener = runtime.pipe.listener.lock().await;
+        for (profile, id, accepted) in [
+            (other.path(), "other".into(), false),
+            (runtime.home.as_path(), "a".repeat(MAX_LINE - 96), false),
+            (runtime.home.as_path(), "ready".into(), true),
+        ] {
+            control.home = profile.into();
+            let root = runtime.home.clone();
+            let request = json!({"protocol": 1, "id": id, "verb":"identify"});
+            let line = format!("{request}\n");
+            assert!(line.len() <= MAX_LINE);
+            let query = tokio::task::spawn_blocking(move || {
+                local_pipe::exchange(&root, line.as_bytes(), CONTROL_TIMEOUT)
+            });
+            let mut stream = tokio::time::timeout(CONTROL_TIMEOUT, listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let result = tokio::time::timeout(
+                CONTROL_TIMEOUT,
+                answer(&mut stream, &runtime.pipe, &control),
+            )
+            .await
+            .unwrap();
+            if accepted {
+                assert!(!result.unwrap());
+                let reply = query.await.unwrap().unwrap();
+                let body: Value = serde_json::from_slice(&reply.line).unwrap();
+                assert_eq!(body["id"], id);
+                assert_eq!(body["result"]["instance_id"], runtime.instance_id);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+                drop(stream);
+                assert!(query.await.unwrap().is_err());
+            }
+        }
     }
 
     async fn answer_once(listener: &mut Listener, verb: &str, reply: Value) {
