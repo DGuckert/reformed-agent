@@ -445,7 +445,10 @@ pub(super) fn to_chat_event(run: u64, n: &Notification) -> GatewayEvent {
                 .as_str()
                 .unwrap_or("complete")
                 .to_owned(),
-            error: n.payload["error"].as_str().map(str::to_owned),
+            error: n.payload["error"]
+                .as_str()
+                .or_else(|| (n.payload["reply_saved"] == false).then_some("reply_not_saved"))
+                .map(str::to_owned),
         },
         _ => GatewayEventKind::Other,
     };

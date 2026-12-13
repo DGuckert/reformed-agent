@@ -111,10 +111,24 @@ fn the_shared_gateway_keeps_a_reply_that_finished_on_another_screen() {
     run_turn(Close::About);
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn the_shared_gateway_recovers_an_unsaved_reply_from_its_final_event() {
+    run_turn(Close::UnsavedClosed);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn the_shared_gateway_warns_when_a_live_reply_cannot_be_saved() {
+    run_turn(Close::UnsavedLive);
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Close {
     Interrupt,
     FinishClosed,
+    UnsavedClosed,
+    UnsavedLive,
     Reattach,
     OneRequest,
     OnCompletion,
@@ -297,7 +311,7 @@ fn finish(model: &Model, db: &rusqlite::Connection, turn: &Turn) {
     }
 }
 
-fn verify_completion(bridge: Bridge, model: &Model, stream_label: Option<&str>) {
+fn verify_completion(bridge: Bridge, model: &Model, stream_label: Option<&str>, close: Close) {
     let mut window = desktop_window(bridge);
     if let Some(label) = stream_label {
         let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
@@ -316,7 +330,17 @@ fn verify_completion(bridge: Bridge, model: &Model, stream_label: Option<&str>) 
                 (Role::Assistant, PREFIX),
                 (Role::Assistant, ANSWER),
             ] {
-                assert_eq!(occurrences(chat, role, text), 1, "{chat:?}");
+                let expected = usize::from(close != Close::UnsavedClosed || role != Role::User);
+                assert_eq!(occurrences(chat, role, text), expected, "{chat:?}");
+            }
+            if matches!(close, Close::UnsavedClosed | Close::UnsavedLive) {
+                assert!(
+                    chat.last_error
+                        .as_ref()
+                        .is_some_and(|s| s.contains("reply was not saved")),
+                    "{chat:?}"
+                );
+                window.get_by_label_contains("Copy it before closing");
             }
             break;
         }
@@ -449,19 +473,33 @@ fn run_turn(close: Close) {
         return verify_interruption(&open, &turn, &model, home);
     };
     assert!(gateway.0.try_wait().unwrap().is_none());
-    if close == Close::FinishClosed {
+    if matches!(close, Close::UnsavedClosed | Close::UnsavedLive) {
+        // Only the synthetic transcript refuses writes. The admission journal
+        // must still record completion without retaining the reply.
+        Connection::open(home.join("sessions.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_reply BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END;",
+            )
+            .unwrap();
+    }
+    if matches!(close, Close::FinishClosed | Close::UnsavedClosed) {
         assert_eq!(status(&db, &turn), "started");
         finish(&model, &db, &turn);
     }
     let (bridge, restored, attached_epoch) = open();
     assert_eq!(restored, turn.session);
     assert_eq!(attached_epoch, turn.epoch);
-    let live = matches!(close, Close::Reattach | Close::OneRequest);
+    let live = matches!(
+        close,
+        Close::Reattach | Close::OneRequest | Close::UnsavedLive
+    );
     assert_eq!(
         status(&db, &turn),
         if live { "started" } else { "completed" }
     );
-    verify_completion(bridge, &model, live.then_some(&turn.stream_label));
+    verify_completion(bridge, &model, live.then_some(&turn.stream_label), close);
     assert_eq!(status(&db, &turn), "completed");
     assert!(!marker.exists());
     assert!(gateway.0.try_wait().unwrap().is_none());

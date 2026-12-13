@@ -161,6 +161,8 @@ struct Receipt {
     reference: SessionRef,
     status: String,
     outcome: Option<String>,
+    error: Option<String>,
+    unsaved_reply: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -180,7 +182,7 @@ struct Admission {
     input_id: Option<String>,
     status: String,
     text: String,
-    replay_after: Option<u64>,
+    streamed_text: Option<String>,
 }
 
 /// A response to the existing session.resume RPC. Keep the file handle until
@@ -242,10 +244,6 @@ impl Recovery {
         if snapshot.session_id != saved.session_id
             || snapshot.replay_epoch != epoch
             || matching.next().is_some()
-            || admission
-                .as_ref()
-                .and_then(|a| a.replay_after)
-                .is_some_and(|seq| seq > snapshot.last_sequence)
             || receipt.is_some_and(|r| {
                 r.input_id != saved.input_id
                     || r.reference.session_id != saved.session_id
@@ -278,7 +276,16 @@ impl Recovery {
         if same_gateway && admission.is_none() {
             if let Some(r) = receipt.filter(|r| r.status == "terminal") {
                 match r.outcome.as_deref() {
-                    Some("completed") => return Some(record),
+                    Some("completed") => {
+                        if r.error.as_deref() == Some("reply_not_saved") {
+                            let reply = r.unsaved_reply.as_deref().filter(|s| !s.is_empty());
+                            if let Some(text) = reply {
+                                chat.restore_message(Role::Assistant, text.to_owned());
+                            }
+                            chat.warn_unsaved_reply(reply.is_some());
+                        }
+                        return Some(record);
+                    }
                     Some("failed") => {
                         chat.mark_submit_failed(
                             "The previous turn failed. A tool may already have run.",
@@ -299,14 +306,8 @@ impl Recovery {
                     "The window closed during this turn. A tool may already have run.",
                 );
                 if active {
-                    // A live answer has no saved message yet. Replay its own
-                    // events, including any text already shown before close.
-                    if a.status == "started" {
-                        if let Some(after) = a.replay_after {
-                            chat.restore_sequence(after);
-                        }
-                    }
-                    chat.resume_running_turn(&a.admission_id);
+                    let prefix = a.streamed_text.as_deref().filter(|_| a.status == "started");
+                    chat.resume_running_turn(&a.admission_id, prefix);
                 }
             }
             _ => chat.restore_interruption(

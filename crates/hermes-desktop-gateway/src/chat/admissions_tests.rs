@@ -501,7 +501,7 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
     };
     let cfg = super::defaults::TurnModelConfig::default();
     store.insert("s", &prompt(1), 1, Some(1), &cfg).unwrap();
-    store.set("a1", "completed", None).unwrap();
+    store.set("a1", "completed", None, None).unwrap();
     store.insert("s", &prompt(2), 2, None, &cfg).unwrap();
     advance(admissions::KEEP_SECONDS);
     store.prune().unwrap();

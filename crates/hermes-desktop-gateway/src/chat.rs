@@ -480,13 +480,6 @@ pub struct Chat {
     pty: pty_manager::PtyManager,
 }
 
-/// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
-#[derive(Default)]
-struct Streamed {
-    text: String,
-    units: usize,
-}
-
 /// A prompt taken for a session: its turn started, or it waits behind the running turn.
 enum Taken {
     Started { generation: u64, sequence: u64 },
@@ -1118,7 +1111,7 @@ impl Chat {
                 // Recorded as started before it runs, so a gateway that stops during the turn
                 // is never taken to have left it waiting.
                 match chat
-                    .record(&prompt.receipt, "started", prompt.generation())
+                    .record(&prompt.receipt, "started", prompt.generation(), None)
                     .await
                 {
                     Ok(()) => next = Some((prompt, slot)),
@@ -1182,6 +1175,7 @@ impl Chat {
         receipt: &str,
         status: &'static str,
         generation: Option<u64>,
+        reason: Option<&'static str>,
     ) -> Result<(), String> {
         let Some(store) = self.admissions.get().cloned() else {
             return Ok(());
@@ -1189,7 +1183,7 @@ impl Chat {
         let receipt = receipt.to_string();
         // Not behind the sessions database's writes: the admissions are a database of their own.
         tokio::task::spawn_blocking(move || {
-            store.set(&receipt, status, generation)?;
+            store.set(&receipt, status, generation, reason)?;
             if status != "started" {
                 tidy(&store);
             }
@@ -1468,21 +1462,18 @@ impl Turn {
         if text == admissions_tests::PANIC_TURN {
             panic!("a turn that panics");
         }
-        let streamed = Arc::new(Mutex::new(Streamed::default()));
         let started = std::time::Instant::now();
         let mut publication = None;
-        let asked = self
-            .ask(text, images, session, &streamed, &mut publication)
-            .await;
+        let asked = self.ask(text, images, session, &mut publication).await;
         // A command approval granted before this turn began lapses with it.
         gateway_approval::end_turn(session.approval_key(), started);
         let payload = match asked {
             Ok((reply, None)) => json!({"text": reply, "status": "complete"}),
             Ok((reply, Some(warning))) => {
-                json!({"text": reply, "status": "complete", "warning": warning})
+                json!({"text": reply, "status": "complete", "warning": warning, "reply_saved": false})
             }
             Err(error) => {
-                let streamed = streamed_text(&streamed);
+                let streamed = session.streamed_text();
                 interrupt::stopped(&error, &streamed).unwrap_or_else(|| {
                     json!({
                         "text": streamed,
@@ -1504,7 +1495,8 @@ impl Turn {
         } else {
             "failed"
         };
-        if let Err(error) = self.chat.record(&self.receipt, outcome, None).await {
+        let reason = (payload["reply_saved"] == false).then_some(admissions::UNSAVED_REPLY);
+        if let Err(error) = self.chat.record(&self.receipt, outcome, None, reason).await {
             // Left `started`: a gateway that starts again reports it `unknown`.
             tracing::warn!("the outcome of a desktop turn was not recorded: {error}");
         }
@@ -1533,7 +1525,6 @@ impl Turn {
         text: String,
         images: Vec<StagedImage>,
         session: &'a Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
         publication: &mut Option<tokio::sync::MutexGuard<'a, ()>>,
     ) -> Result<(String, Option<String>), String> {
         // Use the immutable model snapshot captured at prompt admission, else the gateway's.
@@ -1574,7 +1565,7 @@ impl Turn {
         let answered = match content {
             Ok(content) => {
                 messages.push(Message::user(content));
-                self.run_agent(&model, messages, session, streamed).await
+                self.run_agent(&model, messages, session).await
             }
             Err(error) => Err(error),
         };
@@ -1586,7 +1577,7 @@ impl Turn {
             Err(error) => {
                 // As upstream keeps the user's row once a prompt is admitted, a failed turn
                 // keeps the prompt and what streamed, for the transcript and the next turn.
-                let partial = streamed_text(streamed);
+                let partial = session.streamed_text();
                 if !partial.is_empty() {
                     transcript.push(Message::assistant(partial));
                 }
@@ -1669,10 +1660,9 @@ impl Turn {
         model: &str,
         messages: Vec<Message>,
         session: &Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
         let (agent, offered, unfinished) = self.prepare(model, session).await?;
-        let run = self.answer(&agent, messages, offered, session, streamed);
+        let run = self.answer(&agent, messages, offered, session);
         let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
         unfinished.close(|payload| {
             self.emit(session, "tool.complete", payload, None);
@@ -1731,13 +1721,11 @@ impl Turn {
         messages: Vec<Message>,
         offered: Vec<ToolSchema>,
         session: &Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
         let delta = DeltaSink {
             id: self.id.clone(),
             turn_id: self.turn_id.clone(),
             session: Arc::clone(session),
-            streamed: Arc::clone(streamed),
             admission: self.admission.clone(),
         };
         let on_chunk: Box<dyn Fn(StreamChunk) + Send + Sync> =
@@ -1762,21 +1750,12 @@ fn without_blank_reply(messages: &mut Vec<Message>) {
     }
 }
 
-fn streamed_text(streamed: &Mutex<Streamed>) -> String {
-    streamed
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .text
-        .clone()
-}
-
 /// Sends each streamed piece of the reply as `message.delta`, stamped with the turn, segment
 /// and UTF-16 offset the desktop uses to drop a piece it already has.
 struct DeltaSink {
     id: String,
     turn_id: String,
     session: Arc<LiveSession>,
-    streamed: Arc<Mutex<Streamed>>,
     admission: Option<Admission>,
 }
 
@@ -1789,17 +1768,10 @@ impl DeltaSink {
         else {
             return;
         };
-        let offset = {
-            let mut streamed = self.streamed.lock().unwrap_or_else(|e| e.into_inner());
-            let offset = streamed.units;
-            streamed.units += text.encode_utf16().count();
-            streamed.text.push_str(&text);
-            offset
-        };
         let mut params = json!({
             "type": "message.delta",
             "session_id": self.id,
-            "payload": {"text": text, "turn_id": self.turn_id, "segment": 0, "offset": offset},
+            "payload": {"text": text, "turn_id": self.turn_id, "segment": 0},
         });
         if let Some(admission) = &self.admission {
             admission.stamp(&mut params);
@@ -2226,10 +2198,10 @@ mod tests {
         assert_eq!(err.0, IMAGE_WRITE_FAILED);
 
         // Partial streamed text is persisted on a failed turn.
-        let streamed = Arc::new(Mutex::new(Streamed {
-            text: "partial".into(),
-            units: 7,
-        }));
+        session.publish(
+            json!({"type":"message.delta", "payload":{"text":"partial"}}),
+            None,
+        );
         let turn = Turn {
             chat: Arc::clone(&chat),
             id: id.clone(),
@@ -2243,13 +2215,7 @@ mod tests {
         };
         let mut publication = None;
         assert!(turn
-            .ask(
-                "hello".into(),
-                Vec::new(),
-                &session,
-                &streamed,
-                &mut publication
-            )
+            .ask("hello".into(), Vec::new(), &session, &mut publication)
             .await
             .is_err());
         let saved = chat.history(&id).unwrap().unwrap();
@@ -2348,7 +2314,6 @@ mod tests {
                 )
                 .unwrap();
             drop(db_conn);
-            let streamed = Arc::new(Mutex::new(Streamed::default()));
             let turn = Turn {
                 chat: Arc::clone(&broken_chat),
                 id: bid,
@@ -2361,7 +2326,7 @@ mod tests {
                 turn_config: defaults::TurnModelConfig::default(),
             };
             let err = turn
-                .ask("hello".into(), Vec::new(), &bsession, &streamed, &mut None)
+                .ask("hello".into(), Vec::new(), &bsession, &mut None)
                 .await
                 .unwrap_err();
             assert!(err.contains("the prompt was not saved:"), "{err}");

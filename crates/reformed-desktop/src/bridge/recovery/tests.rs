@@ -7,7 +7,7 @@ fn pending(input: &str, status: &str) -> Admission {
         input_id: Some(input.into()),
         status: status.into(),
         text: "same request".into(),
-        replay_after: None,
+        streamed_text: None,
     }
 }
 
@@ -241,8 +241,37 @@ fn shared_receipt(path: &Path, outcome: &str) -> (ChatState, String, Recovery) {
         },
         status: "terminal".into(),
         outcome: Some(outcome.into()),
+        error: None,
+        unsaved_reply: None,
     });
     (chat, request, recovery)
+}
+
+#[test]
+fn an_unsaved_reply_is_shown_if_retained_and_always_warns() {
+    for answer in [Some("retained reply"), None] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending");
+        let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
+        let receipt = recovery.snapshot.submission.as_mut().unwrap();
+        receipt.error = Some("reply_not_saved".into());
+        receipt.unsaved_reply = answer.map(str::to_owned);
+        recovery.apply(&mut chat, 1, "new", &request).unwrap();
+        assert!(matches!(chat.submit_state(), SubmitState::Idle));
+        assert_eq!(
+            chat.transcript()
+                .iter()
+                .filter(|m| m.content == "retained reply")
+                .count(),
+            usize::from(answer.is_some())
+        );
+        let warning = chat.last_error().unwrap();
+        assert!(warning.contains(if answer.is_some() {
+            "Copy it"
+        } else {
+            "could not be recovered"
+        }));
+    }
 }
 
 #[test]
@@ -358,34 +387,48 @@ fn completion_after_the_last_frame_keeps_the_turn_for_reopen() {
 }
 
 #[test]
-fn only_a_live_admission_can_replay_from_its_own_start() {
-    for (status, after, expected) in [
-        ("started", Some(9), Some(9)),
-        ("started", None, Some(14)),
-        ("started", Some(15), None),
-        ("queued", None, Some(14)),
-        ("unknown", Some(8), Some(14)),
-    ] {
+fn only_the_matching_live_admission_restores_a_prefix_at_the_snapshot_cursor() {
+    for status in ["started", "queued", "unknown"] {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("pending");
         let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
         recovery.snapshot.submission = None;
         let mut admission = pending("ours", status);
-        admission.replay_after = after;
-        recovery.snapshot.pending = vec![admission];
+        admission.streamed_text = Some("prefix".into());
+        let mut other = pending("other", "started");
+        other.streamed_text = Some("unrelated".into());
+        recovery.snapshot.pending = vec![other, admission];
         recovery.snapshot.messages.push(Message {
             role: "assistant".into(),
             content: "earlier answer".into(),
         });
-        let saved = recovery.apply(&mut chat, 1, "new", &request);
-        assert_eq!(saved.map(|_| chat.last_seq()), expected);
-        assert_eq!(
+        recovery.apply(&mut chat, 1, "new", &request).unwrap();
+        assert_eq!(chat.last_seq(), 14);
+        let count = |text| {
             chat.transcript()
                 .iter()
-                .filter(|m| m.content == "earlier answer")
-                .count(),
-            usize::from(expected.is_some())
-        );
+                .filter(|m| m.content == text)
+                .count()
+        };
+        assert_eq!(count("earlier answer"), 1);
+        assert_eq!(count("unrelated"), 0);
+        assert_eq!(count("prefix"), usize::from(status == "started"));
+        if status == "started" {
+            for (seq, text) in [(14, "prefix"), (15, " suffix")] {
+                chat.on_event(GatewayEvent {
+                    run: 1,
+                    session_id: Some("original".into()),
+                    replay_epoch: Some("new".into()),
+                    seq: Some(seq),
+                    kind: GatewayEventKind::MessageDelta {
+                        admission_id: Some("admission-ours".into()),
+                        turn_id: None,
+                        text: text.into(),
+                    },
+                });
+            }
+            assert_eq!(chat.transcript().back().unwrap().content, "prefix suffix");
+        }
     }
 }
 

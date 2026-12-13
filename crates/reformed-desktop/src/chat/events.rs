@@ -282,6 +282,9 @@ impl ChatState {
                     if settles_active {
                         self.submit = SubmitState::Idle;
                         self.last_error = None;
+                        if error.as_deref() == Some("reply_not_saved") {
+                            self.warn_unsaved_reply(!text.is_empty());
+                        }
                     }
                 } else {
                     if let Some(msg) = self.transcript.iter_mut().find(|m| m.id == msg_id) {
@@ -435,6 +438,14 @@ impl ChatState {
         self.transcript.back_mut().expect("message was just pushed")
     }
 
+    pub(crate) fn warn_unsaved_reply(&mut self, visible: bool) {
+        self.last_error = Some(if visible {
+            "The turn finished but the reply was not saved. Copy it before closing this window."
+        } else {
+            "The turn finished but its reply could not be recovered. A tool may already have run."
+        }.into());
+    }
+
     pub(crate) fn restore_message(&mut self, role: Role, content: String) {
         let id = self.alloc_id("saved");
         self.push_message(ChatMessage {
@@ -445,8 +456,13 @@ impl ChatState {
         });
     }
 
-    pub(crate) fn resume_running_turn(&mut self, admission: &str) {
+    pub(crate) fn resume_running_turn(&mut self, admission: &str, prefix: Option<&str>) {
         self.promote_pending_submission(Some(admission));
+        if let Some(text) = prefix.filter(|text| !text.is_empty()) {
+            let content = bound_text(text, self.max_message_bytes);
+            self.ensure_assistant_message(admission).content = content;
+            self.active_assistant_id = Some(admission.to_owned());
+        }
     }
 
     pub(crate) fn restore_interruption(

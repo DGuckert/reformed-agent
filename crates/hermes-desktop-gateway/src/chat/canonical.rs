@@ -238,7 +238,7 @@ impl Chat {
             Some(Ok(rows)) => rows,
             _ => Vec::new(),
         };
-        Ok(self.snapshot(&id, &session, rows, false))
+        Ok(self.snapshot(&id, &session, rows, false, None))
     }
 
     /// Attaches `conn` to a live session, or to one saved earlier (a restarted gateway's).
@@ -282,11 +282,29 @@ impl Chat {
         let rows = history()?;
         session.subscribe(conn.id, &conn.outbox);
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
-        let mut snapshot = self.snapshot(id, &session, rows, omit);
+        let mut snapshot = self.snapshot(id, &session, rows, omit, input.map(String::as_str));
         if let Some(input) = input {
             if let Some(row) = self.recorded(id, Some(input))? {
                 let mut receipt = self.receipt(&row);
                 receipt["input_id"] = input.clone().into();
+                if !omit && row.error.as_deref() == Some(admissions::UNSAVED_REPLY) {
+                    // The transcript did not commit. Only the same admission's
+                    // retained completion can provide the reply without a retry.
+                    if let Some(event) =
+                        session
+                            .events_since(0)
+                            .events
+                            .into_iter()
+                            .rev()
+                            .find(|event| {
+                                event["type"] == "message.complete"
+                                    && event["admission_id"] == row.admission_id
+                                    && event["payload"]["status"] == "complete"
+                            })
+                    {
+                        receipt["unsaved_reply"] = event["payload"]["text"].clone();
+                    }
+                }
                 snapshot["submission"] = receipt;
             }
         }
@@ -403,7 +421,7 @@ impl Chat {
             "authority_epoch": AUTHORITY_EPOCH,
             "execution_generation": row.generation,
         });
-        // Why a prompt the gateway settled at start-up was not run.
+        // A failed admission or a completed turn whose reply was not saved.
         if let Some(error) = &row.error {
             receipt["error"] = json!(error);
         }
@@ -412,9 +430,17 @@ impl Chat {
 
     /// A session's snapshot, as upstream's `session.create` and `session.resume` answer: its saved
     /// user and assistant `rows`, or only their count when `omit` is set.
-    fn snapshot(&self, id: &str, session: &LiveSession, rows: Vec<Value>, omit: bool) -> Value {
+    fn snapshot(
+        &self,
+        id: &str,
+        session: &LiveSession,
+        rows: Vec<Value>,
+        omit: bool,
+        input_id: Option<&str>,
+    ) -> Value {
         // One look at the session, so `running`, the generation and `pending` agree.
-        let ((running, last_sequence, generation), pending) = session.status(id);
+        let ((running, last_sequence, generation), pending) =
+            session.resume_status(id, input_id.filter(|_| !omit));
         let mut info = self.session_info();
         info["desktop_protocol"] = CANONICAL_PROTOCOL.into();
         info["profile_name"] = PROFILE.into();
