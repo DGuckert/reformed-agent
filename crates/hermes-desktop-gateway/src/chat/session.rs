@@ -206,6 +206,9 @@ struct Hub {
 
 pub(crate) struct LiveSession {
     hub: Mutex<Hub>,
+    /// A resume sees the state before a turn is saved or after its final event.
+    /// Never held whilst waiting for a model, a tool or a client.
+    pub(super) publication: tokio::sync::Mutex<()>,
     budget: Arc<Budget>,
     /// Images staged by `image.attach_bytes` for the next prompt.
     images: Mutex<Vec<StagedImage>>,
@@ -226,6 +229,7 @@ impl LiveSession {
     pub(super) fn new(budget: Arc<Budget>) -> Arc<Self> {
         let session = Arc::new(Self {
             hub: Mutex::default(),
+            publication: tokio::sync::Mutex::default(),
             budget: Arc::clone(&budget),
             images: Mutex::default(),
             defaults: Mutex::default(),

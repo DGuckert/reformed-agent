@@ -1470,7 +1470,10 @@ impl Turn {
         }
         let streamed = Arc::new(Mutex::new(Streamed::default()));
         let started = std::time::Instant::now();
-        let asked = self.ask(text, images, session, &streamed).await;
+        let mut publication = None;
+        let asked = self
+            .ask(text, images, session, &streamed, &mut publication)
+            .await;
         // A command approval granted before this turn began lapses with it.
         gateway_approval::end_turn(session.approval_key(), started);
         let payload = match asked {
@@ -1491,6 +1494,7 @@ impl Turn {
             }
         };
         self.finish(session, payload).await;
+        drop(publication);
     }
 
     /// Ends the turn with `payload`: records its outcome, then sends `message.complete`.
@@ -1524,12 +1528,13 @@ impl Turn {
     }
 
     /// Runs the turn; returns the reply and a warning when it could not be saved.
-    async fn ask(
+    async fn ask<'a>(
         &self,
         text: String,
         images: Vec<StagedImage>,
-        session: &Arc<LiveSession>,
+        session: &'a Arc<LiveSession>,
         streamed: &Arc<Mutex<Streamed>>,
+        publication: &mut Option<tokio::sync::MutexGuard<'a, ()>>,
     ) -> Result<(String, Option<String>), String> {
         // Use the immutable model snapshot captured at prompt admission, else the gateway's.
         let model = self
@@ -1573,6 +1578,9 @@ impl Turn {
             }
             Err(error) => Err(error),
         };
+        // A partial reply is also saved on failure. Keep the transcript, the
+        // admission receipt and the replay cursor together through finish().
+        *publication = Some(session.publication.lock().await);
         let mut result = match answered {
             Ok(result) => result,
             Err(error) => {
@@ -2233,8 +2241,15 @@ mod tests {
             receipt: String::new(),
             turn_config: defaults::TurnModelConfig::default(),
         };
+        let mut publication = None;
         assert!(turn
-            .ask("hello".into(), Vec::new(), &session, &streamed)
+            .ask(
+                "hello".into(),
+                Vec::new(),
+                &session,
+                &streamed,
+                &mut publication
+            )
             .await
             .is_err());
         let saved = chat.history(&id).unwrap().unwrap();
@@ -2250,6 +2265,26 @@ mod tests {
                 .any(|m| m["role"] == "assistant" && m["content"] == "partial"),
             "partial assistant message not persisted: {saved:?}"
         );
+
+        // Force a resume after the database write but before the final event.
+        // Reading these rows with the previous cursor would replay the reply.
+        use futures::FutureExt as _;
+        let mut resume = chat.call(&canon_conn, "session.resume", json!({"session_id": id}));
+        assert!(resume.as_mut().now_or_never().is_none());
+        let other_id = chat.create(&conn)["session_id"].clone();
+        let other = chat.call(
+            &canon_conn,
+            "session.resume",
+            json!({"session_id": other_id}),
+        );
+        assert!(other.now_or_never().unwrap().is_ok());
+        turn.finish(&session, json!({"text":"partial", "status":"error"}))
+            .await;
+        drop(publication);
+        let snapshot = resume.await.unwrap();
+        assert_eq!(snapshot["messages"], json!(saved));
+        assert_eq!(snapshot["last_sequence"], session.status(&id).0 .1);
+        assert!(snapshot["last_sequence"].as_u64().unwrap() > 0);
     }
 
     #[tokio::test]
@@ -2326,7 +2361,7 @@ mod tests {
                 turn_config: defaults::TurnModelConfig::default(),
             };
             let err = turn
-                .ask("hello".into(), Vec::new(), &bsession, &streamed)
+                .ask("hello".into(), Vec::new(), &bsession, &streamed, &mut None)
                 .await
                 .unwrap_err();
             assert!(err.contains("the prompt was not saved:"), "{err}");

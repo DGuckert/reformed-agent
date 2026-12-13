@@ -55,7 +55,7 @@ pub(super) const METHODS: &[(&str, Handler)] = &[
         ready(r.chat.canonical_create(&r.params, &r.conn))
     }),
     ("session.resume", |r| {
-        ready(r.chat.canonical_resume(&r.params, &r.conn))
+        Box::pin(async move { r.chat.canonical_resume(&r.params, &r.conn).await })
     }),
     ("prompt.submit", |r| {
         ready(r.chat.canonical_submit(&r.params, &r.conn))
@@ -242,7 +242,7 @@ impl Chat {
     }
 
     /// Attaches `conn` to a live session, or to one saved earlier (a restarted gateway's).
-    fn canonical_resume(
+    async fn canonical_resume(
         &self,
         params: &Map<String, Value>,
         conn: &Conn,
@@ -266,31 +266,26 @@ impl Chat {
             Some(Err(e)) => Err((STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}"))),
             Some(Ok(rows)) => Ok(rows),
         };
-        let rows = history()?;
-        let session = {
-            let mut sessions = self.lock_sessions();
-            match sessions.get(id) {
-                Some(session) => Arc::clone(session),
-                None if rows.is_empty() => return Err(not_found()),
-                None => Arc::clone(
-                    sessions
-                        .entry(id.clone())
-                        .or_insert_with(|| self.restore_session(id)),
-                ),
-            }
+        let live = self.lock_sessions().get(id).cloned();
+        let session = match live {
+            Some(session) => session,
+            None if history()?.is_empty() => return Err(not_found()),
+            None => Arc::clone(
+                self.lock_sessions()
+                    .entry(id.clone())
+                    .or_insert_with(|| self.restore_session(id)),
+            ),
         };
+        // A turn publishes its transcript, receipt and final event in that
+        // order. Reading between them would replay an already saved answer.
+        let _publication = session.publication.lock().await;
+        let rows = history()?;
         session.subscribe(conn.id, &conn.outbox);
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
         let mut snapshot = self.snapshot(id, &session, rows, omit);
-        // Sample pending work before reading the receipt. If the turn finishes
-        // during resume, a terminal receipt also needs the final transcript.
-        // A still-active snapshot is covered by the subscription and replay.
         if let Some(input) = input {
             if let Some(row) = self.recorded(id, Some(input))? {
                 let mut receipt = self.receipt(&row);
-                if receipt["status"] == "terminal" {
-                    snapshot = self.snapshot(id, &session, history()?, omit);
-                }
                 receipt["input_id"] = input.clone().into();
                 snapshot["submission"] = receipt;
             }
@@ -451,8 +446,8 @@ mod tests {
     use super::*;
     use tokio::sync::mpsc;
 
-    #[test]
-    fn canonical_profile_refusal_eviction_and_missing_history() {
+    #[tokio::test]
+    async fn canonical_profile_refusal_eviction_and_missing_history() {
         let other: Map<String, Value> = serde_json::from_value(json!({"profile": "work"})).unwrap();
         assert!(refuse_profile(&other).is_some());
 
@@ -470,8 +465,11 @@ mod tests {
         }
         let mut bad = Map::new();
         bad.insert("session_id".into(), json!(""));
-        assert!(chat.canonical_resume(&bad, &conn).is_err());
+        assert!(chat.canonical_resume(&bad, &conn).await.is_err());
         bad.insert("session_id".into(), json!(123));
-        assert_eq!(chat.canonical_resume(&bad, &conn).unwrap_err().0, REFUSED);
+        assert_eq!(
+            chat.canonical_resume(&bad, &conn).await.unwrap_err().0,
+            REFUSED
+        );
     }
 }
