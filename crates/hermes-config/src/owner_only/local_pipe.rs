@@ -1,5 +1,5 @@
 //! Local Windows control channel for a single desktop profile.
-//! Only the same user in the same logon and elevation context can attach.
+//! Only the same user in the same logon, elevation and integrity context can attach.
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -7,12 +7,10 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, HANDLE,
-    WAIT_TIMEOUT,
-};
+use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, HANDLE, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenElevation, TokenSessionId, TokenStatistics, TOKEN_ELEVATION,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevation,
+    TokenIntegrityLevel, TokenSessionId, TokenStatistics, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL,
     TOKEN_STATISTICS,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -141,33 +139,13 @@ pub struct Listener {
     next: NamedPipeServer,
 }
 
-// A discovery client can time out before a cold gateway enters accept.
-// Only a vanished client is retryable. Keep other failures visible to the owner.
-fn client_connected(result: io::Result<()>) -> io::Result<bool> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(e)
-            if matches!(
-                e.raw_os_error().map(|code| code as u32),
-                Some(ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
-            ) =>
-        {
-            Ok(false)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 impl Listener {
+    /// A client that left before this call still yields its stream, which
+    /// reads as closed.
     pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
-        loop {
-            let result = self.next.connect().await;
-            let next = create(&self.name, false)?;
-            let stream = std::mem::replace(&mut self.next, next);
-            if client_connected(result)? {
-                return Ok(stream);
-            }
-        }
+        self.next.connect().await?;
+        let next = create(&self.name, false)?;
+        Ok(std::mem::replace(&mut self.next, next))
     }
 }
 
@@ -197,6 +175,9 @@ struct Identity {
     logon: (i32, u32),
     session: u32,
     elevated: bool,
+    /// The mandatory label's RID, so a lower-integrity process of the same
+    /// user, such as a sandboxed one, cannot pose as either peer.
+    integrity: u32,
 }
 
 fn identity(token: &OwnedHandle) -> io::Result<Identity> {
@@ -238,6 +219,32 @@ fn identity(token: &OwnedHandle) -> io::Result<Identity> {
         }
         require_verified(written as usize == size)?;
     }
+    // TOKEN_MANDATORY_LABEL (16 bytes) and its SID (at most 68 bytes), 8-byte
+    // aligned for the pointer it holds.
+    let mut label = [0u64; 16];
+    let mut written = 0;
+    // SAFETY: label is a live, aligned buffer of the size passed. The token is
+    // open for TOKEN_QUERY throughout.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let read = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            label.as_mut_ptr().cast(),
+            size_of_val(&label) as u32,
+            &mut written,
+        )
+    } != 0;
+    let header = size_of::<TOKEN_MANDATORY_LABEL>() as u32;
+    require_verified(read && written >= header)?;
+    // SAFETY: on success label starts with a TOKEN_MANDATORY_LABEL whose SID
+    // lies in label. The RID is the SID's last sub-authority.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let integrity = unsafe {
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(sid)).checked_sub(1);
+        *GetSidSubAuthority(sid, last.ok_or_else(refused)?)
+    };
     Ok(Identity {
         sid: user_from_token(token, &mut [0u64; 16])?,
         logon: (
@@ -246,6 +253,7 @@ fn identity(token: &OwnedHandle) -> io::Result<Identity> {
         ),
         session,
         elevated: elevation.TokenIsElevated != 0,
+        integrity,
     })
 }
 
@@ -389,10 +397,10 @@ mod tests {
         let request = tokio::task::spawn_blocking(move || {
             exchange(&home, b"identify\n", Duration::from_secs(3))
         });
+        // The client may leave before or after this end accepts it.
+        let connected = server.connect().await.is_ok();
         let mut first = [0; 1];
-        if server.connect().await.is_ok() {
-            assert!(!matches!(server.read(&mut first).await, Ok(1)));
-        }
+        assert!(!connected || !matches!(server.read(&mut first).await, Ok(1)));
         let error = request.await.unwrap().err().expect("unverified listener");
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error:?}");
     }
@@ -462,17 +470,23 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
-    #[test]
-    fn accept_only_retries_when_the_client_disappeared() {
-        for code in [ERROR_NO_DATA, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED] {
-            let err = io::Error::from_raw_os_error(code as i32);
-            assert!(!client_connected(Err(err)).unwrap());
-        }
-        let failure = io::Error::from(io::ErrorKind::PermissionDenied);
-        assert_eq!(
-            client_connected(Err(failure)).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+    #[tokio::test]
+    async fn a_client_that_left_unserved_does_not_stop_the_next_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut listener = bind(dir.path()).unwrap();
+        let name = pipe_name(&canonical_home(dir.path()).unwrap()).unwrap();
+        drop(ClientOptions::new().open(&name).unwrap());
+        let wait = Duration::from_secs(5);
+        let mut gone = tokio::time::timeout(wait, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!matches!(gone.read(&mut [0; 1]).await, Ok(1)));
+        let _client = ClientOptions::new().open(&name).unwrap();
+        tokio::time::timeout(wait, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
@@ -482,6 +496,13 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         let handle = OwnedHandle::from(file);
         assert!(identity(&handle).is_err());
+    }
+
+    #[test]
+    fn a_process_reads_its_own_integrity_level() {
+        let ours = identity(&process_token(None).unwrap()).unwrap();
+        // Medium (0x2000) or above: tests never run at low integrity.
+        assert!(ours.integrity >= 0x2000, "{ours:?}");
     }
 
     #[test]

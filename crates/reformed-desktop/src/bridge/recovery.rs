@@ -14,7 +14,7 @@ use crate::client::Client;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Interrupted {
     session_id: String,
@@ -25,6 +25,7 @@ pub(super) struct Interrupted {
 
 const READ_ERROR: &str = "Could not verify the previous turn. A tool may already have run. Check the saved turn in this profile before reconnecting.";
 const RESUME_ERROR: &str = "Could not confirm the previous session. A tool may already have run. Reconnect to check again.";
+const UNKNOWN: &str = "Delivery unknown. A tool may already have run.";
 
 impl Interrupted {
     pub(super) fn capture(state: &SubmitState) -> Option<Self> {
@@ -46,14 +47,17 @@ impl Interrupted {
         }
     }
 
-    fn read(path: &Path) -> Result<Option<(Self, NoFollowRead)>, &'static str> {
+    /// An error keeps the handle of a small regular file that is not a valid record.
+    fn read(path: &Path) -> Result<Option<(Self, NoFollowRead)>, Option<NoFollowRead>> {
         match std::fs::symlink_metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Ok(meta) if meta.is_file() && meta.len() <= 512 => {}
-            _ => return Err(READ_ERROR),
+            _ => return Err(None),
         }
-        let file = read_regular_file_no_follow(path).map_err(|_| READ_ERROR)?;
-        let saved: Self = serde_json::from_str(&file.content).map_err(|_| READ_ERROR)?;
+        let file = read_regular_file_no_follow(path).map_err(|_| None)?;
+        let Ok(saved) = serde_json::from_str::<Self>(&file.content) else {
+            return Err(Some(file));
+        };
         for id in [&saved.session_id, &saved.input_id]
             .into_iter()
             .chain(saved.gateway_epoch.as_ref())
@@ -62,7 +66,7 @@ impl Interrupted {
                 || id.len() > 128
                 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             {
-                return Err(READ_ERROR);
+                return Err(Some(file));
             }
         }
         Ok(Some((saved, file)))
@@ -84,12 +88,13 @@ pub(super) struct Record {
 }
 
 impl Record {
+    /// The same live file with the same text, so also the same parsed record.
+    /// An unreadable record held for dismissal is checked the same way.
     fn verify(&self, path: &Path) -> Result<NoFollowRead, &'static str> {
-        let (saved, file) = Interrupted::read(path)?.ok_or(READ_ERROR)?;
-        if self.saved != saved || !self.file.same_record(&file) {
-            return Err(READ_ERROR);
+        match Interrupted::read(path) {
+            Ok(Some((_, file))) | Err(Some(file)) if self.file.same_record(&file) => Ok(file),
+            _ => Err(READ_ERROR),
         }
-        Ok(file)
     }
 }
 
@@ -127,6 +132,17 @@ impl super::BridgeState {
         }
         self.record = None;
         true
+    }
+
+    /// A record the gateway cannot resume stays until the user dismisses its
+    /// warning. Nothing about its turn is known, so nothing is sent again.
+    pub(super) fn hold_unresumable(&mut self, lost: Option<Record>) {
+        if let Some(record) = &lost {
+            let input = record.saved.input_id.clone();
+            self.chat
+                .restore_interruption(input, None, String::new(), UNKNOWN);
+        }
+        self.record = lost;
     }
 
     pub(super) fn retire_if_settled(&mut self) {
@@ -196,12 +212,26 @@ pub(super) struct Recovery {
     snapshot: Snapshot,
 }
 
+/// How a window opens. A new session can hold a record that cannot be
+/// resumed: only the user's dismissal of its warning retires it.
+pub(super) enum Found {
+    New(Option<Record>),
+    Resume(Box<Recovery>),
+}
+
 impl Recovery {
-    pub(super) fn fetch(path: PathBuf, client: &Client) -> Result<Option<Self>, &'static str> {
-        let Some((saved, file)) = Interrupted::read(&path)? else {
-            return Ok(None);
+    pub(super) fn fetch(path: PathBuf, client: &Client) -> Result<Found, &'static str> {
+        let (saved, file) = match Interrupted::read(&path) {
+            Ok(Some(found)) => found,
+            Ok(None) => return Ok(Found::New(None)),
+            // Only a small regular file is held, so its dismissal can remove it.
+            Err(Some(file)) => {
+                let saved = Interrupted::default();
+                return Ok(Found::New(Some(Record { saved, file })));
+            }
+            Err(None) => return Err(READ_ERROR),
         };
-        let snapshot = client
+        let reply = client
             .request::<Snapshot>(
                 "session.resume",
                 json!({
@@ -209,14 +239,24 @@ impl Recovery {
                     "submission_id": saved.input_id,
                 }),
             )
-            .wait()
-            .map_err(|_| RESUME_ERROR)?;
-        Ok(Some(Self {
+            .wait();
+        let snapshot = match reply {
+            // The gateway holds neither the session nor a saved row of it, so
+            // it can never confirm this turn. Any other failure may pass.
+            Err(crate::client::Error::Rpc {
+                code: 4001,
+                message,
+            }) if message == "session_not_found" => {
+                return Ok(Found::New(Some(Record { saved, file })));
+            }
+            reply => reply.map_err(|_| RESUME_ERROR)?,
+        };
+        Ok(Found::Resume(Box::new(Self {
             path,
             saved,
             file,
             snapshot,
-        }))
+        })))
     }
 
     pub(super) fn apply(
@@ -316,12 +356,7 @@ impl Snapshot {
                     chat.resume_running_turn(&a.admission_id, prefix, a.streamed_truncated);
                 }
             }
-            _ => chat.restore_interruption(
-                saved.input_id.clone(),
-                None,
-                String::new(),
-                "Delivery unknown. A tool may already have run.",
-            ),
+            _ => chat.restore_interruption(saved.input_id.clone(), None, String::new(), UNKNOWN),
         }
     }
 }

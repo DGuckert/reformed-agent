@@ -166,6 +166,11 @@ fn restart_stops_the_profiles_gateway_and_serves_it_from_the_new_process() {
     let _owner = Owner(home.path());
     let first = ensure(home.path());
     let old = local::running_pid(home.path()).unwrap().unwrap();
+    // The profile's own gateway holds its pipe, so a second run is refused.
+    let duplicate = gateway(home.path(), &["run"]).assert().failure();
+    assert!(String::from_utf8_lossy(&duplicate.get_output().stderr)
+        .contains("Desktop local runtime: cannot claim the local gateway pipe"));
+    assert_eq!(local::running_pid(home.path()).unwrap(), Some(old));
     let restarted = command(home.path(), &["restart"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

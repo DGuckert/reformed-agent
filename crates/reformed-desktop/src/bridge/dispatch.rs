@@ -13,6 +13,7 @@ use crate::chat::{
 use crate::client::{self, Client, Notification};
 use crate::session_controls::{SessionDefaultsPatch, SessionDefaultsReply};
 
+use super::recovery::Found;
 use super::BridgeState;
 
 pub(super) type OnLost = Arc<dyn Fn(u64) + Send + Sync>;
@@ -27,7 +28,7 @@ pub(super) struct Dispatcher {
 }
 
 enum Open {
-    Created(String),
+    Created(String, Option<super::recovery::Record>),
     Resumed(Box<super::recovery::Recovery>),
 }
 
@@ -43,8 +44,10 @@ impl BridgeState {
             Ok(Open::Resumed(saved)) => {
                 self.record = saved.apply(&mut self.chat, run, &epoch, request);
             }
-            Ok(Open::Created(id)) => {
+            Ok(Open::Created(id, lost)) => {
                 self.chat.on_session_created(run, &epoch, request, Ok(id));
+                // With no record, a handle kept from before was retired elsewhere.
+                self.hold_unresumable(lost);
             }
             Err(reason) => {
                 self.chat
@@ -134,18 +137,18 @@ impl Dispatcher {
         std::thread::Builder::new()
             .name("desktop-create".into())
             .spawn(move || {
-                let recovery = recovery_path.map_or(Ok(None), |path| {
+                let recovery = recovery_path.map_or(Ok(Found::New(None)), |path| {
                     super::recovery::Recovery::fetch(path, &client)
                 });
                 let opened = match recovery {
-                    Ok(Some(saved)) => Ok(Open::Resumed(Box::new(saved))),
-                    Ok(None) => client
+                    Ok(Found::Resume(saved)) => Ok(Open::Resumed(saved)),
+                    Ok(Found::New(lost)) => client
                         .request::<CreateReply>(
                             "session.create",
                             json!({"request_id": request_id, "source": "gui"}),
                         )
                         .wait()
-                        .map(|r| Open::Created(r.session_id))
+                        .map(|r| Open::Created(r.session_id, lost))
                         .map_err(|e| e.to_string()),
                     Err(reason) => Err(reason.to_owned()),
                 };

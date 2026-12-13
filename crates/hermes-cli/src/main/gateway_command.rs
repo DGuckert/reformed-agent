@@ -1815,4 +1815,28 @@ mod gateway_command_cov_tests {
         let unusable = std::ptr::without_provenance_mut(1);
         assert!(stop_inheriting([absent, absent, unusable]).is_err());
     }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn windows_local_mode_off_only_where_no_control_pipe_can_exist() {
+        // A share is refused from its path alone, before any access.
+        let share = Path::new(r"\\localhost\share\agent");
+        assert!(claim_desktop_runtime(share).unwrap().is_none());
+        windows_gateway_status(share).unwrap();
+        stop_windows_gateway(share).await.unwrap();
+        // A held pipe name refuses a second run, whoever holds it.
+        let dir = tempfile::tempdir().unwrap();
+        windows_gateway_status(dir.path()).unwrap();
+        let _held = claim_desktop_runtime(dir.path()).unwrap().expect("held");
+        let err = claim_desktop_runtime(dir.path()).err().expect("refused");
+        assert!(
+            matches!(&err, AgentError::Config(msg) if msg.starts_with("Desktop local runtime: ")),
+            "{err:?}"
+        );
+        // A home that is not a directory is an error, not a quiet fallback.
+        let file = dir.path().join("not-a-profile");
+        std::fs::write(&file, b"untouched").unwrap();
+        assert!(claim_desktop_runtime(&file).is_err());
+    }
+
 }
