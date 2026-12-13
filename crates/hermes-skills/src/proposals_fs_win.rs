@@ -547,6 +547,36 @@ pub(super) fn create_dir_private(path: &Path) -> Result<(), std::io::Error> {
     std::fs::create_dir(path)
 }
 
+/// The Windows profile already exists independently of the store. Its parent
+/// is normally system-owned. Flush the profile and each changed level beneath
+/// it, leaving the ordinary volume walk in place for unrelated paths.
+pub(super) fn sync_profile_ancestors(dir: &Path) -> std::io::Result<bool> {
+    let profile =
+        directories::BaseDirs::new().and_then(|dirs| std::fs::canonicalize(dirs.home_dir()).ok());
+    sync_from_profile(dir, profile, sync_dir_exact)
+}
+
+fn sync_from_profile(
+    dir: &Path,
+    profile: Option<PathBuf>,
+    mut flush: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<bool> {
+    let Some(mut profile) = profile else {
+        return Ok(false);
+    };
+    let Ok(relative) = dir.strip_prefix(&profile) else {
+        return Ok(false);
+    };
+    if profile.parent().is_none() {
+        return Ok(false);
+    }
+    for component in relative.components() {
+        flush(&profile)?;
+        profile.push(component);
+    }
+    Ok(true)
+}
+
 pub(super) fn same_sync_boundary(_anchor: &Path, candidate: &Path) -> Result<bool, std::io::Error> {
     // Stop explicitly before the NTFS volume root (e.g. `C:\`), which requires raw-volume admin
     // privileges to flush via FlushFileBuffers.
