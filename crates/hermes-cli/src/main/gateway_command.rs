@@ -178,32 +178,7 @@ async fn run_gateway(
             #[cfg(windows)]
             stop_windows_gateway(&hermes_state_root(&cli)).await?;
             #[cfg(not(windows))]
-            let pid_path = gateway_pid_path_for_cli(&cli);
-            #[cfg(not(windows))]
-            let home = hermes_state_root(&cli);
-            #[cfg(not(windows))]
-            let signalled =
-                read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
-            #[cfg(not(windows))]
-            if let Some(pid) = signalled {
-                let _ = gateway_pid_terminate(pid);
-                cleanup_stale_gateway_metadata(&pid_path);
-                println!("Stopped existing gateway process {}.", pid);
-            }
-            // The old owner holds the home until it has shut down, and a run without the lock
-            // lives until then; give it time to finish. A lock that cannot be used is not waited
-            // on for its own sake: the run names the refusal.
-            #[cfg(unix)]
-            {
-                use hermes_desktop_gateway::local::{lock_holder, LockHolder};
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                while (matches!(lock_holder(&home), Ok(LockHolder::Held(_)))
-                    || signalled.is_some_and(gateway_pid_is_alive))
-                    && std::time::Instant::now() < deadline
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            }
+            stop_gateway_for_restart(&cli).await;
             return Box::pin(run_gateway(
                 cli,
                 Some("run".to_string()),
@@ -619,6 +594,32 @@ async fn run_gateway(
 fn log_recovered_pending_replies(recovered: usize) {
     if recovered > 0 {
         tracing::info!(recovered, "Sent replies a gateway restart had cut off");
+    }
+}
+
+#[cfg(not(windows))]
+async fn stop_gateway_for_restart(cli: &Cli) {
+    let pid_path = gateway_pid_path_for_cli(cli);
+    let home = hermes_state_root(cli);
+    let signalled = read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
+    if let Some(pid) = signalled {
+        let _ = gateway_pid_terminate(pid);
+        cleanup_stale_gateway_metadata(&pid_path);
+        println!("Stopped existing gateway process {}.", pid);
+    }
+    // The old owner holds the home until it has shut down, and a run without the lock
+    // lives until then; give it time to finish. A lock that cannot be used is not waited
+    // on for its own sake: the run names the refusal.
+    #[cfg(unix)]
+    {
+        use hermes_desktop_gateway::local::{lock_holder, LockHolder};
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while (matches!(lock_holder(&home), Ok(LockHolder::Held(_)))
+            || signalled.is_some_and(gateway_pid_is_alive))
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     }
 }
 

@@ -185,9 +185,8 @@ impl BridgeState {
                 }
             }
             _ => EventOutcome {
-                lost_run: None,
-                effect: None,
                 wake: true,
+                ..EventOutcome::default()
             },
         }
     }

@@ -110,7 +110,7 @@ fn case_sensitive(dir: &Path) -> bool {
 fn pipe_name(home: &Path) -> io::Result<String> {
     let path = home.to_str().ok_or_else(refused)?;
     let mut normalized = path
-        .strip_prefix(r"\\?\")
+        .strip_prefix("\\\\?\\")
         .unwrap_or(path)
         .replace('/', "\\");
     if !home.ancestors().skip(1).any(case_sensitive) {

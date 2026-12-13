@@ -550,6 +550,18 @@ pub fn claim(home: &Path) -> Result<Option<LocalRuntime>, String> {
 }
 
 impl LocalRuntime {
+    #[cfg(unix)]
+    fn publish_control(&mut self, origin: String) -> Result<tokio::net::UnixListener, String> {
+        let (control, identity) = bind_control(&self.home)?;
+        self.files.push((self.home.join(SOCKET), identity));
+        let state_path = self.home.join(STATE);
+        let identity = publish_state(&self.home)
+            .map_err(|e| format!("cannot write {}: {e}", state_path.display()))?;
+        self.files.push((state_path, identity));
+        self.api_origin = origin;
+        Ok(control)
+    }
+
     /// Serves the claimed home inside a Tokio runtime. The state file is complete
     /// before the control socket can report that the gateway is ready.
     pub fn serve(&mut self, chat: Chat) -> Result<(), String> {
@@ -569,16 +581,7 @@ impl LocalRuntime {
             .map_err(|e| format!("cannot read the bound address: {e}"))?
             .port();
         #[cfg(unix)]
-        let control = {
-            self.api_origin = webapp.native_origin();
-            let (control, identity) = bind_control(&home)?;
-            self.files.push((home.join(SOCKET), identity));
-            let state_path = home.join(STATE);
-            let identity = publish_state(&home)
-                .map_err(|e| format!("cannot write {}: {e}", state_path.display()))?;
-            self.files.push((state_path, identity));
-            control
-        };
+        let control = self.publish_control(webapp.native_origin())?;
         #[cfg(windows)]
         let control = {
             self.api_origin = format!("http://127.0.0.1:{port}");
@@ -603,7 +606,7 @@ impl LocalRuntime {
             .abort_handle(),
         );
         let control_state = Arc::new(Control {
-            home: home.clone(),
+            home,
             instance_id: self.instance_id.clone(),
             api_origin: self.api_origin.clone(),
             tickets,
