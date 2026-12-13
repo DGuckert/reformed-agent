@@ -2327,6 +2327,9 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
 
 include!("loader/user_config_patch.rs");
 
+mod record;
+pub use record::create_new_owner_only_text;
+
 include!("loader/config_write.rs");
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,3 @@
-use std::process::ExitCode;
-
 /// Stack size for the thread that runs the async runtime's main future.
 ///
 /// Windows gives the main thread 1 MiB of stack; Linux and macOS give it 8 MiB.
@@ -27,21 +25,6 @@ fn main() -> ExitCode {
 
 async fn run_main() -> ExitCode {
     run_main_with_cli(Cli::parse()).await
-}
-
-// These commands run before the one-shot branch, so -z does not turn them into queries.
-fn runs_before_oneshot(command: &CliCommand) -> bool {
-    matches!(
-        command,
-        CliCommand::ImportHermesSessions(_)
-            | CliCommand::Audit(_)
-            | CliCommand::Migrate(_)
-            | CliCommand::ImportAgent(_)
-            | CliCommand::Bench(_)
-            | CliCommand::SloRollback(_)
-            | CliCommand::SessionEval(_)
-            | CliCommand::Policy(_)
-    )
 }
 
 async fn run_main_with_cli(mut cli: Cli) -> ExitCode {

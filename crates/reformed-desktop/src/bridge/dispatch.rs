@@ -478,45 +478,4 @@ pub(super) fn random_prefix() -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bridge::{BridgeState, Status};
-    use crate::client::{Client, Options};
-
-    #[test]
-    fn extract_model_options_handles_missing_providers_and_missing_models() {
-        assert!(extract_model_options(&json!({})).is_empty());
-        assert_eq!(
-            extract_model_options(&json!({
-                "providers": [
-                    { "slug": "openai" },
-                    { "slug": "", "models": ["raw-model"] }
-                ]
-            })),
-            vec!["raw-model"]
-        );
-    }
-
-    #[test]
-    fn defaults_update_waiter_exits_quietly_when_shutting_down() {
-        let state = Arc::new(Mutex::new(BridgeState::new(Status::Starting, 4)));
-        state.lock().unwrap().shutting_down = true;
-        let dispatcher = Dispatcher {
-            state,
-            client: Arc::new(Mutex::new(None)),
-            wake: Arc::new(|| {}),
-            waiters: Arc::new(Mutex::new(Vec::new())),
-        };
-        let (client, _events) = Client::with_options(Options::default(), || {});
-        dispatcher
-            .spawn_update_defaults(
-                client,
-                1,
-                "s-1".into(),
-                0,
-                SessionDefaultsPatch::set_effort(None),
-            )
-            .join()
-            .unwrap();
-    }
-}
+mod tests;
