@@ -23,6 +23,7 @@ fn ready_chat() -> ChatSnapshot {
         confirmed_seq: 0,
         confirmed_prompt: None,
         defaults: Default::default(),
+        stopping: false,
     }
 }
 

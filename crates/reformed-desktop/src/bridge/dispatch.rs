@@ -110,6 +110,11 @@ impl Dispatcher {
                 expected_revision,
                 patch,
             } => self.spawn_update_defaults(client, run, session_id, expected_revision, patch),
+            ChatEffect::StopTurn {
+                run,
+                session_id,
+                op_id,
+            } => self.spawn_stop(client, run, session_id, op_id),
         };
 
         let mut waiters = self.waiters.lock().unwrap();
@@ -344,6 +349,31 @@ impl Dispatcher {
                 (dispatcher.wake)();
             })
             .expect("desktop-defaults-update waiter starts")
+    }
+
+    fn spawn_stop(
+        &self,
+        client: Client,
+        run: u64,
+        session_id: String,
+        op_id: String,
+    ) -> JoinHandle<()> {
+        let dispatcher = self.clone();
+        let reply = client
+            .request::<serde_json::Value>("session.interrupt", json!({ "session_id": session_id }));
+        std::thread::Builder::new()
+            .name("desktop-stop".into())
+            .spawn(move || {
+                let res = reply.wait().map(|_| ()).map_err(|e| e.to_string());
+                let mut guard = dispatcher.state.lock().unwrap();
+                if guard.shutting_down || guard.active_run != run {
+                    return;
+                }
+                guard.chat.on_stop_result(run, &op_id, res);
+                drop(guard);
+                (dispatcher.wake)();
+            })
+            .expect("desktop-stop waiter starts")
     }
 }
 

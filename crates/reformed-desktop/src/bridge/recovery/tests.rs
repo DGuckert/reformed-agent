@@ -492,3 +492,45 @@ fn starting_a_new_gateway_does_not_settle_the_old_turn() {
     assert!(state.record.is_some());
     assert!(path.exists());
 }
+
+#[test]
+fn a_stopped_turn_retires_its_record_like_any_settled_turn() {
+    use crate::client::{Event, Notification};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pending");
+    let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
+    recovery.snapshot.submission = None;
+    recovery.snapshot.pending = vec![pending("ours", "started")];
+    let record = recovery.apply(&mut chat, 1, "new", &request).unwrap();
+    assert!(matches!(chat.submit_state(), SubmitState::Streaming { .. }));
+    let bridge = crate::bridge::Bridge::stopped(String::new());
+    {
+        let mut state = bridge.state.lock().unwrap();
+        state.active_run = 1;
+        state.chat = chat;
+        state.recovery_path = Some(path.clone());
+        state.record = Some(record);
+    }
+    bridge.state.lock().unwrap().apply_event(Event::Gateway {
+        run: 1,
+        notification: Notification {
+            kind: "message.complete".into(),
+            session_id: Some("original".into()),
+            replay_epoch: Some("new".into()),
+            seq: Some(15),
+            admission_id: Some("admission-ours".into()),
+            payload: json!({"text": "partial", "status": "interrupted", "partial": true}),
+        },
+    });
+    let chat = bridge.chat_for_frame(true);
+    assert_eq!(chat.submit, SubmitState::Idle);
+    assert!(chat
+        .transcript
+        .iter()
+        .any(|m| m.role == Role::System && m.content == "Stopped"));
+    assert!(!path.exists(), "a stopped turn is settled");
+    bridge.prepare_close().unwrap();
+    drop(bridge);
+    assert!(Interrupted::read(&path).unwrap().is_none());
+}

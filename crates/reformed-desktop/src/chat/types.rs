@@ -138,6 +138,12 @@ pub enum ChatEffect {
         expected_revision: u64,
         patch: SessionDefaultsPatch,
     },
+    /// `session.interrupt` for this window's streaming turn `op_id`.
+    StopTurn {
+        run: u64,
+        session_id: String,
+        op_id: String,
+    },
 }
 
 impl ChatEffect {
@@ -147,7 +153,8 @@ impl ChatEffect {
             | ChatEffect::ReplayEvents { run, .. }
             | ChatEffect::SubmitPrompt { run, .. }
             | ChatEffect::LoadSessionDefaults { run, .. }
-            | ChatEffect::UpdateSessionDefaults { run, .. } => *run,
+            | ChatEffect::UpdateSessionDefaults { run, .. }
+            | ChatEffect::StopTurn { run, .. } => *run,
         }
     }
 }
@@ -201,6 +208,8 @@ pub struct ChatSnapshot {
     pub confirmed_seq: u64,
     pub confirmed_prompt: Option<String>,
     pub defaults: SessionDefaultsState,
+    /// A stop was sent for the streaming turn and its completion has not arrived.
+    pub stopping: bool,
 }
 
 impl ChatSnapshot {

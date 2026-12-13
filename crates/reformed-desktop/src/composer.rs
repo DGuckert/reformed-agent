@@ -72,7 +72,7 @@ pub fn show_composer_with_controls(
         && !ime_active_this_frame
         && chat_ready
         && will_have_text
-        && consume_plain_enter(ui);
+        && consume_plain_key(ui, Key::Enter);
 
     let wrap_width = (ui.available_width() - 16.0).max(40.0);
     let visual_rows = visual_row_count(ui, draft, wrap_width);
@@ -121,17 +121,18 @@ fn frame_has_nonempty_text(ui: &Ui) -> bool {
     })
 }
 
-fn consume_plain_enter(ui: &mut Ui) -> bool {
+/// Takes a press of `key` whose own event carries no modifier out of this frame's input.
+pub(crate) fn consume_plain_key(ui: &mut Ui, key: Key) -> bool {
     ui.input_mut(|i| {
         let pos = i.events.iter().position(|e| {
             matches!(
                 e,
                 Event::Key {
-                    key: Key::Enter,
+                    key: pressed_key,
                     pressed: true,
                     modifiers,
                     ..
-                } if *modifiers == Modifiers::NONE
+                } if *pressed_key == key && *modifiers == Modifiers::NONE
             )
         });
         if let Some(pos) = pos {

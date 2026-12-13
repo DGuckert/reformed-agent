@@ -78,6 +78,7 @@ fn ui_composer_respects_ready_state_ime_and_enter_vs_shift_enter() {
         confirmed_seq: 0,
         confirmed_prompt: None,
         defaults: Default::default(),
+        stopping: false,
     });
     harness.run();
     harness.get_by_label("You: Hi");
@@ -228,6 +229,7 @@ fn ui_chat_banners_and_uncertain_dismiss() {
         confirmed_seq: 0,
         confirmed_prompt: None,
         defaults: Default::default(),
+        stopping: false,
     });
     let mut harness = Harness::builder()
         .allow_missing_glyphs()

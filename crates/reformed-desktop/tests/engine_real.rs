@@ -513,6 +513,103 @@ fn run_turn(close: Close) {
     assert_eq!(model.counts(home), expected);
 }
 
+/// Steps `window` until its chat is idle and ready for the next prompt.
+fn settle(window: &mut Harness<'_, DesktopApp>) -> ChatSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        window.step();
+        let chat = window.state_mut().state_mut().chat.clone().unwrap();
+        if chat.can_submit() && matches!(chat.submit, SubmitState::Idle) {
+            return chat;
+        }
+        assert!(Instant::now() < deadline, "did not settle: {chat:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The model holds its answer after the prefix; Stop ends that turn. The scripted model
+/// cannot hold a tool mid-command, so this turn runs no tool.
+#[cfg(any(unix, windows))]
+#[test]
+fn stop_ends_a_held_reply_and_the_next_prompt_runs_with_nothing_to_recover() {
+    use rusqlite::{Connection, OpenFlags};
+
+    let Some(engine) = built_engine() else {
+        assert!(std::env::var_os("REFORMED_TEST_REQUIRE_ENGINE").is_none());
+        eprintln!("skipped: build the workspace to run the child engine");
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("Fictional green session ")
+        .tempdir()
+        .unwrap();
+    let home = dir.path();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let model = runtime.block_on(Model::serve(home, false));
+    let _gateway = start_gateway(config(&engine, home));
+    let (bridge, session, epoch) = open(config(&engine, home), true);
+    let mut window = desktop_window(bridge);
+    let turn = send_once(&mut window, session, epoch);
+    let marker = home.join("desktop-detached.json");
+    assert!(
+        marker.is_file(),
+        "persist before sending to the shared gateway"
+    );
+
+    window.get_by_label("Stop the reply").click();
+    let chat = settle(&mut window);
+    assert_eq!(occurrences(&chat, Role::Assistant, PREFIX), 1, "{chat:?}");
+    assert_eq!(occurrences(&chat, Role::Assistant, ANSWER), 0, "{chat:?}");
+    assert_eq!(occurrences(&chat, Role::System, "Stopped"), 1, "{chat:?}");
+    assert!(chat.last_error.is_none(), "{chat:?}");
+    window.get_by_label("System: Stopped");
+    assert_eq!(model.counts(home), (1, 0, 0));
+    let db = Connection::open_with_flags(
+        home.join("desktop_admissions.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(status(&db, &turn), "failed");
+    assert!(!marker.exists(), "a stopped turn is settled");
+
+    window.state_mut().state_mut().composer = format!("{PROMPT} again");
+    window.step();
+    window.get_by_label("Send").click();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        window.step();
+        let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
+        if matches!(chat.submit, SubmitState::Streaming { .. })
+            && occurrences(chat, Role::Assistant, PREFIX) == 2
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no second prefix: {chat:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The stopped reply's stream may still hold a waiter; a second permit reaches this one.
+    model.release.notify_one();
+    model.release.notify_one();
+    let chat = settle(&mut window);
+    assert_eq!(occurrences(&chat, Role::Assistant, ANSWER), 1, "{chat:?}");
+    assert_eq!(model.counts(home), (2, 0, 0));
+    assert!(!request_close(&mut window));
+    drop(window);
+    assert!(!marker.exists());
+
+    let (reopened, _, _) = open(config(&engine, home), true);
+    let chat = reopened.chat_snapshot();
+    assert_eq!(chat.submit, SubmitState::Idle, "{chat:?}");
+    assert!(chat.can_submit());
+    let mut window = desktop_window(reopened);
+    assert!(window.query_by_label("Dismiss").is_none());
+    assert!(window
+        .query_by_label_contains("tool may already have run")
+        .is_none());
+    assert!(!request_close(&mut window));
+    assert_eq!(model.counts(home), (2, 0, 0));
+}
+
 fn desktop_window(bridge: Bridge) -> Harness<'static, DesktopApp> {
     let bridge = std::cell::RefCell::new(Some(bridge));
     let mut window = Harness::builder()

@@ -271,6 +271,9 @@ impl ChatState {
                     .is_some_and(|aid| self.dismissed_admissions.iter().any(|c| c == aid));
                 let settles_active =
                     !dismissed && self.completion_owns_active(admission_id.as_deref());
+                // A completion ends a pending stop: the stopped turn was this window's, or
+                // it was another turn and the stop can be sent again for this one.
+                self.stopping = None;
                 let msg_id = admission_id
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
@@ -281,6 +284,8 @@ impl ChatState {
                 }
                 if status == "complete" {
                     self.complete_reply(&msg_id, &text, error.as_deref(), settles_active);
+                } else if status == "interrupted" {
+                    self.stop_reply(&msg_id, &text, settles_active);
                 } else {
                     let reason = error.unwrap_or_else(|| format!("Turn ended with {status}."));
                     let show_failure =
@@ -332,6 +337,32 @@ impl ChatState {
         if show_failure {
             self.last_error = Some(reason.clone());
             self.submit = SubmitState::Failed { reason };
+        }
+    }
+
+    /// A stopped turn keeps the reply streamed so far and is noted, not failed.
+    fn stop_reply(&mut self, id: &str, text: &str, settles_active: bool) {
+        let limit = self.max_message_bytes;
+        if !text.is_empty() {
+            self.ensure_assistant_message(id).content = bound_text(text, limit);
+        }
+        if let Some(message) = self
+            .transcript
+            .iter_mut()
+            .find(|m| m.role == Role::Assistant && m.id == id)
+        {
+            message.status = MessageStatus::Complete;
+        }
+        let note_id = self.alloc_id("stop");
+        self.push_message(ChatMessage {
+            id: note_id,
+            role: Role::System,
+            content: "Stopped".to_owned(),
+            status: MessageStatus::Complete,
+        });
+        if settles_active {
+            self.submit = SubmitState::Idle;
+            self.last_error = None;
         }
     }
 

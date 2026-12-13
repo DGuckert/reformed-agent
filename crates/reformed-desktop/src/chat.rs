@@ -10,6 +10,7 @@ use crate::session_controls::SessionDefaultsState;
 mod defaults;
 mod events;
 mod navigation;
+mod stop;
 mod types;
 pub(crate) use navigation::SavedChat;
 use types::can_submit_pair;
@@ -42,6 +43,8 @@ pub struct ChatState {
     confirmed_seq: u64,
     confirmed_prompt: Option<String>,
     defaults: SessionDefaultsState,
+    /// The streaming turn a stop was sent for.
+    stopping: Option<String>,
 }
 
 impl Default for ChatState {
@@ -86,6 +89,7 @@ impl ChatState {
             confirmed_seq: 0,
             confirmed_prompt: None,
             defaults: SessionDefaultsState::default(),
+            stopping: None,
         }
     }
 
@@ -146,6 +150,7 @@ impl ChatState {
             confirmed_seq: self.confirmed_seq,
             confirmed_prompt: self.confirmed_prompt.clone(),
             defaults: self.defaults.clone(),
+            stopping: self.stop_pending(),
         }
     }
 
@@ -314,6 +319,8 @@ impl ChatState {
         };
         if let Some(uncertain) = next {
             self.submit = uncertain;
+            // A pending stop's answer belongs to the old connection and is ignored.
+            self.stopping = None;
         }
     }
 

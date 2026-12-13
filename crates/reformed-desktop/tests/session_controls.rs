@@ -62,6 +62,7 @@ fn streaming_snapshot() -> ChatSnapshot {
             updating: false,
             last_error: None,
         },
+        stopping: false,
     }
 }
 
