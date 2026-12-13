@@ -39,6 +39,15 @@ pub enum UiAction {
     ListChats(usize),
     OpenChat(String),
     NewChat,
+    ListReplies {
+        id: String,
+        before: Option<i64>,
+    },
+    BranchChat {
+        id: String,
+        through: i64,
+        digest: String,
+    },
     ProposalReview(crate::proposal_review::ProposalReviewAction),
     UpdateSessionDefaults(SessionDefaultsPatch),
 }
@@ -129,6 +138,7 @@ fn home(ui: &mut Ui, state: &mut AppState) {
             .clicked()
         {
             go(state, Screen::Chats);
+            state.chats.forget_page();
             state.actions.push(UiAction::ListChats(0));
         }
         if button(ui, "Proposals").clicked() {

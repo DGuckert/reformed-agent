@@ -101,11 +101,12 @@ fn a_turn_streams_its_events_in_order_and_closing_stops_the_gateway() {
 
     let (client, mut events) = Client::new(|| {});
     client.connect(addr, Token::new(secret()).unwrap(), 1);
+    let connected = next(&mut events);
     let Event::Connected {
         version, run: 1, ..
-    } = next(&mut events)
+    } = connected
     else {
-        panic!("expected Connected");
+        panic!("expected Connected, received {connected:?}");
     };
     assert_eq!(version, env!("CARGO_PKG_VERSION"));
 

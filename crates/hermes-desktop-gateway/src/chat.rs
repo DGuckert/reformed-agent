@@ -44,6 +44,7 @@ mod admissions_order_tests;
 mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
+mod branch;
 mod canonical;
 mod defaults;
 mod history;
@@ -317,6 +318,7 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 /// Every area's methods; a new area adds its table here.
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
+    branch::METHODS,
     defaults::METHODS,
     history::METHODS,
     images::METHODS,

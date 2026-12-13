@@ -66,6 +66,8 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("complete.path", S::HostExec, NO_SID),
     // Session lifecycle & reads
     p!("session.create", S::SessionCreate, NO_SID),
+    p!("session.branch_points", S::SessionRead, REQ_SID),
+    p!("session.branch", S::SessionCreate, REQ_SID),
     p!("session.list", S::SessionRead, NO_SID),
     p!("session.most_recent", S::SessionRead, NO_SID),
     p!("session.resume", S::SessionRead, REQ_SID),

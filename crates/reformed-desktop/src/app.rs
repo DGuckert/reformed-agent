@@ -210,6 +210,8 @@ impl DesktopApp {
     /// Attaches a live [`bridge::Bridge`] after UI construction, keeping unit tests and
     /// `--exit-after-first-frame` decoupled from engine startup.
     pub fn with_bridge(mut self, bridge: bridge::Bridge) -> Self {
+        self.state.chats = Default::default();
+        self.chat_request = None;
         self.state.engine_status = Some(bridge.status());
         self.state.chat = Some(bridge.chat_snapshot());
         self.bridge = Some(bridge);
@@ -305,6 +307,17 @@ impl DesktopApp {
         };
         self.state.engine_status = Some(bridge.status());
         let snap = bridge.chat_snapshot();
+        if self.state.screen == ui::Screen::Chats
+            && self
+                .state
+                .chat
+                .as_ref()
+                .is_some_and(|old| old.lifecycle != snap.lifecycle)
+        {
+            self.chat_request = None;
+            self.state.chats.forget_page();
+            self.state.chats.error = Some("The engine connection changed. Refresh the list.");
+        }
         if snap.confirmed_seq > self.last_confirmed_seq {
             self.last_confirmed_seq = snap.confirmed_seq;
             if snap.confirmed_prompt.as_deref() == Some(self.state.composer.as_str()) {
@@ -380,7 +393,11 @@ impl DesktopApp {
                 UiAction::RefreshProposals => {
                     self.dispatch_proposal_list(None, false);
                 }
-                action @ (UiAction::ListChats(_) | UiAction::OpenChat(_) | UiAction::NewChat) => {
+                action @ (UiAction::ListChats(_)
+                | UiAction::OpenChat(_)
+                | UiAction::NewChat
+                | UiAction::ListReplies { .. }
+                | UiAction::BranchChat { .. }) => {
                     self.request_chat(action);
                 }
                 UiAction::ProposalReview(act) => {

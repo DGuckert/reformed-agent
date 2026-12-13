@@ -35,15 +35,77 @@ pub(crate) struct Page {
     pub next_offset: Option<usize>,
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct Replies {
+    pub session_id: String,
+    points: Vec<Point>,
+    next_before: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Point {
+    through_message_id: i64,
+    prefix_sha256: String,
+    number: usize,
+    question: String,
+    answer: String,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Chats {
     pub page: Page,
+    pub replies: Option<Replies>,
+    pub retries: std::collections::HashMap<String, String>,
+    pub new_chat: Option<String>,
     pub busy: bool,
     pub error: Option<&'static str>,
     filter: String,
 }
 
 impl Chats {
+    pub fn forget_page(&mut self) {
+        self.page = Page::default();
+        self.replies = None;
+        self.busy = false;
+        self.error = None;
+    }
+
+    pub fn load_replies(
+        &mut self,
+        id: &str,
+        before: Option<i64>,
+        mut page: Replies,
+    ) -> Result<(), &'static str> {
+        let mut previous = before.unwrap_or(i64::MAX);
+        if page.session_id != id
+            || page.points.iter().any(|point| {
+                let valid = point.through_message_id > 0
+                    && point.through_message_id < previous
+                    && point.prefix_sha256.len() == 64
+                    && point.prefix_sha256.bytes().all(|b| b.is_ascii_hexdigit());
+                previous = point.through_message_id;
+                !valid
+            })
+            || page
+                .next_before
+                .is_some_and(|n| page.points.is_empty() || n != previous)
+        {
+            return Err("The saved replies changed. Refresh the chat.");
+        }
+        if let Some(cursor) = before {
+            let current = self
+                .replies
+                .as_mut()
+                .filter(|r| r.session_id == id && r.next_before == Some(cursor))
+                .ok_or("Refresh before loading earlier replies.")?;
+            current.points.append(&mut page.points);
+            current.next_before = page.next_before;
+        } else {
+            self.replies = Some(page);
+        }
+        Ok(())
+    }
+
     pub fn load(&mut self, offset: usize, page: Page) -> Result<(), &'static str> {
         if page.next_offset.is_some_and(|next| next <= offset)
             || page.sessions.iter().any(|entry| entry.id.is_empty())
@@ -73,12 +135,22 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         if back.clicked() {
             go(state, Screen::Home);
         }
-        ui.heading("Saved chats");
+        ui.heading(if state.chats.replies.is_some() {
+            "Branch from a reply"
+        } else {
+            "Saved chats"
+        });
         if ui
             .add_enabled(!state.chats.busy, styled_button("Refresh"))
             .clicked()
         {
-            state.actions.push(UiAction::ListChats(0));
+            state.actions.push(match &state.chats.replies {
+                Some(page) => UiAction::ListReplies {
+                    id: page.session_id.clone(),
+                    before: None,
+                },
+                None => UiAction::ListChats(0),
+            });
         }
         if state.chats.busy {
             ui.spinner();
@@ -99,6 +171,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some(error) = state.chats.error {
         ui.label(error);
+    }
+    if state.chats.replies.is_some() {
+        show_replies(ui, state, switch);
+        return;
     }
     ui.horizontal_wrapped(|ui| {
         if ui.add_enabled(switch, styled_button("New chat")).clicked() {
@@ -135,11 +211,22 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                 ui.push_id(&entry.id, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let label = if selected { "Current chat" } else { "Open" };
-                        if ui
-                            .add_enabled(switch && !selected, styled_button(label))
-                            .clicked()
-                        {
+                        let open = ui.add_enabled(switch && !selected, styled_button(label));
+                        let branch = ui.add_enabled(switch, egui::Button::new("Branch"));
+                        ui.ctx().accesskit_node_builder(open.id, |node| {
+                            node.set_label(format!("{label} {}", entry.name()));
+                        });
+                        ui.ctx().accesskit_node_builder(branch.id, |node| {
+                            node.set_label(format!("Branch from {}", entry.name()));
+                        });
+                        if open.clicked() {
                             state.actions.push(UiAction::OpenChat(entry.id.clone()));
+                        }
+                        if branch.clicked() {
+                            state.actions.push(UiAction::ListReplies {
+                                id: entry.id.clone(),
+                                before: None,
+                            });
                         }
                         ui.strong(entry.name());
                     });
@@ -168,6 +255,61 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         });
 }
 
+fn show_replies(ui: &mut Ui, state: &mut AppState, switch: bool) {
+    if ui
+        .add_enabled(!state.chats.busy, egui::Button::new("All chats"))
+        .clicked()
+    {
+        state.chats.replies = None;
+        state.actions.push(UiAction::ListChats(0));
+        return;
+    }
+    ui.label("A new chat will include the conversation up to the reply you choose. The original stays unchanged.");
+    let Some(page) = &state.chats.replies else {
+        return;
+    };
+    if page.points.is_empty() {
+        ui.label("This chat has no completed replies available to branch from.");
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(("branch-points", &page.session_id))
+        .show(ui, |ui| {
+            for point in &page.points {
+                ui.separator();
+                ui.strong(&point.question);
+                ui.label(&point.answer);
+                let action = UiAction::BranchChat {
+                    id: page.session_id.clone(),
+                    through: point.through_message_id,
+                    digest: point.prefix_sha256.clone(),
+                };
+                let retry = state.chats.retries.contains_key(&point.prefix_sha256);
+                let label = if retry {
+                    "Retry branch at reply"
+                } else {
+                    "Branch at reply"
+                };
+                if ui
+                    .add_enabled(switch, styled_button(format!("{label} {}", point.number)))
+                    .clicked()
+                {
+                    state.actions.push(action);
+                }
+            }
+            if let Some(before) = page.next_before {
+                if ui
+                    .add_enabled(!state.chats.busy, styled_button("Load earlier replies"))
+                    .clicked()
+                {
+                    state.actions.push(UiAction::ListReplies {
+                        id: page.session_id.clone(),
+                        before: Some(before),
+                    });
+                }
+            }
+        });
+}
+
 fn age(updated: i64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -177,7 +319,7 @@ fn age(updated: i64) -> String {
         ..=59 => "just now".into(),
         seconds @ 60..=3599 => format!("{} min ago", seconds / 60),
         seconds @ 3600..=86399 => format!("{} h ago", seconds / 3600),
-        86400..=172799 => "yesterday".into(),
+        86400..=172799 => "1 day ago".into(),
         seconds => format!("{} days ago", seconds / 86400),
     }
 }
