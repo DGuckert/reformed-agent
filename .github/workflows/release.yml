@@ -380,6 +380,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Build release desktop and engine binaries
+        if: matrix.platform != 'windows'
         env:
           AWS_LC_SYS_PREBUILT_NASM: "1"
         run: |
@@ -389,6 +390,8 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+          RUSTFLAGS: "-C target-feature=+crt-static"
           VERSION: ${{ needs.qualify.outputs.version }}
           ARTIFACT: ${{ matrix.artifact }}
         run: |
@@ -397,6 +400,10 @@ jobs:
           if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
             throw "Native desktop packages require a stable major.minor.patch version, got '$ver'"
           }
+          # The explicit target scopes the static CRT to the shipped binaries.
+          $target = 'x86_64-pc-windows-msvc'
+          cargo build --locked --release --target $target -p reformed-desktop --bin reformed-desktop -p hermes-cli --bin reformed
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed ($LASTEXITCODE)" }
           $wixDir = Join-Path $env:RUNNER_TEMP 'wix-tools'
           $nugetCfg = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
           $nugetXml = '<?xml version="1.0" encoding="utf-8"?><configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>'
@@ -405,8 +412,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
           $wixExe = Join-Path $wixDir 'wix.exe'
           New-Item -ItemType Directory -Force -Path dist, stage-win | Out-Null
-          Copy-Item target\release\reformed-desktop.exe stage-win\reformed-desktop.exe
-          Copy-Item target\release\reformed.exe stage-win\reformed.exe
+          # The runner's installed VC++ runtime can hide a missing dependency in the MSI.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $tools = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
+          $dumpbin = $tools[0]
+          if ($LASTEXITCODE -ne 0 -or !$dumpbin) { throw "Cannot find MSVC dumpbin" }
+          foreach ($file in 'reformed-desktop.exe', 'reformed.exe') {
+            $exe = "target\$target\release\$file"
+            $imports = & $dumpbin /NOLOGO /DEPENDENTS $exe
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $file" }
+            $runtime = $imports -match '^\s*(?:vcruntime|msvcp|msvcr|concrt|vcomp)\d+\w*\.dll\s*$'
+            if ($runtime) { throw "$file requires the VC++ runtime: $runtime" }
+            Copy-Item -LiteralPath $exe -Destination stage-win
+          }
           Copy-Item LICENSE, NOTICE, UPSTREAM_ATTRIBUTION.md stage-win\
           & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
             -arch x64 `
