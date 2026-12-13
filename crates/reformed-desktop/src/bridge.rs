@@ -16,6 +16,7 @@ use crate::engine::{self, AttachLoop, EngineState, GatewayOwnership, SharedProvi
 use crate::session_controls::SessionDefaultsPatch;
 
 mod dispatch;
+mod recovery;
 mod shared;
 use dispatch::{random_prefix, to_chat_event, Dispatcher, OnLost};
 
@@ -81,6 +82,7 @@ struct BridgeState {
     dropped_notifications: u64,
     shutting_down: bool,
     chat: ChatState,
+    recovery_path: Option<std::path::PathBuf>,
     last_endpoint: Option<(SocketAddr, engine::Token)>,
     last_replay_epoch: Option<String>,
 }
@@ -104,6 +106,7 @@ impl BridgeState {
             dropped_notifications: 0,
             shutting_down: false,
             chat: ChatState::new().with_id_prefix(random_prefix()),
+            recovery_path: None,
             last_endpoint: None,
             last_replay_epoch: None,
         }
@@ -222,6 +225,7 @@ impl Bridge {
             waiters,
         };
 
+        state.lock().unwrap().recovery_path = Some(config.home.join("desktop-interrupted.json"));
         let sup_state = Arc::clone(&state);
         let sup_client = Arc::clone(&client_slot);
         let sup_wake = Arc::clone(&wake);
@@ -467,6 +471,27 @@ impl Bridge {
         Ok(())
     }
 
+    /// On a normal close, keep the bridge alive if the identifiers cannot be saved.
+    pub(crate) fn prepare_close(&self) -> Result<(), &'static str> {
+        let mut guard = self.state.lock().unwrap();
+        if guard.shutting_down {
+            return Ok(());
+        }
+        // Exclude a late session.resume reply until the close is committed.
+        // On failure the window still owns a live, usable bridge.
+        if let Some(path) = &guard.recovery_path {
+            if let Some(turn) = recovery::Interrupted::capture(guard.chat.submit_state()) {
+                turn.save(path)?;
+            }
+        }
+        guard.shutting_down = true;
+        Ok(())
+    }
+
+    pub(crate) fn close_without_saving(&self) {
+        self.state.lock().unwrap().shutting_down = true;
+    }
+
     /// Explicitly resolves an uncertain submission outcome back to idle.
     pub fn resolve_uncertainty(&self) {
         self.state.lock().unwrap().chat.resolve_uncertainty();
@@ -531,8 +556,11 @@ impl Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
-        // 1. Mark shutting_down and immediately release the state lock.
-        self.state.lock().unwrap().shutting_down = true;
+        // 1. A caller can drop an owned bridge without a window.
+        if let Err(reason) = self.prepare_close() {
+            self.close_without_saving();
+            eprintln!("{reason}");
+        }
         // 2. Stop and join the supervisor or attach loop first so no callback submits `connect`.
         drop(self.supervisor.take());
         drop(self.attach.take());

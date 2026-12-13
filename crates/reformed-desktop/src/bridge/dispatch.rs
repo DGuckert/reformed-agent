@@ -81,23 +81,52 @@ impl Dispatcher {
         request_id: String,
     ) -> JoinHandle<()> {
         let dispatcher = self.clone();
-        let reply = client.request::<CreateReply>(
-            "session.create",
-            json!({"request_id": request_id, "source": "gui"}),
-        );
+        let recovery_path = self.state.lock().unwrap().recovery_path.clone();
         std::thread::Builder::new()
             .name("desktop-create".into())
             .spawn(move || {
-                let res = reply
-                    .wait()
-                    .map(|r| r.session_id)
-                    .map_err(|e| e.to_string());
+                enum Open {
+                    Created(String),
+                    Resumed(Box<super::recovery::Recovery>),
+                }
+                let recovery = recovery_path.map_or(Ok(None), |path| {
+                    super::recovery::Recovery::fetch(path, &client)
+                });
+                let opened = match recovery {
+                    Ok(Some(saved)) => Ok(Open::Resumed(Box::new(saved))),
+                    Ok(None) => client
+                        .request::<CreateReply>(
+                            "session.create",
+                            json!({"request_id": request_id, "source": "gui"}),
+                        )
+                        .wait()
+                        .map(|r| Open::Created(r.session_id))
+                        .map_err(|e| e.to_string()),
+                    Err(reason) => Err(reason.to_owned()),
+                };
                 let ready_session = {
                     let mut guard = dispatcher.state.lock().unwrap();
-                    if guard.shutting_down || guard.active_run != run {
+                    if guard.shutting_down
+                        || guard.active_run != run
+                        || !guard.chat.owns_open(run, &epoch, &request_id)
+                    {
                         return;
                     }
-                    guard.chat.on_session_created(run, &epoch, &request_id, res);
+                    match opened {
+                        Ok(Open::Resumed(saved)) => {
+                            saved.apply(&mut guard.chat, run, &epoch, &request_id)
+                        }
+                        Ok(Open::Created(id)) => {
+                            guard
+                                .chat
+                                .on_session_created(run, &epoch, &request_id, Ok(id));
+                        }
+                        Err(reason) => {
+                            guard
+                                .chat
+                                .on_session_created(run, &epoch, &request_id, Err(reason));
+                        }
+                    }
                     match guard.chat.lifecycle() {
                         SessionLifecycle::Ready { session_id, .. } => Some(session_id.clone()),
                         _ => None,

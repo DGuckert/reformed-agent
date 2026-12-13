@@ -1,0 +1,213 @@
+use super::*;
+use crate::chat::{ChatEffect, GatewayEvent, GatewayEventKind, SessionLifecycle};
+
+fn pending(input: &str, status: &str) -> Admission {
+    Admission {
+        admission_id: format!("admission-{input}"),
+        input_id: Some(input.into()),
+        status: status.into(),
+        text: "same request".into(),
+    }
+}
+
+fn prepare(path: &Path) -> (ChatState, String, Recovery) {
+    let mut chat = ChatState::new();
+    let Some(ChatEffect::CreateSession { request_id, .. }) = chat.on_connected(1, "new".into())
+    else {
+        panic!("expected an opening request")
+    };
+    Interrupted {
+        session_id: "original".into(),
+        input_id: "ours".into(),
+    }
+    .save(path)
+    .unwrap();
+    let (saved, file) = Interrupted::read(path).unwrap().unwrap();
+    let snapshot = Snapshot {
+        session_id: "original".into(),
+        replay_epoch: "new".into(),
+        messages: vec![],
+        pending: vec![pending("ours", "unknown")],
+    };
+    (
+        chat,
+        request_id,
+        Recovery {
+            path: path.to_path_buf(),
+            saved,
+            file,
+            snapshot,
+        },
+    )
+}
+
+fn start_event(id: &str) -> GatewayEvent {
+    GatewayEvent {
+        run: 1,
+        session_id: Some("original".into()),
+        replay_epoch: Some("new".into()),
+        seq: Some(1),
+        kind: GatewayEventKind::MessageStart {
+            turn_id: None,
+            admission_id: Some(format!("admission-{id}")),
+        },
+    }
+}
+
+#[test]
+fn a_late_or_wrong_reply_cannot_consume_the_saved_pair() {
+    for case in ["run", "request", "epoch", "session", "duplicate"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending");
+        let (mut chat, mut request, mut recovered) = prepare(&path);
+        match case {
+            "run" => {
+                chat.on_run_selected(2);
+            }
+            "request" => request.push_str("-stale"),
+            "epoch" => recovered.snapshot.replay_epoch = "old".into(),
+            "session" => recovered.snapshot.session_id = "foreign".into(),
+            _ => recovered.snapshot.pending.push(pending("ours", "unknown")),
+        }
+        recovered.apply(&mut chat, 1, "new", &request);
+        assert_eq!(chat.session_id(), None, "{case}");
+        assert!(chat.transcript().is_empty());
+        assert!(!chat.can_submit());
+        assert!(path.exists());
+    }
+}
+
+#[test]
+fn only_the_matched_admission_can_resolve_an_uncertain_request() {
+    for status in ["unknown", "queued", "started"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending");
+        let (mut chat, request, mut recovered) = prepare(&path);
+        recovered.snapshot.pending = vec![pending("older", "unknown"), pending("ours", status)];
+        recovered.snapshot.messages = vec![
+            Message {
+                role: "user".into(),
+                content: "earlier".into(),
+            },
+            Message {
+                role: "assistant".into(),
+                content: "saved answer".into(),
+            },
+        ];
+        recovered.apply(&mut chat, 1, "new", &request);
+        assert!(!path.exists());
+        assert_eq!(chat.session_id(), Some("original"));
+        assert!(chat
+            .transcript()
+            .iter()
+            .any(|row| row.content == "saved answer"));
+        assert!(
+            matches!(chat.submit_state(),SubmitState::Uncertain {op_id,admission_id:Some(aid),..} if op_id=="ours" && aid=="admission-ours")
+        );
+        assert!(chat.submit().is_err());
+        chat.on_event(start_event("older"));
+        assert!(matches!(chat.submit_state(), SubmitState::Uncertain { .. }));
+        let mut ours = start_event("ours");
+        ours.seq = Some(2);
+        chat.on_event(ours);
+        assert_eq!(
+            chat.transcript()
+                .iter()
+                .filter(|m| m.content == "same request")
+                .count(),
+            1
+        );
+        assert_eq!(chat.snapshot().confirmed_seq, 0);
+    }
+}
+
+#[test]
+fn a_missing_receipt_cannot_claim_another_requests_text_or_completion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut chat, request, mut recovered) = prepare(&tmp.path().join("pending"));
+    recovered.snapshot.pending = vec![pending("different", "unknown")];
+    recovered.apply(&mut chat, 1, "new", &request);
+    assert!(chat.transcript().is_empty());
+    chat.on_event(start_event("different"));
+    assert!(
+        matches!(chat.submit_state(),SubmitState::Uncertain {prompt,admission_id:None,..} if prompt.is_empty())
+    );
+    assert!(chat.composer().is_empty());
+    assert!(!chat.can_submit());
+}
+
+#[test]
+fn recovery_stays_in_its_profile_and_refuses_invalid_or_replaced_files() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let path = a.path().join("pending");
+    let (mut chat, request, recovered) = prepare(&path);
+    assert!(Interrupted::read(&b.path().join("pending"))
+        .unwrap()
+        .is_none());
+    assert!(Interrupted::capture(&SubmitState::Idle).is_none());
+    assert!(Interrupted::capture(&SubmitState::Failed {
+        reason: "known".into()
+    })
+    .is_none());
+    std::fs::rename(&path, a.path().join("moved")).unwrap();
+    std::fs::write(&path, "replacement").unwrap();
+    recovered.apply(&mut chat, 1, "new", &request);
+    assert_eq!(chat.lifecycle(), &SessionLifecycle::Disconnected);
+    assert_eq!(chat.session_id(), None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "replacement");
+    for value in [
+        "replacement",
+        "{}",
+        r#"{"session_id":"../wrong","input_id":"ok"}"#,
+        &"a".repeat(513),
+    ] {
+        std::fs::write(&path, value).unwrap();
+        assert!(Interrupted::read(&path).is_err());
+    }
+}
+
+#[test]
+fn close_while_opening_preserves_the_pointer_for_the_next_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pending");
+    let (chat, _, _reply) = prepare(&path);
+    let bridge = crate::bridge::Bridge::stopped(String::new());
+    {
+        let mut state = bridge.state.lock().unwrap();
+        state.chat = chat;
+        state.recovery_path = Some(path.clone());
+    }
+    bridge.prepare_close().unwrap();
+    // The dispatcher's reply fence must already be in effect before Drop.
+    assert!(bridge.state.lock().unwrap().shutting_down);
+    drop(bridge);
+    let (saved, _) = Interrupted::read(&path).unwrap().unwrap();
+    assert_eq!(saved.input_id, "ours");
+}
+
+#[test]
+fn explicit_exit_after_a_save_error_does_not_write_again_on_drop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pending");
+    std::fs::create_dir(&path).unwrap();
+    let bridge = crate::bridge::Bridge::stopped(String::new());
+    {
+        let mut state = bridge.state.lock().unwrap();
+        state.recovery_path = Some(path.clone());
+        let chat = &mut state.chat;
+        let Some(ChatEffect::CreateSession { request_id, .. }) = chat.on_connected(1, "ep".into())
+        else {
+            panic!()
+        };
+        assert!(chat.on_session_created(1, "ep", &request_id, Ok("original".into())));
+        chat.set_composer("draft");
+        chat.submit().unwrap();
+    }
+    assert!(bridge.prepare_close().is_err());
+    assert!(!bridge.state.lock().unwrap().shutting_down);
+    std::fs::remove_dir(&path).unwrap();
+    bridge.close_without_saving();
+    drop(bridge);
+    assert!(!path.exists());
+}

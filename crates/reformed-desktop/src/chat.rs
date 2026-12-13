@@ -303,7 +303,16 @@ impl ChatState {
         self.mark_stale_run_submission_uncertain(0, reason);
     }
 
-    /// Applies the result of `session.create` only if `(run, epoch, request_id)` still owns it.
+    pub(crate) fn owns_open(&self, run: u64, epoch: &str, request_id: &str) -> bool {
+        matches!(
+            &self.lifecycle,
+            SessionLifecycle::CreatingSession {
+                run: r, epoch: e, request_id: rid,
+            } if *r == run && e == epoch && rid == request_id
+        )
+    }
+
+    /// Accepts an opened session only for the request that still owns it.
     pub fn on_session_created(
         &mut self,
         run: u64,
@@ -311,15 +320,7 @@ impl ChatState {
         request_id: &str,
         result: Result<String, String>,
     ) -> bool {
-        let owns = matches!(
-            &self.lifecycle,
-            SessionLifecycle::CreatingSession {
-                run: r,
-                epoch: e,
-                request_id: rid,
-            } if *r == run && e == epoch && rid == request_id
-        );
-        if !owns {
+        if !self.owns_open(run, epoch, request_id) {
             return false;
         }
         match result {

@@ -365,6 +365,9 @@ impl ChatState {
                 ..
             } => {
                 let matches_bound = match admission_id.as_deref() {
+                    // With no matching record on reopen, an unrelated event
+                    // cannot resolve the missing submission.
+                    None if prompt.is_empty() => false,
                     Some(bound) => event_admission_id == Some(bound),
                     None => event_admission_id.is_none_or(|aid| !self.is_non_promotable(aid)),
                 };
@@ -430,6 +433,41 @@ impl ChatState {
             status: MessageStatus::Streaming,
         });
         self.transcript.back_mut().expect("message was just pushed")
+    }
+
+    pub(crate) fn restore_message(&mut self, role: Role, content: String) {
+        let id = self.alloc_id("saved");
+        self.push_message(ChatMessage {
+            id,
+            role,
+            content: bound_text(&content, self.max_message_bytes),
+            status: MessageStatus::Complete,
+        });
+    }
+
+    pub(crate) fn restore_interruption(
+        &mut self,
+        op_id: String,
+        admission_id: Option<String>,
+        prompt: String,
+        reason: &str,
+    ) {
+        let Some((session_id, epoch)) = self.known_session.clone() else {
+            return;
+        };
+        if !prompt.is_empty() {
+            // Do not treat a restored prompt as a new composer confirmation.
+            push_bounded(&mut self.confirmed_ops, op_id.clone());
+            self.restore_message(Role::User, prompt.clone());
+        }
+        self.submit = SubmitState::Uncertain {
+            op_id,
+            session_id,
+            epoch,
+            prompt,
+            admission_id,
+            reason: reason.to_owned(),
+        };
     }
 
     pub(super) fn push_message(&mut self, message: ChatMessage) {

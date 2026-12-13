@@ -141,6 +141,7 @@ pub struct DesktopApp {
     last_confirmed_seq: u64,
     exit_after_first_frame: bool,
     reported: bool,
+    close_blocked: bool,
 }
 
 /// The window's size, title and event loop.
@@ -182,6 +183,7 @@ impl DesktopApp {
             last_confirmed_seq: 0,
             exit_after_first_frame,
             reported: false,
+            close_blocked: false,
         }
     }
 
@@ -663,6 +665,32 @@ impl eframe::App for DesktopApp {
         self.sync_from_bridge();
         ui::show(ui, &mut self.state);
         self.dispatch_actions();
+        if ui.input(|input| input.viewport().close_requested()) {
+            self.close_blocked = self
+                .bridge
+                .as_ref()
+                .is_some_and(|b| b.prepare_close().is_err());
+            if self.close_blocked {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        if self.close_blocked {
+            egui::Modal::new(ui.scope_id().with("interrupted_turn")).show(ui.ctx(), |ui| {
+                ui.heading("Could not save this session for reopening");
+                ui.label("A tool may already have run. Keep this window open to check the result or try closing again.");
+                if ui.button("Keep open").clicked() {
+                    self.close_blocked = false;
+                }
+                if ui.button("Close without saving").clicked() {
+                    self.close_blocked = false;
+                    if let Some(bridge) = &self.bridge {
+                        bridge.close_without_saving();
+                    }
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        }
         if self.exit_after_first_frame {
             // The window may draw again, or the pass be repeated, before the
             // close takes effect: ask every time, report once.
