@@ -231,20 +231,41 @@ impl Recovery {
             path,
             saved,
             file,
-            snapshot,
+            mut snapshot,
         } = self;
         let record = Record { saved, file };
-        let saved = &record.saved;
-        let mut matching = snapshot
+        let admission = match snapshot.matching_admission(&record.saved, epoch) {
+            Ok(admission) => admission,
+            Err(reason) => {
+                chat.on_session_created(run, epoch, request, Err(reason.into()));
+                return None;
+            }
+        };
+        if record.verify(&path).is_err() {
+            chat.on_session_created(run, epoch, request, Err(READ_ERROR.into()));
+            return None;
+        }
+        chat.on_session_created(run, epoch, request, Ok(record.saved.session_id.clone()));
+        snapshot.restore(chat, &record.saved, admission);
+        Some(record)
+    }
+}
+
+impl Snapshot {
+    fn matching_admission(
+        &mut self,
+        saved: &Interrupted,
+        epoch: &str,
+    ) -> Result<Option<Admission>, &'static str> {
+        let mut matching = self
             .pending
-            .into_iter()
+            .drain(..)
             .filter(|a| a.input_id.as_ref() == Some(&saved.input_id));
         let admission = matching.next();
-        let receipt = snapshot.submission.as_ref();
-        if snapshot.session_id != saved.session_id
-            || snapshot.replay_epoch != epoch
+        if self.session_id != saved.session_id
+            || self.replay_epoch != epoch
             || matching.next().is_some()
-            || receipt.is_some_and(|r| {
+            || self.submission.as_ref().is_some_and(|r| {
                 r.input_id != saved.input_id
                     || r.reference.session_id != saved.session_id
                     || r.admission_id.is_empty()
@@ -253,15 +274,13 @@ impl Recovery {
                         .is_some_and(|a| a.admission_id != r.admission_id)
             })
         {
-            chat.on_session_created(run, epoch, request, Err(RESUME_ERROR.into()));
-            return None;
+            return Err(RESUME_ERROR);
         }
-        if record.verify(&path).is_err() {
-            chat.on_session_created(run, epoch, request, Err(READ_ERROR.into()));
-            return None;
-        }
-        chat.on_session_created(run, epoch, request, Ok(saved.session_id.clone()));
-        for message in snapshot.messages {
+        Ok(admission)
+    }
+
+    fn restore(self, chat: &mut ChatState, saved: &Interrupted, admission: Option<Admission>) {
+        for message in self.messages {
             let role = match message.role.as_str() {
                 "user" => Role::User,
                 "assistant" => Role::Assistant,
@@ -269,32 +288,17 @@ impl Recovery {
             };
             chat.restore_message(role, message.content);
         }
-        // The cursor belongs to this validated snapshot, even when the receipt
-        // cannot tell us the outcome. Do not replay its history on reconnect.
-        chat.restore_sequence(snapshot.last_sequence);
-        let same_gateway = saved.gateway_epoch.as_deref() == Some(epoch);
-        if same_gateway && admission.is_none() {
-            if let Some(r) = receipt.filter(|r| r.status == "terminal") {
-                match r.outcome.as_deref() {
-                    Some("completed") => {
-                        if r.error.as_deref() == Some("reply_not_saved") {
-                            let reply = r.unsaved_reply.as_deref().filter(|s| !s.is_empty());
-                            if let Some(text) = reply {
-                                chat.restore_message(Role::Assistant, text.to_owned());
-                            }
-                            chat.warn_unsaved_reply(reply.is_some());
-                        }
-                        return Some(record);
-                    }
-                    Some("failed") => {
-                        chat.mark_submit_failed(
-                            "The previous turn failed. A tool may already have run.",
-                        );
-                        return Some(record);
-                    }
-                    _ => {}
-                }
-            }
+        // Even an uncertain outcome has a cursor. Replaying its history
+        // on reconnect would duplicate messages already restored here.
+        chat.restore_sequence(self.last_sequence);
+        let same_gateway = saved.gateway_epoch.as_deref() == Some(&self.replay_epoch);
+        if same_gateway
+            && admission.is_none()
+            && self
+                .submission
+                .is_some_and(|receipt| receipt.restore_terminal(chat))
+        {
+            return;
         }
         match admission {
             Some(a) if matches!(a.status.as_str(), "unknown" | "queued" | "started") => {
@@ -317,6 +321,30 @@ impl Recovery {
                 "Delivery unknown. A tool may already have run.",
             ),
         }
-        Some(record)
+    }
+}
+
+impl Receipt {
+    fn restore_terminal(self, chat: &mut ChatState) -> bool {
+        if self.status != "terminal" {
+            return false;
+        }
+        match self.outcome.as_deref() {
+            Some("completed") => {
+                if self.error.as_deref() == Some("reply_not_saved") {
+                    let reply = self.unsaved_reply.filter(|s| !s.is_empty());
+                    let recovered = reply.is_some();
+                    if let Some(text) = reply {
+                        chat.restore_message(Role::Assistant, text);
+                    }
+                    chat.warn_unsaved_reply(recovered);
+                }
+            }
+            Some("failed") => {
+                chat.mark_submit_failed("The previous turn failed. A tool may already have run.")
+            }
+            _ => return false,
+        }
+        true
     }
 }

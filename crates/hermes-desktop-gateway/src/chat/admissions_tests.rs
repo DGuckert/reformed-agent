@@ -148,40 +148,23 @@ async fn a_retried_submission_gets_its_receipt_and_runs_once() {
     eventually("the outcome is recorded", || settled(home.path())).await;
     let late = submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     assert_eq!(late["admission_id"], first["admission_id"], "{late}");
-    assert_eq!(
-        (
-            &late["status"],
-            &late["outcome"],
-            &late["execution_generation"]
-        ),
-        (&json!("terminal"), &json!("failed"), &json!(1)),
-        "{late}"
-    );
+    assert_eq!(late["status"], "terminal");
+    assert_eq!(late["outcome"], "failed");
+    assert_eq!(late["execution_generation"], 1);
 
-    let resumed = chat
-        .call(
+    let resume = |input: &str| {
+        chat.call(
             &conn,
             "session.resume",
-            json!({
-                "session_id": session, "submission_id": "s-1"
-            }),
+            json!({"session_id": session, "submission_id": input}),
         )
-        .await
-        .unwrap();
+    };
+    let resumed = resume("s-1").await.unwrap();
     assert_eq!(resumed["submission"]["admission_id"], first["admission_id"]);
     assert_eq!(resumed["submission"]["input_id"], "s-1");
     assert_eq!(resumed["submission"]["outcome"], "failed");
     assert_eq!(resumed["pending"], json!([]));
-    let absent = chat
-        .call(
-            &conn,
-            "session.resume",
-            json!({
-                "session_id": session, "submission_id": "new-id"
-            }),
-        )
-        .await
-        .unwrap();
+    let absent = resume("new-id").await.unwrap();
     assert!(absent.get("submission").is_none());
     let other = submit(&chat, &conn, &session, "different", "s-1").await;
     assert!(

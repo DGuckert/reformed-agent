@@ -39,12 +39,7 @@ fn the_real_engine_runs_under_the_supervisor_and_ends_with_it() {
         return;
     };
     let home = tempfile::tempdir().unwrap();
-    let mut config = Config::new(engine, home.path().to_owned());
-    config.ready_deadline = Duration::from_secs(120);
-    config.probe_deadline = Duration::from_secs(120);
-    config.extra_env = std::env::vars_os()
-        .filter(|(name, _)| name == "LLVM_PROFILE_FILE")
-        .collect();
+    let config = config(&engine, home.path());
     let (tx, states) = channel();
     let supervisor = Supervisor::start(
         config,
@@ -362,11 +357,6 @@ fn verify_interruption(
             model.release.notify_one();
         }
         let chat = bridge.chat_snapshot();
-        eprintln!(
-            "reopen {i}: {restored}, counts {:?}, state {:?}",
-            model.counts(home),
-            chat.submit
-        );
         assert_ne!(turn.epoch, new_epoch);
         assert_eq!(restored, turn.session);
         assert_eq!(occurrences(&chat, Role::User, PROMPT), 1);
@@ -406,6 +396,72 @@ fn verify_interruption(
     assert_eq!(model.counts(home), (1, 1, 1));
 }
 
+fn finish_before_close(
+    close: Close,
+    window: &mut Harness<'_, DesktopApp>,
+    model: &Model,
+    db: &rusqlite::Connection,
+    turn: &Turn,
+    marker: &Path,
+) {
+    if close == Close::About {
+        window.get_by_label("About").click();
+        window.run();
+        finish(model, db, turn);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            window.step();
+            let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
+            if chat.can_submit() {
+                assert_eq!(occurrences(chat, Role::Assistant, ANSWER), 1);
+                break;
+            }
+            assert!(Instant::now() < deadline, "reply did not arrive: {chat:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(window.query_by_label_contains(ANSWER).is_none());
+        assert!(marker.is_file(), "the unseen reply must survive a close");
+    } else if close == Close::OnCompletion {
+        finish(model, db, turn);
+    }
+}
+
+fn while_closed(close: Close, model: &Model, db: &rusqlite::Connection, turn: &Turn, home: &Path) {
+    if matches!(close, Close::UnsavedClosed | Close::UnsavedLive) {
+        // Only the synthetic transcript refuses writes. The admission journal
+        // must still record completion without retaining the reply.
+        rusqlite::Connection::open(home.join("sessions.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_reply BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END;",
+            )
+            .unwrap();
+    }
+    if matches!(close, Close::FinishClosed | Close::UnsavedClosed) {
+        assert_eq!(status(db, turn), "started");
+        finish(model, db, turn);
+    }
+}
+
+fn verify_reopened(
+    (bridge, restored, attached_epoch): (Bridge, String, String),
+    close: Close,
+    model: &Model,
+    db: &rusqlite::Connection,
+    turn: &Turn,
+) {
+    assert_eq!(restored, turn.session);
+    assert_eq!(attached_epoch, turn.epoch);
+    let live = matches!(
+        close,
+        Close::Reattach | Close::OneRequest | Close::UnsavedLive
+    );
+    assert_eq!(status(db, turn), if live { "started" } else { "completed" });
+    verify_completion(bridge, model, live.then_some(&turn.stream_label), close);
+    assert_eq!(status(db, turn), "completed");
+}
+
 fn run_turn(close: Close) {
     use rusqlite::{Connection, OpenFlags};
 
@@ -435,11 +491,6 @@ fn run_turn(close: Close) {
     } else {
         "desktop-interrupted.json"
     });
-    eprintln!(
-        "latched session {}, counts {:?}",
-        turn.session,
-        model.counts(home)
-    );
     assert_eq!(model.counts(home), expected);
     let db = Connection::open_with_flags(
         home.join("desktop_admissions.db"),
@@ -447,67 +498,18 @@ fn run_turn(close: Close) {
     )
     .unwrap();
     assert_eq!(status(&db, &turn), "started");
-    if close == Close::About {
-        window.get_by_label("About").click();
-        window.run();
-        finish(&model, &db, &turn);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            window.step();
-            let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
-            if chat.can_submit() {
-                assert_eq!(occurrences(chat, Role::Assistant, ANSWER), 1);
-                break;
-            }
-            assert!(Instant::now() < deadline, "reply did not arrive: {chat:?}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(window.query_by_label_contains(ANSWER).is_none());
-        assert!(marker.is_file(), "the unseen reply must survive a close");
-    } else if close == Close::OnCompletion {
-        finish(&model, &db, &turn);
-    }
+    finish_before_close(close, &mut window, &model, &db, &turn, &marker);
     verify_close(&mut window, &marker, &turn, shared);
     drop(window);
     let Some(mut gateway) = gateway else {
         return verify_interruption(&open, &turn, &model, home);
     };
     assert!(gateway.0.try_wait().unwrap().is_none());
-    if matches!(close, Close::UnsavedClosed | Close::UnsavedLive) {
-        // Only the synthetic transcript refuses writes. The admission journal
-        // must still record completion without retaining the reply.
-        Connection::open(home.join("sessions.db"))
-            .unwrap()
-            .execute_batch(
-                "CREATE TRIGGER refuse_reply BEFORE INSERT ON messages
-             BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END;",
-            )
-            .unwrap();
-    }
-    if matches!(close, Close::FinishClosed | Close::UnsavedClosed) {
-        assert_eq!(status(&db, &turn), "started");
-        finish(&model, &db, &turn);
-    }
-    let (bridge, restored, attached_epoch) = open();
-    assert_eq!(restored, turn.session);
-    assert_eq!(attached_epoch, turn.epoch);
-    let live = matches!(
-        close,
-        Close::Reattach | Close::OneRequest | Close::UnsavedLive
-    );
-    assert_eq!(
-        status(&db, &turn),
-        if live { "started" } else { "completed" }
-    );
-    verify_completion(bridge, &model, live.then_some(&turn.stream_label), close);
-    assert_eq!(status(&db, &turn), "completed");
+    while_closed(close, &model, &db, &turn, home);
+    verify_reopened(open(), close, &model, &db, &turn);
     assert!(!marker.exists());
     assert!(gateway.0.try_wait().unwrap().is_none());
     assert_eq!(model.counts(home), expected);
-    eprintln!(
-        "same session {restored} completed, counts {:?}",
-        model.counts(home)
-    );
 }
 
 fn desktop_window(bridge: Bridge) -> Harness<'static, DesktopApp> {

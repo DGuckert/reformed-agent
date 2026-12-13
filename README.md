@@ -129,7 +129,7 @@ choosing **Dismiss**. The app does not resend the prompt.
 
 To let a turn continue, start a shared gateway for an existing profile and
 open the desktop with `--attach-gateway`. On Windows, use matching builds of
-both executables. The v0.23.0 MSI predates Windows attachment.
+both executables. The v0.23.0 and v0.23.1 installers predate Windows attachment.
 
 ```powershell
 $install = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'

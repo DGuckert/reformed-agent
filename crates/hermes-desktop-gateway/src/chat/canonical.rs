@@ -280,35 +280,28 @@ impl Chat {
         // order. Reading between them would replay an already saved answer.
         let _publication = session.publication.lock().await;
         let rows = history()?;
-        session.subscribe(conn.id, &conn.outbox);
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
-        let mut snapshot = self.snapshot(id, &session, rows, omit, input.map(String::as_str));
-        if let Some(input) = input {
-            if let Some(row) = self.recorded(id, Some(input))? {
-                let mut receipt = self.receipt(&row);
-                receipt["input_id"] = input.clone().into();
-                if !omit && row.error.as_deref() == Some(admissions::UNSAVED_REPLY) {
-                    // The transcript did not commit. Only the same admission's
-                    // retained completion can provide the reply without a retry.
-                    if let Some(event) =
-                        session
-                            .events_since(0)
-                            .events
-                            .into_iter()
-                            .rev()
-                            .find(|event| {
-                                event["type"] == "message.complete"
-                                    && event["admission_id"] == row.admission_id
-                                    && event["payload"]["status"] == "complete"
-                            })
-                    {
-                        receipt["unsaved_reply"] = event["payload"]["text"].clone();
-                    }
-                }
-                snapshot["submission"] = receipt;
-            }
+        let input = input.map(String::as_str);
+        let row = self.recorded(id, input)?;
+        session.subscribe(conn.id, &conn.outbox);
+        let mut snapshot = self.snapshot(id, &session, rows, omit, input);
+        if let Some(row) = row {
+            snapshot["submission"] = self.resume_receipt(&session, row, omit);
         }
         Ok(snapshot)
+    }
+
+    fn resume_receipt(&self, session: &LiveSession, row: Row, omit: bool) -> Value {
+        let mut receipt = self.receipt(&row);
+        receipt["input_id"] = row.input_id.into();
+        if !omit && row.error.as_deref() == Some(admissions::UNSAVED_REPLY) {
+            // Only the same admission's retained completion can supply a
+            // missing reply. The transcript does not contain it.
+            if let Some(reply) = session.unsaved_reply(&row.admission_id) {
+                receipt["unsaved_reply"] = reply;
+            }
+        }
+        receipt
     }
 
     fn canonical_submit(

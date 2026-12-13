@@ -26,6 +26,50 @@ pub(super) struct Dispatcher {
     pub(super) waiters: Waiters,
 }
 
+enum Open {
+    Created(String),
+    Resumed(Box<super::recovery::Recovery>),
+}
+
+impl BridgeState {
+    fn finish_open(
+        &mut self,
+        opened: Result<Open, String>,
+        run: u64,
+        epoch: String,
+        request: &str,
+    ) -> Option<ChatEffect> {
+        match opened {
+            Ok(Open::Resumed(saved)) => {
+                self.record = saved.apply(&mut self.chat, run, &epoch, request);
+            }
+            Ok(Open::Created(id)) => {
+                self.chat.on_session_created(run, &epoch, request, Ok(id));
+            }
+            Err(reason) => {
+                self.chat
+                    .on_session_created(run, &epoch, request, Err(reason));
+                return None;
+            }
+        }
+        let SessionLifecycle::Ready { session_id, .. } = self.chat.lifecycle() else {
+            return None;
+        };
+        let session_id = session_id.clone();
+        // A completion can arrive between taking the snapshot and applying it.
+        Some(
+            if matches!(
+                self.chat.submit_state(),
+                crate::chat::SubmitState::Streaming { .. }
+            ) {
+                self.chat.begin_replay(run, session_id, epoch)
+            } else {
+                ChatEffect::LoadSessionDefaults { run, session_id }
+            },
+        )
+    }
+}
+
 impl Dispatcher {
     pub(super) fn dispatch(&self, effect: ChatEffect) {
         {
@@ -85,10 +129,6 @@ impl Dispatcher {
         std::thread::Builder::new()
             .name("desktop-create".into())
             .spawn(move || {
-                enum Open {
-                    Created(String),
-                    Resumed(Box<super::recovery::Recovery>),
-                }
                 let recovery = recovery_path.map_or(Ok(None), |path| {
                     super::recovery::Recovery::fetch(path, &client)
                 });
@@ -112,37 +152,7 @@ impl Dispatcher {
                     {
                         return;
                     }
-                    match opened {
-                        Ok(Open::Resumed(saved)) => {
-                            guard.record = saved.apply(&mut guard.chat, run, &epoch, &request_id);
-                        }
-                        Ok(Open::Created(id)) => {
-                            guard
-                                .chat
-                                .on_session_created(run, &epoch, &request_id, Ok(id));
-                        }
-                        Err(reason) => {
-                            guard
-                                .chat
-                                .on_session_created(run, &epoch, &request_id, Err(reason));
-                        }
-                    }
-                    match guard.chat.lifecycle() {
-                        SessionLifecycle::Ready { session_id, .. } => {
-                            let session_id = session_id.clone();
-                            // Catch a completion delivered after the gateway took the
-                            // snapshot but before we could apply it under the lock.
-                            if matches!(
-                                guard.chat.submit_state(),
-                                crate::chat::SubmitState::Streaming { .. }
-                            ) {
-                                Some(guard.chat.begin_replay(run, session_id, epoch))
-                            } else {
-                                Some(ChatEffect::LoadSessionDefaults { run, session_id })
-                            }
-                        }
-                        _ => None,
-                    }
+                    guard.finish_open(opened, run, epoch, &request_id)
                 };
                 if let Some(effect) = next {
                     dispatcher.dispatch(effect);

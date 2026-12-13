@@ -452,6 +452,19 @@ impl LiveSession {
         self.hub().pending(session_id, running, None)
     }
 
+    /// A failed transcript write may leave one copy in the bounded event
+    /// log. Read newest first and parse outside the hub lock.
+    pub(super) fn unsaved_reply(&self, admission: &str) -> Option<Value> {
+        let log = self.hub().log.clone();
+        log.into_iter().rev().find_map(|(_, text)| {
+            let mut event: Value = serde_json::from_str(&text).ok()?;
+            (event["type"] == "message.complete"
+                && event["admission_id"] == admission
+                && event["payload"]["status"] == "complete")
+                .then(|| event["payload"]["text"].take())
+        })
+    }
+
     /// The logged events after `last_seen`.
     pub(crate) fn events_since(&self, last_seen: u64) -> Replay {
         let (kept, latest_seq, truncated) = {
@@ -1049,7 +1062,28 @@ mod tests {
     }
 
     #[test]
-    fn a_resume_keeps_only_its_own_stream_even_after_event_eviction() {
+    fn only_a_completed_reply_for_the_requested_admission_can_be_recovered() {
+        let live = session();
+        let publish = |kind: &str, id: &str, status: &str, text: &str| {
+            live.publish(
+                json!({"type": kind, "admission_id": id, "payload": {"status": status, "text": text}}),
+                None,
+            );
+        };
+        publish("message.complete", "a", "complete", "first");
+        publish("message.complete", "b", "complete", "second");
+        publish("message.complete", "a", "failed", "failure");
+        publish("message.delta", "a", "complete", "fragment");
+        assert_eq!(live.unsaved_reply("a"), Some(json!("first")));
+        assert_eq!(live.unsaved_reply("b"), Some(json!("second")));
+        assert_eq!(live.unsaved_reply("missing"), None);
+        for _ in 0..LOG_EVENTS {
+            live.publish(json!({"type":"session.info"}), None);
+        }
+        assert_eq!(live.unsaved_reply("a"), None);
+    }
+
+    fn session_with_two_submissions() -> (Arc<LiveSession>, Arc<tokio::sync::Semaphore>) {
         let chat = crate::chat::Chat::new(hermes_config::GatewayConfig::default());
         let live = session();
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
@@ -1065,6 +1099,12 @@ mod tests {
             )));
             assert!(live.admit(slot, queued, ok).is_ok());
         }
+        (live, slots)
+    }
+
+    #[test]
+    fn a_resume_keeps_only_its_own_stream_even_after_event_eviction() {
+        let (live, slots) = session_with_two_submissions();
         let delta = |text: &str| {
             live.publish(
                 json!({"type":"message.delta","payload":{"text":text}}),
@@ -1098,7 +1138,8 @@ mod tests {
         );
         live.end_turn();
         live.publish(json!({"type": "message.complete"}), None);
-        assert!(matches!(live.next(&mut slot()), Next::Run(..)));
+        let mut slot = slots.try_acquire_owned().ok();
+        assert!(matches!(live.next(&mut slot), Next::Run(..)));
         let (_, pending) = live.resume_status("s", Some("next"));
         assert_eq!(pending[0]["admission_id"], "next");
         assert_eq!(pending[0]["streamed_text"], "");
