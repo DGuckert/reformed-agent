@@ -99,6 +99,14 @@ pub struct AppState {
 
 impl AppState {
     pub fn take_actions(&mut self) -> Vec<UiAction> {
+        if self.actions.iter().any(|action| {
+            matches!(
+                action,
+                UiAction::Submit(_) | UiAction::Reconnect | UiAction::RestartEngine
+            )
+        }) {
+            self.chats.found = None;
+        }
         std::mem::take(&mut self.actions)
     }
 }
@@ -242,7 +250,7 @@ fn chat_status_banner(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
-fn transcript_pane(ui: &mut Ui, state: &AppState) {
+fn transcript_pane(ui: &mut Ui, state: &mut AppState) {
     let wrap_width = (ui.available_width() - 16.0).max(40.0);
     let visible_rows = composer::clamped_composer_rows(composer::visual_row_count(
         ui,
@@ -266,7 +274,6 @@ fn transcript_pane(ui: &mut Ui, state: &AppState) {
                 .unwrap_or(&[]);
             if messages.is_empty() {
                 ui.label("No messages yet.");
-                return;
             }
             for msg in messages {
                 let speaker = match msg.role {
@@ -282,6 +289,7 @@ fn transcript_pane(ui: &mut Ui, state: &AppState) {
                 };
                 ui.label(format!("{speaker}: {}{suffix}", msg.content));
             }
+            state.chats.show_match(ui, state.chat.as_ref());
         });
 }
 
@@ -370,6 +378,7 @@ fn button(ui: &mut Ui, label: impl Into<String>) -> egui::Response {
 }
 
 fn go(state: &mut AppState, screen: Screen) {
+    state.chats.found = None;
     state.screen = screen;
     state.focus_pending = true;
 }

@@ -464,7 +464,7 @@ impl Bridge {
         &self,
         source: &SessionLifecycle,
         last_seq: u64,
-        target: crate::chat::SavedChat,
+        target: &crate::chat::SavedChat,
     ) -> Result<(), &'static str> {
         let effect = self
             .state
