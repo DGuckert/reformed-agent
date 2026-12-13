@@ -373,7 +373,7 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
     std::fs::write(
         home.join("config.yaml"),
         format!(
-            "model: ollama-local:synth-model\nstreaming:\n  enabled: false\nllm_providers:\n  ollama-local:\n    base_url: {}/v1\n    discover_models: false\n    models: [synth-model]\n",
+            "model: ollama-local:synth-model\nstreaming:\n  enabled: false\nllm_providers:\n  ollama-local:\n    base_url: {}/v1\n    discover_models: false\n    models: [synth-model, 'qwen3:14b', 'llama3.1:8b']\n",
             server.uri()
         ),
     )
@@ -387,6 +387,7 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
     // A live SQLite connection keeps the existing file open on Windows.
     app.state_root = app.state_root.join("blocked-autosave");
     std::fs::create_dir_all(app.state_root.join("sessions.db")).unwrap();
+    std::fs::write(app.state_root.join("sessions"), b"not-a-directory").unwrap();
 
     // Pending agent seed dispatched after slash command (59 & 97) + forced preflight auth refresh + autosave warn (826).
     app.queue_pending_agent_seed("seeded turn");
@@ -406,27 +407,48 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         .await
         .unwrap();
 
-    // Quorum armed with 2 distinct models runs voters, warns on autosave (323), sends done (342), returns Ok(true) (737).
-    std::sync::Arc::make_mut(&mut app.config)
-        .llm_providers
-        .entry("ollama-local".to_string())
-        .or_default()
-        .models = vec![
-        "synth-model".to_string(),
-        "voter-a".to_string(),
-        "voter-b".to_string(),
-    ];
+    // Select two distinct catalogue entries so the resolver keeps both voters.
     let _ = crate::alpha_runtime::set_quorum_policy(
         true,
         Some(2),
         Some(vec![
-            "ollama-local:voter-a".to_string(),
-            "ollama-local:voter-b".to_string(),
+            "ollama-local:qwen3:14b".to_string(),
+            "ollama-local:llama3.1:8b".to_string(),
         ]),
     )
     .unwrap();
+    let assert_voters = |requests: &[wiremock::Request]| {
+        for model in ["qwen3:14b", "llama3.1:8b"] {
+            assert!(
+                requests
+                    .iter()
+                    .filter(|request| request.url.path() == "/v1/chat/completions")
+                    .any(
+                        |request| request.body_json::<serde_json::Value>().unwrap()["model"]
+                            == model
+                    ),
+                "missing quorum request for {model}"
+            );
+        }
+    };
+    let previous = server.received_requests().await.unwrap().len();
     app.quorum_armed_once = true;
     app.submit_user_message("two voter quorum").await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_voters(&requests[previous..]);
+
+    // Force synthesis model rebuild failure so self.current_model != synthesis_model hits quorum_fanout.rs:281.
+    app.force_model_rebuild_failure_for_test("ollama-local:synth-model");
+    app.quorum_armed_once = true;
+    let synth_switch_err = app
+        .submit_user_message("quorum synthesis switch failure")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(synth_switch_err.contains("test forced rebuild failure for ollama-local:synth-model"));
+    assert_voters(&server.received_requests().await.unwrap()[requests.len()..]);
+    app.fail_model_rebuild_for = None;
+    app.try_switch_model("ollama-local:synth-model").unwrap();
 
     // Empty assistant output from voter hits quorum_fanout.rs:214-215.
     let empty_server = MockServer::start().await;
@@ -451,7 +473,15 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
     app.try_switch_model("ollama-local:synth-model").unwrap();
     app.messages.clear();
     app.quorum_armed_once = true;
-    app.submit_user_message("empty voter quorum").await.unwrap();
+    let empty_err = app
+        .submit_user_message("empty voter quorum")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        empty_err.contains("did not meet success threshold"),
+        "{empty_err}"
+    );
 
     // HTTP 401 auth error without refreshable OAuth hits app_impl_interaction.rs:887, 933 and quorum_fanout.rs:167-172.
     let auth_err_server = MockServer::start().await;
@@ -491,6 +521,55 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         "{quorum_err}"
     );
     assert!(auth_err_server.received_requests().await.unwrap().len() > single_reqs);
+
+    // Two consecutive 404 model-not-found errors trigger auto-remediation once, then skip
+    // remediation on the second attempt (app_impl_interaction.rs:938).
+    let not_found_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "error": {"message": "The model `nonexistent-remediation-model` does not exist"}
+        })))
+        .mount(&not_found_server)
+        .await;
+    std::sync::Arc::make_mut(&mut app.config)
+        .llm_providers
+        .insert(
+            "openai".to_string(),
+            hermes_config::LlmProviderConfig {
+                base_url: Some(format!("{}/v1", not_found_server.uri())),
+                api_key: Some("sk-test-remediation".to_string()),
+                request_timeout_seconds: Some(5.0),
+                ..Default::default()
+            },
+        );
+    app.try_switch_model("openai:nonexistent-remediation-model")
+        .unwrap();
+    app.quorum_armed_once = false;
+    let remediation_err = app
+        .submit_user_message("trigger double remediation failure")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(remediation_err.contains("does not exist") || remediation_err.contains("404"));
+    // The provider may retry HTTP requests for one model before the CLI chooses its replacement.
+    let mut attempted_models: Vec<_> = not_found_server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .map(|request| {
+            let body = request.body_json::<serde_json::Value>().unwrap();
+            body["model"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    attempted_models.dedup();
+    let replacement = app.current_model.strip_prefix("openai:").unwrap();
+    assert_ne!(replacement, "nonexistent-remediation-model");
+    assert_eq!(
+        attempted_models,
+        ["nonexistent-remediation-model", replacement]
+    );
 }
 
 #[tokio::test]

@@ -414,7 +414,7 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
         .open(parent)?;
     let mut volume_flags = 0;
     // The directory handle and flags buffer remain valid for the call.
-    if unsafe {
+    let queried = unsafe {
         GetVolumeInformationByHandleW(
             directory.as_raw_handle(),
             null_mut(),
@@ -425,10 +425,8 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
             null_mut(),
             0,
         )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+    };
+    win32_result(queried)?;
     require_persistent_acls(volume_flags)?;
 
     let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();

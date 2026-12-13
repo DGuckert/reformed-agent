@@ -65,6 +65,36 @@ fn windows_uninstall_removes_a_junction_without_touching_its_target() {
     assert_eq!(fs::read_to_string(notes).unwrap(), "keep");
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_uninstall_removes_a_file_link_without_touching_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(".reformed-agent");
+    fs::create_dir(&home).unwrap();
+    create_install_marker_exclusive(&home).unwrap();
+    let notes = root.path().join("original.txt");
+    fs::write(&notes, "keep").unwrap();
+    let alias = home.join("notes.txt");
+    if let Err(err) = std::os::windows::fs::symlink_file(&notes, &alias) {
+        if err.raw_os_error() == Some(1314) && std::env::var_os("GITHUB_ACTIONS").is_none() {
+            eprintln!("Skipping file link check without permission to create symlinks");
+            return;
+        }
+        panic!("creating the file link failed: {err}");
+    }
+    assert!(alias.is_symlink());
+    uninstall_home_with_options(
+        &home,
+        UninstallOptions {
+            yes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!alias.try_exists().unwrap());
+    assert_eq!(fs::read_to_string(notes).unwrap(), "keep");
+}
+
 #[test]
 fn remove_entry_no_follow_refuses_out_of_boundary_missing_depth_and_nested_mount() {
     let dir = tempfile::tempdir().unwrap();

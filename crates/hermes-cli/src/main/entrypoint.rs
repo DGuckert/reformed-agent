@@ -258,48 +258,50 @@ async fn run_main_with_cli(mut cli: Cli) {
                         global_allow_tools_override,
                     )
                     .await;
-                    if let Err(retry_err) = &result {
-                        if let Some(login_provider) = oneshot_auto_verify_oauth_provider(
-                            retry_err,
-                            Some(provider.as_str()),
-                            oneshot_auth_model_hint.as_deref(),
-                        ) {
-                            // Every provider that reaches here supports `auth login`.
-                            if !oneshot_login_prompt_available() {
-                                eprintln!(
-                                    "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed auth login {}` in a real terminal, then retry.",
-                                    login_provider, login_provider
-                                );
-                            } else {
-                                let force_fresh = oneshot_auth_requires_fresh_login(retry_err);
-                                let freshness = if force_fresh { "fresh " } else { "" };
-                                eprintln!(
-                                    "OAuth still invalid for provider '{}'; launching `reformed auth login {}` for a {}login and retrying once...",
-                                    login_provider, login_provider, freshness
-                                );
-                                let login_result = run_oneshot_oauth_login_repair(
-                                    cli.clone(),
-                                    &login_provider,
-                                    force_fresh,
-                                )
-                                .await;
-                                let retry_fut = hermes_cli::commands::handle_cli_chat(
-                                    Some(cli.oneshot.clone().unwrap_or_default()),
-                                    None,
-                                    false,
-                                    global_model_override.clone(),
-                                    global_provider_override.clone(),
-                                    global_allow_tools_override,
-                                );
-                                result = finish_oneshot_oauth_login_repair(
-                                    &cli,
-                                    &login_provider,
-                                    login_result,
-                                    result,
-                                    retry_fut,
-                                )
-                                .await;
-                            }
+                    if let Some((login_provider, force_fresh)) =
+                        result.as_ref().err().and_then(|retry_err| {
+                            oneshot_auto_verify_oauth_provider(
+                                retry_err,
+                                Some(provider.as_str()),
+                                oneshot_auth_model_hint.as_deref(),
+                            )
+                            .map(|p| (p, oneshot_auth_requires_fresh_login(retry_err)))
+                        })
+                    {
+                        // Every provider that reaches here supports `auth login`.
+                        if !oneshot_login_prompt_available() {
+                            eprintln!(
+                                "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed auth login {}` in a real terminal, then retry.",
+                                login_provider, login_provider
+                            );
+                        } else {
+                            let freshness = if force_fresh { "fresh " } else { "" };
+                            eprintln!(
+                                "OAuth still invalid for provider '{}'; launching `reformed auth login {}` for a {}login and retrying once...",
+                                login_provider, login_provider, freshness
+                            );
+                            let login_result = run_oneshot_oauth_login_repair(
+                                cli.clone(),
+                                &login_provider,
+                                force_fresh,
+                            )
+                            .await;
+                            let retry_fut = hermes_cli::commands::handle_cli_chat(
+                                Some(cli.oneshot.clone().unwrap_or_default()),
+                                None,
+                                false,
+                                global_model_override.clone(),
+                                global_provider_override.clone(),
+                                global_allow_tools_override,
+                            );
+                            result = finish_oneshot_oauth_login_repair(
+                                &cli,
+                                &login_provider,
+                                login_result,
+                                result,
+                                retry_fut,
+                            )
+                            .await;
                         }
                     }
                 }

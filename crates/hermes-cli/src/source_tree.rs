@@ -131,13 +131,8 @@ impl SourceDir {
                 Entry::Link
             } else if meta.is_dir() {
                 Entry::Dir(Self { path })
-            } else if meta.is_file() {
-                Entry::File(File::open(&path).map_err(|err| match err.kind() {
-                    io::ErrorKind::NotFound => gone(),
-                    _ => err,
-                })?)
             } else {
-                Entry::Other
+                open_file_entry(&path, &meta)?
             }))
         }
     }
@@ -165,6 +160,20 @@ impl SourceDir {
         names.sort();
         Ok(names)
     }
+}
+
+/// The path-based fallback must never open a socket, FIFO or device.
+#[cfg(any(not(unix), test))]
+fn open_file_entry(path: &Path, meta: &std::fs::Metadata) -> io::Result<Entry> {
+    if !meta.is_file() {
+        return Ok(Entry::Other);
+    }
+    File::open(path)
+        .map(Entry::File)
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => gone(),
+            _ => err,
+        })
 }
 
 /// An entry that went away between its classing and its open. Not of kind
@@ -359,6 +368,29 @@ pub(crate) mod tests {
             .expect("an entry gone before its open was taken for none");
         assert_ne!(err.kind(), io::ErrorKind::NotFound, "{err}");
         assert!(dir.entry("SKILL.md").unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_based_open_skips_sockets_and_reports_vanished_files() {
+        use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("regular");
+        let socket = UnixDatagram::unbound().unwrap();
+        let meta = File::from(OwnedFd::from(socket)).metadata().unwrap();
+        assert!(matches!(open_file_entry(&path, &meta), Ok(Entry::Other)));
+
+        std::fs::write(&path, "contents").unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let entry = open_file_entry(&path, &meta).unwrap();
+        assert!(
+            matches!(entry, Entry::File(ref file) if io::read_to_string(file).unwrap() == "contents")
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            matches!(open_file_entry(&path, &meta), Err(e) if e.kind() == io::ErrorKind::Other)
+        );
     }
 
     #[cfg(unix)]

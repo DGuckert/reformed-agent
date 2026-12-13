@@ -92,6 +92,15 @@ fn build_gateway_cron_scheduler(
     (cron_dir, CronScheduler::new(cron_persistence, cron_runner))
 }
 
+// A spawned task owns the gateway for as long as its borrowed method is running.
+async fn gateway_task<Interval, Output>(
+    gateway: Arc<Gateway>,
+    run: impl AsyncFnOnce(&Gateway, Interval) -> Output,
+    interval: Interval,
+) -> Output {
+    run(&gateway, interval).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_gateway(
     cli: Cli,
@@ -380,29 +389,28 @@ async fn run_gateway(
             }
 
             gateway.start_all().await?;
-            {
-                let gw_recovery = gateway.clone();
-                sidecar_tasks.push(tokio::spawn(async move {
-                    let recovered = gw_recovery
-                        .recover_pending_replies_with_retries(std::time::Duration::from_secs(60))
-                        .await;
-                    log_recovered_pending_replies(recovered);
-                }));
-            }
+            use futures::FutureExt as _;
+            spawn_sidecar(
+                &mut sidecar_tasks,
+                gateway_task(
+                    gateway.clone(),
+                    Gateway::recover_pending_replies_with_retries,
+                    std::time::Duration::from_secs(60),
+                )
+                .map(log_recovered_pending_replies),
+            );
             spawn_sidecar(
                 &mut sidecar_tasks,
                 run_cron_gateway_delivery_loop(cron_platform_rx, gateway.clone()),
             );
-            {
-                let gw_reconnect = gateway.clone();
-                sidecar_tasks.push(tokio::spawn(async move {
-                    gw_reconnect.platform_reconnect_watcher(20).await;
-                }));
-                let gw_expiry = gateway.clone();
-                sidecar_tasks.push(tokio::spawn(async move {
-                    gw_expiry.session_expiry_watcher(300).await;
-                }));
-            }
+            spawn_sidecar(
+                &mut sidecar_tasks,
+                gateway_task(gateway.clone(), Gateway::platform_reconnect_watcher, 20),
+            );
+            spawn_sidecar(
+                &mut sidecar_tasks,
+                gateway_task(gateway.clone(), Gateway::session_expiry_watcher, 300),
+            );
             // Listen before `gateway stop` can find this process through the pid file or ensure
             // can report it ready through the socket: a SIGTERM sent before the listeners exist
             // takes the default action and leaves the socket and state file behind.

@@ -59,4 +59,19 @@ async fn uncompiled_adapter_report_and_error_logging_cover_branches() {
             .await
             .unwrap();
     }
+
+    #[cfg(feature = "gateway-homeassistant")]
+    {
+        let sessions = Arc::new(SessionManager::new(Default::default()));
+        let dm = DmManager::new(
+            HashSet::new(),
+            HashSet::new(),
+            UnauthorizedDmBehavior::Ignore,
+        );
+        let gw = Arc::new(Gateway::new(sessions, dm, RuntimeGatewayConfig::default()));
+        let mut sidecars = Vec::new();
+        register_homeassistant_adapter::<&str>(&gw, &mut sidecars, Err("bad config")).await;
+        assert!(gw.get_adapter("homeassistant").await.is_none());
+        assert!(sidecars.is_empty());
+    }
 }

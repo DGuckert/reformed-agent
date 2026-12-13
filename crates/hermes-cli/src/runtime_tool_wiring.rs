@@ -893,6 +893,28 @@ mod tests {
         (url, requests, StubGuard(Some(shutdown_tx)))
     }
 
+    #[tokio::test]
+    async fn streamable_mcp_stub_ignores_connections_closed_before_http() {
+        let (url, requests, _stub) = streamable_mcp_stub().await;
+        let address = url
+            .strip_prefix("http://")
+            .unwrap()
+            .strip_suffix("/mcp")
+            .unwrap();
+        let mut idle = tokio::net::TcpStream::connect(address).await.unwrap();
+        tokio::io::AsyncWriteExt::shutdown(&mut idle).await.unwrap();
+        let mut byte = [0u8; 1];
+        let received = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::io::AsyncReadExt::read(&mut idle, &mut byte),
+        )
+        .await
+        .expect("stub closes the empty connection")
+        .unwrap();
+        assert_eq!(received, 0);
+        assert!(requests.lock().expect("requests").is_empty());
+    }
+
     /// The hosted catalogue preset docs/mcp.md documents, pointed at a local
     /// Streamable HTTP server: config.yaml's header (with its `${VAR}`
     /// expanded) reaches every request, the session id comes back after

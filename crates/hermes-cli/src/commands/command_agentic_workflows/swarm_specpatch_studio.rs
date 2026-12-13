@@ -36,11 +36,11 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 app.quorum_armed_once
             );
             let _ = writeln!(out, "latest_artifact={}", artifact_path);
-            if !runtime.notes.is_empty() {
-                let _ = writeln!(out, "notes:");
-                for note in runtime.notes {
-                    let _ = writeln!(out, "- {}", note);
+            for (index, note) in runtime.notes.iter().enumerate() {
+                if index == 0 {
+                    let _ = writeln!(out, "notes:");
                 }
+                let _ = writeln!(out, "- {}", note);
             }
             emit_command_output(app, out.trim_end());
         }

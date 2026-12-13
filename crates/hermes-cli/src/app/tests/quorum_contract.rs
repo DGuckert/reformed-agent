@@ -515,6 +515,9 @@ async fn quorum_auth_refresh_empty_output_and_autosave_skip() {
     use base64::{engine::general_purpose, Engine as _};
     use wiremock::matchers::header;
 
+    // Keep the synthetic voter stable when the local provider catalogue changes.
+    const NOUS_VOTER: &str = "fixture-voter-20260101";
+
     let _lock = test_env_lock::lock_async().await;
     let temp = tempfile::tempdir().unwrap();
     let _env = configure_quorum_fixture_environment(temp.path());
@@ -590,11 +593,11 @@ async fn quorum_auth_refresh_empty_output_and_autosave_skip() {
         .mount(&server)
         .await;
 
-    // 2. First attempt for nous:sakana/fugu-ultra-v2 gets 401; after auth refresh it succeeds.
+    // The first Nous request returns 401. The refreshed credential succeeds.
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .and(wiremock::matchers::body_partial_json(
-            serde_json::json!({"model": "sakana/fugu-ultra-v2"}),
+            serde_json::json!({"model": NOUS_VOTER}),
         ))
         .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
             "error": {"message": "401 unauthorized token"}
@@ -611,10 +614,10 @@ async fn quorum_auth_refresh_empty_output_and_autosave_skip() {
             format!("Bearer {refreshed_key}").as_str(),
         ))
         .and(wiremock::matchers::body_partial_json(
-            serde_json::json!({"model": "sakana/fugu-ultra-v2"}),
+            serde_json::json!({"model": NOUS_VOTER}),
         ))
         .respond_with(quorum_survey_response(
-            "sakana/fugu-ultra-v2",
+            NOUS_VOTER,
             "Heron confirmed after refresh.",
         ))
         .expect(1)
@@ -640,7 +643,7 @@ async fn quorum_auth_refresh_empty_output_and_autosave_skip() {
         true,
         Some(3),
         Some(vec![
-            "nous:sakana/fugu-ultra-v2".into(),
+            format!("nous:{NOUS_VOTER}"),
             "custom:survey-b".into(),
             "custom:survey-c".into(),
         ]),
@@ -653,7 +656,7 @@ async fn quorum_auth_refresh_empty_output_and_autosave_skip() {
         LlmProviderConfig {
             base_url: Some(server.uri()),
             api_key: None,
-            models: vec!["sakana/fugu-ultra-v2".to_string()],
+            models: vec![NOUS_VOTER.to_string()],
             request_timeout_seconds: Some(5.0),
             ..Default::default()
         },

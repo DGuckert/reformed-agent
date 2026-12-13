@@ -97,6 +97,30 @@ mod tests {
         ))
     }
 
+    #[tokio::test]
+    async fn gateway_tasks_release_their_owner_on_completion_and_cancellation() {
+        let gateway = make_gateway();
+        let owner = Arc::downgrade(&gateway);
+        let recovered = gateway_task(
+            gateway.clone(),
+            Gateway::recover_pending_replies_with_retries,
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        assert_eq!(recovered, 0);
+        assert_eq!(owner.strong_count(), 1);
+
+        let mut watcher = Box::pin(gateway_task(
+            gateway,
+            Gateway::platform_reconnect_watcher,
+            20,
+        ));
+        assert!(futures::poll!(&mut watcher).is_pending());
+        assert!(owner.upgrade().is_some());
+        drop(watcher);
+        assert!(owner.upgrade().is_none());
+    }
+
     #[cfg(unix)]
     include!("tests/gateway_registration_contract.rs");
     include!("tests/gateway_auth_contract.rs");

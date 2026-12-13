@@ -277,7 +277,7 @@ async fn dispatch_slash_command(
         "/harness" => handle_harness_command(app, args),
         "/claims" => handle_claims_command(app, args),
         "/quorum" => handle_quorum_command(app, args).await,
-        "/moa" => handle_moa_command(app, args).await,
+        "/moa" => handle_moa_command(app, args, App::submit_moa_oneshot).await,
         "/swarm" => handle_swarm_command(app, args).await,
         "/simulate" => handle_simulate_command(app, args),
         "/specpatch" => handle_specpatch_command(app, args).await,
@@ -518,7 +518,11 @@ fn handle_prompt_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     Ok(CommandResult::Handled)
 }
 
-async fn handle_moa_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+async fn handle_moa_command(
+    app: &mut App,
+    args: &[&str],
+    submit: impl std::ops::AsyncFnOnce(&mut App, &str) -> Result<(), AgentError>,
+) -> Result<CommandResult, AgentError> {
     let prompt = args.join(" ");
     if prompt.trim().is_empty() {
         emit_command_output(
@@ -528,7 +532,7 @@ async fn handle_moa_command(app: &mut App, args: &[&str]) -> Result<CommandResul
         return Ok(CommandResult::Handled);
     }
 
-    app.submit_moa_oneshot(&prompt).await?;
+    submit(app, &prompt).await?;
     Ok(CommandResult::Handled)
 }
 
@@ -706,6 +710,15 @@ mod quick_dispatch_extra_cov_tests {
         assert!(handle_slash_command(&mut app, "/moa", &["ping"])
             .await
             .is_err());
+        let mut submitted = None;
+        let result = handle_moa_command(&mut app, &["compare", "options"], async |_, prompt| {
+            submitted = Some(prompt.to_owned());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(submitted.as_deref(), Some("compare options"));
+        assert_eq!(result, CommandResult::Handled);
 
         // Skill slash command blocked (Err) and allowed (Ok(Some)).
         let danger_dir = home.join("skills").join("danger");

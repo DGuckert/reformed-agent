@@ -683,6 +683,8 @@ streaming:
     let (child, mut terminal, initial_flags) = start_command_in_pty(command);
     let startup = read_until(&mut terminal, b"\x1b[?1006h").await;
     assert!(startup.windows(8).any(|bytes| bytes == b"\x1b[?1049h"));
+    // Focus changes and blank submissions must leave the single saved turn intact.
+    terminal.write_all(b"\x1b[I\r   \r").unwrap();
     write!(terminal, "\x1b[200~{prompt}\x1b[201~\r").unwrap();
     // Separate frames can insert cursor escapes between the two deltas.
     let rendered = read_until(&mut terminal, b"from the loopback fixture.").await;
