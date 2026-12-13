@@ -1,6 +1,8 @@
 //! Adopt an idle, saved conversation without replaying a prompt.
 use serde::Deserialize;
 
+mod passage;
+
 use super::{
     events::bound_text, ChatEffect, ChatMessage, ChatState, MessageStatus, Role, SessionLifecycle,
 };
@@ -44,7 +46,7 @@ impl ChatState {
         &mut self,
         source: &SessionLifecycle,
         last_seq: u64,
-        mut target: SavedChat,
+        target: &SavedChat,
     ) -> Result<ChatEffect, &'static str> {
         let SessionLifecycle::Ready { run, epoch, .. } = source else {
             return Err("Connect to the engine before opening a chat.");
@@ -79,13 +81,16 @@ impl ChatState {
         self.composer.clear();
         // Tool-only assistant rows carry history on the engine. They have no
         // text to render and must not displace a visible message at the limit.
-        target
+        let latest: Vec<_> = target
             .messages
-            .retain(|m| !matches!(m.role, Speaker::Assistant) || !m.content.trim().is_empty());
-        self.known_session = Some((target.session_id, epoch.clone()));
+            .iter()
+            .rev()
+            .filter(|m| !matches!(m.role, Speaker::Assistant) || !m.content.trim().is_empty())
+            .take(self.max_messages)
+            .collect();
+        self.known_session = Some((target.session_id.clone(), epoch.clone()));
         self.last_seq = target.last_sequence;
-        let skip = target.messages.len().saturating_sub(self.max_messages);
-        for message in target.messages.into_iter().skip(skip) {
+        for message in latest.into_iter().rev() {
             let id = self.alloc_id("saved");
             self.push_message(ChatMessage {
                 id,
@@ -149,7 +154,7 @@ mod tests {
         let mut value = saved();
         value["messages"][1] = json!({"session_id":"second","role":"assistant","content":" "});
         state
-            .open_chat(&source, 0, serde_json::from_value(value).unwrap())
+            .open_chat(&source, 0, &serde_json::from_value(value).unwrap())
             .unwrap();
         assert_eq!(state.transcript().len(), 2);
         assert_eq!(state.transcript()[0].content, "old");
@@ -161,7 +166,7 @@ mod tests {
         let mut state = ready();
         let source = state.lifecycle().clone();
         let target = serde_json::from_value(saved()).unwrap();
-        let effect = state.open_chat(&source, 0, target).unwrap();
+        let effect = state.open_chat(&source, 0, &target).unwrap();
         assert!(
             matches!(effect, ChatEffect::ReplayEvents { run: 7, last_seen: 8, ref session_id, .. } if session_id == "second")
         );
@@ -188,22 +193,22 @@ mod tests {
             let mut target = saved();
             target[key] = value;
             assert!(state
-                .open_chat(&source, 0, serde_json::from_value(target).unwrap())
+                .open_chat(&source, 0, &serde_json::from_value(target).unwrap())
                 .is_err());
             assert_eq!(state.snapshot(), before);
         }
-        let target = || serde_json::from_value(saved()).unwrap();
+        let target = serde_json::from_value(saved()).unwrap();
         assert!(state
-            .open_chat(&SessionLifecycle::Disconnected, 0, target())
+            .open_chat(&SessionLifecycle::Disconnected, 0, &target)
             .is_err());
-        assert!(state.open_chat(&source, 1, target()).is_err());
+        assert!(state.open_chat(&source, 1, &target).is_err());
         state.set_composer("keep");
         state.submit().unwrap();
         let submitting = state.snapshot();
-        assert!(state.open_chat(&source, 0, target()).is_err());
+        assert!(state.open_chat(&source, 0, &target).is_err());
         assert_eq!(state.snapshot(), submitting);
         state.on_disconnected(7, "offline".into());
-        assert!(state.open_chat(&source, 0, target()).is_err());
+        assert!(state.open_chat(&source, 0, &target).is_err());
         assert_eq!(state.session_id(), Some("first"));
     }
 }

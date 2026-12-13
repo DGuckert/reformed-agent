@@ -244,6 +244,96 @@ fn a_saved_chat_reopens_in_a_fresh_window_and_continues_without_repeating_a_turn
 }
 
 #[test]
+fn a_match_before_the_visible_history_does_not_submit_another_prompt() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (addr, _served) = runtime.block_on(start_gateway(&home, requests.clone()));
+    let mut h = window(addr);
+    let saved = ready(&mut h, 0);
+    submit(&mut h, "Travel notes");
+    assert_eq!(ready(&mut h, 2), saved);
+    assert_eq!(chat(&mut h).transcript[1].content, "Hello wörld!");
+    let db = rusqlite::Connection::open(home.path().join("sessions.db")).unwrap();
+    db.execute(
+        "WITH RECURSIVE notes(n) AS (VALUES(3) UNION ALL SELECT n+1 FROM notes WHERE n<206)
+         INSERT INTO messages(session_id, role, content, created_at, active)
+         SELECT ?1, CASE n%2 WHEN 1 THEN 'user' ELSE 'assistant' END, 'Travel note ' || n,
+                '2026-12-01T10:00:00+00:00', 1 FROM notes ORDER BY n",
+        [&saved],
+    )
+    .unwrap();
+    for (query, author, passage) in [
+        ("WÖRLD!", "Saved message from the assistant", "Hello wörld!"),
+        ("note 103", "Your saved message", "Travel note 103"),
+        (
+            "note 206",
+            "Saved message from the assistant",
+            "Travel note 206",
+        ),
+        ("WÖRLD!", "", "This match is no longer available."),
+    ] {
+        click(&mut h, "Chats");
+        click(&mut h, "New chat");
+        assert_ne!(ready(&mut h, 0), saved);
+        click(&mut h, "Chats");
+        until(&mut h, "saved conversation", |h| {
+            h.query_by_label("Open Travel notes").is_some()
+        });
+        type_field(&mut h, "Search", query);
+        click(&mut h, "Find");
+        until(&mut h, "no ordinary hit", |h| {
+            h.query_by_label("No chats match. Clear the search or choose another project.")
+                .is_some()
+        });
+        click(&mut h, "Find including messages");
+        until(&mut h, query, |h| {
+            h.query_by_label("Match in a saved message").is_some()
+                && h.query_by_label("Open Travel notes").is_some()
+        });
+        assert!(h.query_by_label(passage).is_none());
+        // Editing the next search does not change the query behind this page.
+        type_field(&mut h, "Search", " unsent edit");
+        if author.is_empty() {
+            // The search result is stale but the same chat can still be opened.
+            assert_eq!(db.execute(
+                "UPDATE messages SET content='Revised' WHERE session_id=?1 AND content='Hello wörld!'",
+                [&saved],
+            ).unwrap(), 1);
+        }
+        click(&mut h, "Open Travel notes");
+        assert_eq!(ready(&mut h, 200), saved);
+        let rows = chat(&mut h).transcript;
+        assert_eq!(rows.first().unwrap().content, "Travel note 7");
+        assert_eq!(rows.last().unwrap().content, "Travel note 206");
+        assert!(!rows.iter().any(|m| m.content.contains("wörld!")));
+        assert!(h.query_by_label(passage).is_none());
+        h.state_mut().state_mut().composer = "Keep this draft".into();
+        click(&mut h, "Show match");
+        until(&mut h, "saved passage", |h| {
+            h.query_by_label(passage).is_some()
+        });
+        if author.is_empty() {
+            assert!(h.query_by_label("Hello wörld!").is_none());
+        } else {
+            h.get_by_label(author);
+        }
+        assert_eq!(chat(&mut h).transcript, rows);
+        click(&mut h, "Hide match");
+        h.run();
+        assert!(h.query_by_label(passage).is_none());
+        click(&mut h, "Chats");
+        click(&mut h, "Clear");
+        click(&mut h, "Back");
+        assert_eq!(ready(&mut h, 200), saved);
+        assert!(h.query_by_label("Show match").is_none());
+        assert_eq!(h.state_mut().state_mut().composer, "Keep this draft");
+        h.state_mut().state_mut().composer.clear();
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn a_second_window_finishing_a_turn_during_open_requires_a_fresh_snapshot() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let home = tempfile::tempdir().unwrap();

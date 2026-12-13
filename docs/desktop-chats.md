@@ -26,8 +26,19 @@ Punctuation such as `%` and `_` matches literally. Chats found this way show
 
 Select **Search older chats** to continue, even if the first group has no
 matches. If a chat is too large to search in one pass, the list warns that
-some messages could not be searched. Opening a chat shows recent history,
-so an older match may be outside the visible messages.
+some messages could not be searched.
+
+Open a chat marked **Match in a saved message** and select **Show match**
+to read a short extract from the most recent matching message. This works
+even when the message is older than the 200 shown in the chat. The chat
+already open shows **Current chat** in place of **Open**, so start from
+another chat or select **New chat** first.
+
+The extract is unavailable if the text has changed since the search, the
+match is longer than 512 bytes or the chat is too large to search in one
+pass. **Hide match** closes the extract. Opening another screen, sending a
+message, reconnecting or new activity in the chat removes **Show match**.
+To get it back, start from another chat and search again.
 
 Select **Find** to return to the usual search or **Clear** to remove the
 query. Older gateways may omit **Find including messages**.

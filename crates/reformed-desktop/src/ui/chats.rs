@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::{button, focus_once, go, styled_button, AppState, Screen, SessionLifecycle, UiAction};
 
+mod matched;
 mod projects;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -111,6 +112,7 @@ pub(crate) struct Chats {
     pub query: String,
     pub search_messages: bool,
     pub project: Option<String>,
+    pub found: Option<matched::SavedMatch>,
     filter: String,
 }
 

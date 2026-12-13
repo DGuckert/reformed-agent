@@ -18,6 +18,7 @@ pub(super) struct Pending {
     action: UiAction,
     phase: Phase,
     instance: Option<String>,
+    message_query: Option<String>,
     source: SessionLifecycle,
     last_seq: u64,
     started: Instant,
@@ -64,6 +65,7 @@ impl DesktopApp {
             browser.error = Some("Finish the current turn and clear your draft first.");
             return;
         }
+        let mut message_query = None;
         let instance = match &action {
             UiAction::OpenChat(id)
             | UiAction::ListReplies { id, .. }
@@ -73,6 +75,9 @@ impl DesktopApp {
                     browser.error = Some("That chat changed. Refresh the list.");
                     return;
                 };
+                if matches!(action, UiAction::OpenChat(_)) {
+                    message_query = browser.message_query(entry).map(str::to_owned);
+                }
                 entry.session_instance.clone()
             }
             _ => None,
@@ -168,6 +173,7 @@ impl DesktopApp {
             },
             action,
             instance,
+            message_query,
             source: chat.lifecycle.clone(),
             last_seq: chat.last_seq,
             started: Instant::now(),
@@ -330,13 +336,23 @@ impl DesktopApp {
         }
         let target: SavedChat =
             serde_json::from_value(value).map_err(|_| "Could not read the saved conversation.")?;
-        if let Phase::Resume { id, seq } = request.phase {
-            target.check_cursor(&id, seq)?;
+        if let Phase::Resume { id, seq } = &request.phase {
+            target.check_cursor(id, *seq)?;
         }
         if !self.state.composer.is_empty() {
             return Err("The selected chat changed. Refresh and try again.");
         }
-        bridge.open_chat(&request.source, request.last_seq, target)?;
+        bridge.open_chat(&request.source, request.last_seq, &target)?;
+        self.state.chats.found = match (&request.phase, request.message_query) {
+            (Phase::Resume { seq, .. }, Some(query)) => self.state.chats.opened_match(
+                &request.source,
+                target,
+                *seq,
+                request.instance.as_deref(),
+                query,
+            ),
+            _ => None,
+        };
         match request.action {
             UiAction::BranchChat { id, .. } => {
                 self.state.chats.retries.remove(&id);
