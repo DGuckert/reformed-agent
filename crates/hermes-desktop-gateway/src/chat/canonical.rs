@@ -253,26 +253,20 @@ impl Chat {
                 "invalid_params: session_id must be a string".into(),
             ));
         };
-        // Read a specific receipt before history. A completed admission must
-        // never be paired with a transcript read before that turn finished.
-        // Looking it up is read-only, even when submission was never received.
-        let submission = match params.get("submission_id") {
+        let input = match params.get("submission_id") {
             None => None,
             Some(Value::String(input)) if !input.is_empty() && input.len() <= MAX_CLIENT_ID => {
-                self.recorded(id, Some(input))?.map(|row| {
-                    let mut receipt = self.receipt(&row);
-                    receipt["input_id"] = input.clone().into();
-                    receipt
-                })
+                Some(input)
             }
             Some(_) => return Err((REFUSED, "invalid_params: invalid submission_id".into())),
         };
         let not_found = || (REFUSED, "session_not_found".to_string());
-        let rows = match self.history(id) {
-            None => return Err(not_found()),
-            Some(Err(e)) => return Err((STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}"))),
-            Some(Ok(rows)) => rows,
+        let history = || match self.history(id) {
+            None => Err(not_found()),
+            Some(Err(e)) => Err((STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}"))),
+            Some(Ok(rows)) => Ok(rows),
         };
+        let rows = history()?;
         let session = {
             let mut sessions = self.lock_sessions();
             match sessions.get(id) {
@@ -288,8 +282,18 @@ impl Chat {
         session.subscribe(conn.id, &conn.outbox);
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
         let mut snapshot = self.snapshot(id, &session, rows, omit);
-        if let Some(submission) = submission {
-            snapshot["submission"] = submission;
+        // Sample pending work before reading the receipt. If the turn finishes
+        // during resume, a terminal receipt also needs the final transcript.
+        // A still-active snapshot is covered by the subscription and replay.
+        if let Some(input) = input {
+            if let Some(row) = self.recorded(id, Some(input))? {
+                let mut receipt = self.receipt(&row);
+                if receipt["status"] == "terminal" {
+                    snapshot = self.snapshot(id, &session, history()?, omit);
+                }
+                receipt["input_id"] = input.clone().into();
+                snapshot["submission"] = receipt;
+            }
         }
         Ok(snapshot)
     }

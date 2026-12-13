@@ -474,7 +474,7 @@ impl Bridge {
             let effect = guard.chat.submit()?;
             if guard.ownership == GatewayOwnership::SharedPersistent {
                 if let Err(reason) = guard.save_turn() {
-                    guard.chat.fail_before_send(reason);
+                    guard.chat.mark_submit_failed(reason);
                     drop(guard);
                     (self.dispatcher.wake)();
                     return Err(SubmitRejected::NotReady);

@@ -158,6 +158,31 @@ async fn a_retried_submission_gets_its_receipt_and_runs_once() {
         "{late}"
     );
 
+    let resumed = chat
+        .call(
+            &conn,
+            "session.resume",
+            json!({
+                "session_id": session, "submission_id": "s-1"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed["submission"]["admission_id"], first["admission_id"]);
+    assert_eq!(resumed["submission"]["input_id"], "s-1");
+    assert_eq!(resumed["submission"]["outcome"], "failed");
+    assert_eq!(resumed["pending"], json!([]));
+    let absent = chat
+        .call(
+            &conn,
+            "session.resume",
+            json!({
+                "session_id": session, "submission_id": "new-id"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(absent.get("submission").is_none());
     let other = submit(&chat, &conn, &session, "different", "s-1").await;
     assert!(
         other

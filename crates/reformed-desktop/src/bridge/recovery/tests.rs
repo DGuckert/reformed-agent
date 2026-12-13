@@ -214,3 +214,115 @@ fn explicit_exit_after_a_save_error_does_not_write_again_on_drop() {
     drop(bridge);
     assert!(!path.exists());
 }
+
+fn shared_receipt(path: &Path, outcome: &str) -> (ChatState, String, Recovery) {
+    let (chat, request, mut recovery) = prepare(path);
+    std::fs::remove_file(path).unwrap();
+    recovery.saved.gateway_epoch = Some("new".into());
+    let record = recovery.saved.save(path).unwrap();
+    recovery.file = record.file;
+    recovery.saved = record.saved;
+    recovery.snapshot.pending.clear();
+    recovery.snapshot.last_sequence = 14;
+    recovery.snapshot.submission = Some(Receipt {
+        input_id: "ours".into(),
+        admission_id: "admission-ours".into(),
+        reference: SessionRef {
+            session_id: "original".into(),
+        },
+        status: "terminal".into(),
+        outcome: Some(outcome.into()),
+    });
+    (chat, request, recovery)
+}
+
+#[test]
+fn only_a_matching_terminal_receipt_can_retire_a_detached_turn() {
+    for outcome in [
+        "completed",
+        "failed",
+        "unrecognised",
+        "missing",
+        "wrong-input",
+        "wrong-session",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending");
+        let (mut chat, request, mut recovery) = shared_receipt(&path, outcome);
+        let receipt = recovery.snapshot.submission.as_mut().unwrap();
+        match outcome {
+            "wrong-input" => receipt.input_id = "other".into(),
+            "wrong-session" => receipt.reference.session_id = "other".into(),
+            "missing" => recovery.snapshot.submission = None,
+            _ => {}
+        }
+        let record = recovery.apply(&mut chat, 1, "new", &request);
+        let bridge = crate::bridge::Bridge::stopped(String::new());
+        let mut state = bridge.state.lock().unwrap();
+        state.recovery_path = Some(path.clone());
+        state.chat = chat;
+        state.record = record;
+        state.retire_if_settled();
+        match outcome {
+            "completed" => assert_eq!(state.chat.submit_state(), &SubmitState::Idle),
+            "failed" => assert!(matches!(
+                state.chat.submit_state(),
+                SubmitState::Failed { .. }
+            )),
+            "wrong-input" | "wrong-session" => assert!(state.chat.session_id().is_none()),
+            _ => assert!(matches!(
+                state.chat.submit_state(),
+                SubmitState::Uncertain { .. }
+            )),
+        }
+        let settled = matches!(outcome, "completed" | "failed");
+        assert_eq!(state.chat.can_submit(), settled);
+        assert_eq!(path.exists(), !settled);
+        if settled {
+            assert_eq!(state.chat.last_seq(), 14);
+        }
+    }
+}
+
+#[test]
+fn completed_windows_accept_prior_retirement_but_preserve_an_identical_replacement() {
+    for replaced in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending");
+        let (mut chat, request, recovery) = shared_receipt(&path, "completed");
+        let record = recovery.apply(&mut chat, 1, "new", &request).unwrap();
+        let old = tmp.path().join("old");
+        std::fs::rename(&path, &old).unwrap();
+        if replaced {
+            std::fs::copy(&old, &path).unwrap();
+        }
+        let bridge = crate::bridge::Bridge::stopped(String::new());
+        let mut state = bridge.state.lock().unwrap();
+        state.recovery_path = Some(path.clone());
+        state.chat = chat;
+        state.record = Some(record);
+        state.retire_if_settled();
+        assert_eq!(state.record.is_some(), replaced);
+        assert_eq!(state.chat.can_submit(), !replaced);
+        assert_eq!(path.exists(), replaced);
+        drop(state);
+        assert_eq!(bridge.prepare_close().is_err(), replaced);
+    }
+}
+
+#[test]
+fn starting_a_new_gateway_does_not_settle_the_old_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pending");
+    let (mut chat, request, recovery) = shared_receipt(&path, "completed");
+    let record = recovery.apply(&mut chat, 1, "new", &request).unwrap();
+    assert!(chat.on_connected(2, "next".into()).is_some());
+    let bridge = crate::bridge::Bridge::stopped(String::new());
+    let mut state = bridge.state.lock().unwrap();
+    state.recovery_path = Some(path.clone());
+    state.chat = chat;
+    state.record = Some(record);
+    state.retire_if_settled();
+    assert!(state.record.is_some());
+    assert!(path.exists());
+}

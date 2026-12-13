@@ -116,7 +116,11 @@ impl super::BridgeState {
         let removed = record
             .verify(path)
             .and_then(|file| remove_file_no_follow(path, file).map_err(|_| READ_ERROR));
-        if removed.is_err() {
+        // Another window can settle and retire the very same turn first.
+        // Absence is harmless here, but a replacement must remain untouched.
+        if removed.is_err()
+            && !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             self.chat.restore_interruption(record.saved.input_id.clone(), None, String::new(),
                 "The saved turn changed or could not be cleared. Check the profile before sending again.");
             return false;
@@ -126,12 +130,13 @@ impl super::BridgeState {
     }
 
     pub(super) fn retire_if_settled(&mut self) {
-        if self.record.is_some()
-            && matches!(
-                self.chat.submit_state(),
-                SubmitState::Idle | SubmitState::Failed { .. }
-            )
-        {
+        if self.record.as_ref().is_some_and(|record| {
+            self.chat.session_id() == Some(record.saved.session_id.as_str())
+                && self.chat.replay_epoch() == record.saved.gateway_epoch.as_deref()
+        }) && matches!(
+            self.chat.submit_state(),
+            SubmitState::Idle | SubmitState::Failed { .. }
+        ) {
             self.retire_record();
         }
     }
@@ -262,14 +267,23 @@ impl Recovery {
             chat.restore_message(role, message.content);
         }
         let same_gateway = saved.gateway_epoch.as_deref() == Some(epoch);
-        if same_gateway
-            && admission.is_none()
-            && receipt.is_some_and(|r| {
-                r.status == "terminal" && r.outcome.as_deref() == Some("completed")
-            })
-        {
-            chat.restore_sequence(snapshot.last_sequence);
-            return Some(record);
+        if same_gateway && admission.is_none() {
+            if let Some(r) = receipt.filter(|r| r.status == "terminal") {
+                match r.outcome.as_deref() {
+                    Some("completed") => {
+                        chat.restore_sequence(snapshot.last_sequence);
+                        return Some(record);
+                    }
+                    Some("failed") => {
+                        chat.restore_sequence(snapshot.last_sequence);
+                        chat.mark_submit_failed(
+                            "The previous turn failed. A tool may already have run.",
+                        );
+                        return Some(record);
+                    }
+                    _ => {}
+                }
+            }
         }
         let active = same_gateway
             && admission.as_ref().is_some_and(|a| {

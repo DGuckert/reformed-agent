@@ -154,7 +154,7 @@ impl ChatState {
         self.last_seq = sequence;
     }
 
-    pub(crate) fn fail_before_send(&mut self, reason: &str) {
+    pub(crate) fn mark_submit_failed(&mut self, reason: &str) {
         self.last_error = Some(reason.into());
         self.submit = SubmitState::Failed {
             reason: reason.into(),
