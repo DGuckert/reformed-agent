@@ -180,6 +180,7 @@ struct Admission {
     input_id: Option<String>,
     status: String,
     text: String,
+    replay_after: Option<u64>,
 }
 
 /// A response to the existing session.resume RPC. Keep the file handle until
@@ -241,6 +242,10 @@ impl Recovery {
         if snapshot.session_id != saved.session_id
             || snapshot.replay_epoch != epoch
             || matching.next().is_some()
+            || admission
+                .as_ref()
+                .and_then(|a| a.replay_after)
+                .is_some_and(|seq| seq > snapshot.last_sequence)
             || receipt.is_some_and(|r| {
                 r.input_id != saved.input_id
                     || r.reference.session_id != saved.session_id
@@ -266,16 +271,15 @@ impl Recovery {
             };
             chat.restore_message(role, message.content);
         }
+        // The cursor belongs to this validated snapshot, even when the receipt
+        // cannot tell us the outcome. Do not replay its history on reconnect.
+        chat.restore_sequence(snapshot.last_sequence);
         let same_gateway = saved.gateway_epoch.as_deref() == Some(epoch);
         if same_gateway && admission.is_none() {
             if let Some(r) = receipt.filter(|r| r.status == "terminal") {
                 match r.outcome.as_deref() {
-                    Some("completed") => {
-                        chat.restore_sequence(snapshot.last_sequence);
-                        return Some(record);
-                    }
+                    Some("completed") => return Some(record),
                     Some("failed") => {
-                        chat.restore_sequence(snapshot.last_sequence);
                         chat.mark_submit_failed(
                             "The previous turn failed. A tool may already have run.",
                         );
@@ -285,31 +289,32 @@ impl Recovery {
                 }
             }
         }
-        let active = same_gateway
-            && admission.as_ref().is_some_and(|a| {
-                matches!(a.status.as_str(), "queued" | "started") && !a.admission_id.is_empty()
-            });
-        let warning = "Delivery unknown. A tool may already have run.";
-        let (prompt, admission_id, reason) = match admission {
-            Some(a) if a.status == "unknown" => {
-                let warning = "The window closed during this turn. A tool may already have run.";
-                (a.text, Some(a.admission_id), warning)
-            }
-            Some(a) if matches!(a.status.as_str(), "queued" | "started") => {
-                if same_gateway {
-                    chat.restore_sequence(snapshot.last_sequence);
-                }
-                (
+        match admission {
+            Some(a) if matches!(a.status.as_str(), "unknown" | "queued" | "started") => {
+                let active = same_gateway && a.status != "unknown" && !a.admission_id.is_empty();
+                chat.restore_interruption(
+                    saved.input_id.clone(),
+                    Some(a.admission_id.clone()),
                     a.text,
-                    Some(a.admission_id),
-                    "This turn is queued or running. Wait for the result before retrying.",
-                )
+                    "The window closed during this turn. A tool may already have run.",
+                );
+                if active {
+                    // A live answer has no saved message yet. Replay its own
+                    // events, including any text already shown before close.
+                    if a.status == "started" {
+                        if let Some(after) = a.replay_after {
+                            chat.restore_sequence(after);
+                        }
+                    }
+                    chat.resume_running_turn(&a.admission_id);
+                }
             }
-            _ => (String::new(), None, warning),
-        };
-        chat.restore_interruption(saved.input_id.clone(), admission_id.clone(), prompt, reason);
-        if let Some(id) = admission_id.filter(|_| active) {
-            chat.resume_running_turn(&id);
+            _ => chat.restore_interruption(
+                saved.input_id.clone(),
+                None,
+                String::new(),
+                "Delivery unknown. A tool may already have run.",
+            ),
         }
         Some(record)
     }

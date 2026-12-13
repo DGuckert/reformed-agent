@@ -2,14 +2,21 @@
 //! match, the ready line and the address are the real ones, and the engine stops with the app.
 
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::{kittest::Queryable, Harness};
 use reformed_desktop::app::DesktopApp;
+use reformed_desktop::bridge::Bridge;
+use reformed_desktop::chat::{ChatSnapshot, Role, SessionLifecycle, SubmitState};
 use reformed_desktop::engine::{Config, EngineState, Supervisor};
+use serde_json::{json, Value};
+
+#[path = "support/streaming_model.rs"]
+mod model;
+use model::{Model, ANSWER, PREFIX, PROMPT};
 
 /// `reformed`, beside the test's own target folder; None when only this crate was built.
 fn built_engine() -> Option<PathBuf> {
@@ -71,19 +78,37 @@ fn the_real_engine_runs_under_the_supervisor_and_ends_with_it() {
 /// change and the model has received that result, but before the final answer.
 #[test]
 fn closing_during_a_tool_turn_recovers_the_same_session_without_resending() {
-    tool_turn(Close::Interrupt);
+    run_turn(Close::Interrupt);
 }
 
 #[cfg(any(unix, windows))]
 #[test]
 fn the_shared_gateway_finishes_a_turn_whilst_the_window_is_closed() {
-    tool_turn(Close::FinishClosed);
+    run_turn(Close::FinishClosed);
 }
 
 #[cfg(any(unix, windows))]
 #[test]
 fn the_shared_gateway_streams_the_same_turn_to_a_reopened_window() {
-    tool_turn(Close::Reattach);
+    run_turn(Close::Reattach);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn the_shared_gateway_reopens_a_stream_with_only_one_model_request() {
+    run_turn(Close::OneRequest);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn the_shared_gateway_keeps_a_completion_until_the_window_displays_it() {
+    run_turn(Close::OnCompletion);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn the_shared_gateway_keeps_a_reply_that_finished_on_another_screen() {
+    run_turn(Close::About);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -91,6 +116,9 @@ enum Close {
     Interrupt,
     FinishClosed,
     Reattach,
+    OneRequest,
+    OnCompletion,
+    About,
 }
 
 struct SharedGateway(std::process::Child);
@@ -102,323 +130,232 @@ impl Drop for SharedGateway {
     }
 }
 
-fn tool_turn(close: Close) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+struct Turn {
+    session: String,
+    epoch: String,
+    input: String,
+    admission: String,
+    stream_label: String,
+}
 
-    use axum::{routing::post, Json, Router};
-    use reformed_desktop::bridge::Bridge;
-    use reformed_desktop::chat::{Role, SessionLifecycle, SubmitState};
-    use serde_json::{json, Value};
+fn config(engine: &Path, home: &Path) -> Config {
+    let mut config = Config::new(engine.to_owned(), home.to_owned());
+    config.ready_deadline = Duration::from_secs(120);
+    config.probe_deadline = Duration::from_secs(120);
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+    ] {
+        config.extra_env.push((key.into(), home.into()));
+    }
+    config
+        .extra_env
+        .push(("NO_PROXY".into(), "127.0.0.1,localhost".into()));
+    if let Some(file) = std::env::var_os("LLVM_PROFILE_FILE") {
+        config.extra_env.push(("LLVM_PROFILE_FILE".into(), file));
+    }
+    config
+}
 
-    let Some(engine) = built_engine() else {
-        assert!(std::env::var_os("REFORMED_TEST_REQUIRE_ENGINE").is_none());
-        eprintln!("skipped: build the workspace to run the child engine");
-        return;
+fn start_gateway(config: Config) -> SharedGateway {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(&config.engine);
+    command
+        .args(["gateway", "run", "--quiet"])
+        .env_clear()
+        .envs(reformed_desktop::engine::child_env(
+            std::env::vars_os(),
+            &config.home,
+        ))
+        .envs(config.extra_env)
+        .current_dir(&config.home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    SharedGateway(command.spawn().unwrap())
+}
+
+fn open(config: Config, shared: bool) -> (Bridge, String, String) {
+    let b = if shared {
+        let provider = reformed_desktop::engine::LocalSocketProvider::new(config.home);
+        Bridge::attach_shared(Arc::new(provider), Arc::new(|| {}))
+    } else {
+        Bridge::start(config, Arc::new(|| {}))
     };
-    let home = tempfile::Builder::new()
-        .prefix("Fictional green session ")
-        .tempdir()
-        .unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let initial = Arc::new(AtomicUsize::new(0));
-    let continuations = Arc::new(AtomicUsize::new(0));
-    let release = Arc::new(tokio::sync::Notify::new());
-    let (latched, latch) = channel();
-    let addr = runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let workdir = home.path().to_owned();
-        let initial = initial.clone();
-        let continuations = continuations.clone();
-        let release = release.clone();
-        let app = Router::new().route(
-            "/v1/chat/completions",
-            post(move |Json(body): Json<Value>| {
-                let workdir = workdir.clone();
-                let (initial, continuations) = (initial.clone(), continuations.clone());
-                let (latched, release) = (latched.clone(), release.clone());
-                async move {
-                    let messages = body["messages"].as_array().unwrap();
-                    assert!(messages.iter().any(|m| m["role"] == "user"
-                        && m["content"].to_string().contains("Cedar lantern 8129")));
-                    let (delta, finish) = if messages
-                        .iter()
-                        .any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_marker")
-                    {
-                        continuations.fetch_add(1, Ordering::SeqCst);
-                        latched.send(()).unwrap();
-                        release.notified().await;
-                        (json!({"content":"Fictional lighthouse complete"}), "stop")
-                    } else {
-                        initial.fetch_add(1, Ordering::SeqCst);
-                        let args =
-                            json!({"command":"echo marker-8129 >> effect.txt","workdir":workdir});
-                        (
-                            json!({"tool_calls":[{"index":0,"id":"call_marker","type":"function",
-                        "function":{"name":"terminal","arguments":args.to_string()}}]}),
-                            "tool_calls",
-                        )
-                    };
-                    let chunk = |delta: Value, reason: Option<&str>| {
-                        json!({
-                            "id":"c","model":"mock-model","object":"chat.completion.chunk",
-                            "choices":[{"index":0,"delta":delta,"finish_reason":reason}]
-                        })
-                    };
-                    let sse = format!(
-                        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-                        chunk(delta, None),
-                        chunk(json!({}), Some(finish))
-                    );
-                    ([("content-type", "text/event-stream")], sse)
-                }
-            }),
-        );
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        addr
-    });
-    std::fs::write(
-        home.path().join("config.yaml"),
-        format!(
-            "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
-         api: http://{addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
-         key_env: DESKTOP_CLIENT_TEST_KEY\n    models:\n      mock-model: {{}}\n"
-        ),
-    )
-    .unwrap();
-    let engine_config = || {
-        let mut config = Config::new(engine.clone(), home.path().to_owned());
-        config.ready_deadline = Duration::from_secs(120);
-        config.probe_deadline = Duration::from_secs(120);
-        for key in [
-            "HOME",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-        ] {
-            config.extra_env.push((key.into(), home.path().into()));
-        }
-        config
-            .extra_env
-            .push(("NO_PROXY".into(), "127.0.0.1,localhost".into()));
-        config
-    };
-    let mut gateway = (close != Close::Interrupt).then(|| {
-        use std::process::{Command, Stdio};
-        let mut command = Command::new(&engine);
-        command
-            .args(["gateway", "run", "--quiet"])
-            .env_clear()
-            .envs(reformed_desktop::engine::child_env(
-                std::env::vars_os(),
-                home.path(),
-            ))
-            .envs(engine_config().extra_env)
-            .current_dir(home.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
-        #[cfg(windows)]
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let chat = b.chat_snapshot();
+        if let SessionLifecycle::Ready {
+            session_id, epoch, ..
+        } = chat.lifecycle
         {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
+            return (b, session_id, epoch);
         }
-        SharedGateway(command.spawn().unwrap())
-    });
-    let open = || {
-        let b = if close == Close::Interrupt {
-            Bridge::start(engine_config(), Arc::new(|| {}))
-        } else {
-            let provider =
-                reformed_desktop::engine::LocalSocketProvider::new(home.path().to_owned());
-            Bridge::attach_shared(Arc::new(provider), Arc::new(|| {}))
-        };
-        let deadline = Instant::now() + Duration::from_secs(120);
-        loop {
-            let chat = b.chat_snapshot();
-            if let SessionLifecycle::Ready {
-                session_id, epoch, ..
-            } = chat.lifecycle
-            {
-                return (b, session_id, epoch);
-            }
-            assert!(
-                Instant::now() < deadline && chat.last_error.is_none(),
-                "gateway: {:?}, chat: {:?}",
-                b.status(),
-                chat.last_error
-            );
-            std::thread::sleep(Duration::from_millis(15));
-        }
-    };
-    let counts = || {
-        let bytes = std::fs::read(home.path().join("effect.txt")).unwrap_or_default();
-        let text = String::from_utf8_lossy(&bytes).replace('\0', "");
-        (
-            initial.load(Ordering::SeqCst),
-            continuations.load(Ordering::SeqCst),
-            text.matches("marker-8129").count(),
-        )
-    };
-    let (bridge, session, epoch) = open();
-    let mut window = desktop_window(bridge);
-    window.state_mut().state_mut().composer = "Cedar lantern 8129".into();
+        assert!(
+            Instant::now() < deadline && chat.last_error.is_none(),
+            "gateway: {:?}, chat: {:?}",
+            b.status(),
+            chat.last_error
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn occurrences(chat: &ChatSnapshot, role: Role, text: &str) -> usize {
+    chat.transcript
+        .iter()
+        .filter(|m| m.role == role)
+        .map(|m| m.content.matches(text).count())
+        .sum()
+}
+
+fn send_once(window: &mut Harness<'_, DesktopApp>, session: String, epoch: String) -> Turn {
+    window.state_mut().state_mut().composer = PROMPT.into();
     window.step();
     window.get_by_label("Send").click();
     let deadline = Instant::now() + Duration::from_secs(60);
-    let mut reached = false;
-    let (input_id, admission) = loop {
+    loop {
         window.step();
         let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
-        reached |= latch.try_recv().is_ok();
         if let SubmitState::Streaming {
             op_id,
             admission_id: Some(id),
             ..
         } = &chat.submit
         {
-            if reached {
-                break (op_id.clone(), id.clone());
+            if occurrences(chat, Role::Assistant, PREFIX) == 1 {
+                let prefix = chat
+                    .transcript
+                    .iter()
+                    .find(|row| row.role == Role::Assistant && row.content.contains(PREFIX))
+                    .unwrap();
+                return Turn {
+                    session,
+                    epoch,
+                    input: op_id.clone(),
+                    admission: id.clone(),
+                    stream_label: format!("Assistant: {} ...", prefix.content),
+                };
             }
         }
         assert!(
             Instant::now() < deadline
                 && chat.last_error.is_none()
                 && !matches!(chat.submit, SubmitState::Failed { .. }),
-            "no continuation: {chat:?}"
+            "no streamed prefix: {chat:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
-    };
-    assert!(home.path().join("desktop_admissions.db").is_file());
-    eprintln!("latched session {session}, counts {:?}", counts());
-    assert_eq!(counts(), (1, 1, 1));
-    let marker = home.path().join(if close == Close::Interrupt {
-        "desktop-interrupted.json"
-    } else {
-        "desktop-detached.json"
-    });
-    if close == Close::Interrupt {
-        std::fs::create_dir(&marker).unwrap();
+    }
+}
+
+fn verify_close(window: &mut Harness<'_, DesktopApp>, marker: &Path, turn: &Turn, shared: bool) {
+    let mut expected = json!({"session_id":turn.session,"input_id":turn.input});
+    if shared {
         assert!(
-            request_close(&mut window),
+            marker.is_file(),
+            "persist before sending to the shared gateway"
+        );
+        expected["gateway_epoch"] = json!(turn.epoch);
+    } else {
+        std::fs::create_dir(marker).unwrap();
+        assert!(
+            request_close(window),
             "must veto a close that cannot record the turn"
         );
         window.run();
         window.get_by_label("Keep open").click();
         window.run();
-        std::fs::remove_dir(&marker).unwrap();
-    } else {
-        assert!(
-            marker.is_file(),
-            "persist before sending to the shared gateway"
-        );
+        std::fs::remove_dir(marker).unwrap();
+    }
+    assert!(!request_close(window));
+    let recorded: Value = serde_json::from_slice(&std::fs::read(marker).unwrap()).unwrap();
+    assert_eq!(recorded, expected);
+}
+
+fn status(db: &rusqlite::Connection, turn: &Turn) -> String {
+    db.query_row(
+        "SELECT status FROM desktop_admissions WHERE session_id = ?1 AND input_id = ?2 AND admission_id = ?3",
+        [&turn.session, &turn.input, &turn.admission],
+        |row| row.get(0),
+    ).unwrap()
+}
+
+fn finish(model: &Model, db: &rusqlite::Connection, turn: &Turn) {
+    model.release.notify_one();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while status(db, turn) != "completed" {
+        assert!(Instant::now() < deadline, "original turn did not complete");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn verify_completion(bridge: Bridge, model: &Model, stream_label: Option<&str>) {
+    let mut window = desktop_window(bridge);
+    if let Some(label) = stream_label {
+        let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
+        assert!(!chat.can_submit());
+        assert_eq!(occurrences(chat, Role::Assistant, PREFIX), 1, "{chat:?}");
+        window.get_by_label(label);
+        model.release.notify_one();
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        window.step();
+        let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
+        if chat.can_submit() && matches!(chat.submit, SubmitState::Idle) {
+            for (role, text) in [
+                (Role::User, PROMPT),
+                (Role::Assistant, PREFIX),
+                (Role::Assistant, ANSWER),
+            ] {
+                assert_eq!(occurrences(chat, role, text), 1, "{chat:?}");
+            }
+            break;
+        }
+        assert!(Instant::now() < deadline, "did not settle: {chat:?}");
+        std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!request_close(&mut window));
-    let recorded: Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
-    let mut expected = json!({"session_id": session, "input_id": input_id});
-    if close != Close::Interrupt {
-        expected["gateway_epoch"] = json!(epoch);
-    }
-    assert_eq!(recorded, expected);
-    drop(window);
-    if let Some(gateway) = gateway.as_mut() {
-        use rusqlite::{Connection, OpenFlags};
+}
 
-        let db = Connection::open_with_flags(
-            home.path().join("desktop_admissions.db"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let status = || {
-            db.query_row(
-                "SELECT status FROM desktop_admissions WHERE session_id = ?1 AND input_id = ?2 AND admission_id = ?3",
-                [&session, &input_id, &admission],
-                |row| row.get::<_, String>(0),
-            ).unwrap()
-        };
-        assert_eq!(status(), "started");
-        assert!(gateway.0.try_wait().unwrap().is_none());
-        if close == Close::FinishClosed {
-            release.notify_one();
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while status() != "completed" {
-                assert!(Instant::now() < deadline, "no completion whilst closed");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        let (bridge, restored, attached_epoch) = open();
-        assert_eq!(restored, session);
-        assert_eq!(attached_epoch, epoch);
-        let mut window = desktop_window(bridge);
-        if close == Close::Reattach {
-            let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
-            assert!(!chat.can_submit());
-            assert_eq!(status(), "started");
-            release.notify_one();
-        }
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            window.step();
-            let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
-            if chat.can_submit() && matches!(chat.submit, SubmitState::Idle) {
-                for (role, text) in [
-                    (Role::User, "Cedar lantern 8129"),
-                    (Role::Assistant, "Fictional lighthouse complete"),
-                ] {
-                    assert_eq!(
-                        chat.transcript
-                            .iter()
-                            .filter(|m| m.role == role && m.content.contains(text))
-                            .count(),
-                        1,
-                        "{chat:?}"
-                    );
-                }
-                break;
-            }
-            assert!(Instant::now() < deadline, "did not settle: {chat:?}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(status(), "completed");
-        assert!(!request_close(&mut window));
-        drop(window);
-        assert!(!marker.exists());
-        assert!(gateway.0.try_wait().unwrap().is_none());
-        assert_eq!(counts(), (1, 1, 1));
-        eprintln!("same session {session} completed, counts {:?}", counts());
-        return;
-    }
+fn verify_interruption(
+    open: &impl Fn() -> (Bridge, String, String),
+    turn: &Turn,
+    model: &Model,
+    home: &Path,
+) {
     for i in 1..=2 {
         let (bridge, restored, new_epoch) = open();
         if i == 1 {
-            release.notify_one();
+            model.release.notify_one();
         }
         let chat = bridge.chat_snapshot();
         eprintln!(
             "reopen {i}: {restored}, counts {:?}, state {:?}",
-            counts(),
+            model.counts(home),
             chat.submit
         );
-        assert_ne!(epoch, new_epoch);
-        assert_eq!(restored, session);
-        assert_eq!(
-            chat.transcript
-                .iter()
-                .filter(|m| m.role == Role::User && m.content.contains("Cedar lantern 8129"))
-                .count(),
-            1
-        );
+        assert_ne!(turn.epoch, new_epoch);
+        assert_eq!(restored, turn.session);
+        assert_eq!(occurrences(&chat, Role::User, PROMPT), 1);
         let SubmitState::Uncertain {
             op_id,
             admission_id,
             ..
-        } = chat.submit.clone()
+        } = &chat.submit
         else {
             panic!("expected uncertainty after interruption");
         };
-        assert_eq!(op_id, input_id);
-        assert_eq!(admission_id.as_ref(), Some(&admission));
+        assert_eq!(op_id, &turn.input);
+        assert_eq!(admission_id.as_ref(), Some(&turn.admission));
         assert!(!chat.can_submit());
         let mut window = desktop_window(bridge);
         window.get_by_label("You: Cedar lantern 8129");
@@ -438,14 +375,104 @@ fn tool_turn(close: Close) {
                 .can_submit());
         }
         assert!(!request_close(&mut window));
-        assert_eq!(counts(), (1, 1, 1));
+        assert_eq!(model.counts(home), (1, 1, 1));
     }
     let (_fresh, new_session, _) = open();
-    assert_ne!(new_session, session);
-    assert_eq!(counts(), (1, 1, 1));
+    assert_ne!(new_session, turn.session);
+    assert_eq!(model.counts(home), (1, 1, 1));
 }
 
-fn desktop_window(bridge: reformed_desktop::bridge::Bridge) -> Harness<'static, DesktopApp> {
+fn run_turn(close: Close) {
+    use rusqlite::{Connection, OpenFlags};
+
+    let Some(engine) = built_engine() else {
+        assert!(std::env::var_os("REFORMED_TEST_REQUIRE_ENGINE").is_none());
+        eprintln!("skipped: build the workspace to run the child engine");
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("Fictional green session ")
+        .tempdir()
+        .unwrap();
+    let home = dir.path();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let tool = close != Close::OneRequest;
+    let expected = if tool { (1, 1, 1) } else { (1, 0, 0) };
+    let model = runtime.block_on(Model::serve(home, tool));
+    let shared = close != Close::Interrupt;
+    let gateway = shared.then(|| start_gateway(config(&engine, home)));
+    let open = || open(config(&engine, home), shared);
+    let (bridge, session, epoch) = open();
+    let mut window = desktop_window(bridge);
+    let turn = send_once(&mut window, session, epoch);
+    window.get_by_label(&turn.stream_label);
+    let marker = home.join(if shared {
+        "desktop-detached.json"
+    } else {
+        "desktop-interrupted.json"
+    });
+    eprintln!(
+        "latched session {}, counts {:?}",
+        turn.session,
+        model.counts(home)
+    );
+    assert_eq!(model.counts(home), expected);
+    let db = Connection::open_with_flags(
+        home.join("desktop_admissions.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(status(&db, &turn), "started");
+    if close == Close::About {
+        window.get_by_label("About").click();
+        window.run();
+        finish(&model, &db, &turn);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            window.step();
+            let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
+            if chat.can_submit() {
+                assert_eq!(occurrences(chat, Role::Assistant, ANSWER), 1);
+                break;
+            }
+            assert!(Instant::now() < deadline, "reply did not arrive: {chat:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(window.query_by_label_contains(ANSWER).is_none());
+        assert!(marker.is_file(), "the unseen reply must survive a close");
+    } else if close == Close::OnCompletion {
+        finish(&model, &db, &turn);
+    }
+    verify_close(&mut window, &marker, &turn, shared);
+    drop(window);
+    let Some(mut gateway) = gateway else {
+        return verify_interruption(&open, &turn, &model, home);
+    };
+    assert!(gateway.0.try_wait().unwrap().is_none());
+    if close == Close::FinishClosed {
+        assert_eq!(status(&db, &turn), "started");
+        finish(&model, &db, &turn);
+    }
+    let (bridge, restored, attached_epoch) = open();
+    assert_eq!(restored, turn.session);
+    assert_eq!(attached_epoch, turn.epoch);
+    let live = matches!(close, Close::Reattach | Close::OneRequest);
+    assert_eq!(
+        status(&db, &turn),
+        if live { "started" } else { "completed" }
+    );
+    verify_completion(bridge, &model, live.then_some(&turn.stream_label));
+    assert_eq!(status(&db, &turn), "completed");
+    assert!(!marker.exists());
+    assert!(gateway.0.try_wait().unwrap().is_none());
+    assert_eq!(model.counts(home), expected);
+    eprintln!(
+        "same session {restored} completed, counts {:?}",
+        model.counts(home)
+    );
+}
+
+fn desktop_window(bridge: Bridge) -> Harness<'static, DesktopApp> {
     let bridge = std::cell::RefCell::new(Some(bridge));
     let mut window = Harness::builder()
         .allow_missing_glyphs()

@@ -193,8 +193,9 @@ struct Hub {
     admitted: u64,
     /// Turns started (the canonical wire's execution generation).
     generation: u64,
-    /// The running turn's admission, on the canonical wire.
-    current: Option<Box<Admission>>,
+    /// The running admission and the last event before it began. A window
+    /// resuming this turn can replay its stream without repeating older turns.
+    current: Option<(Box<Admission>, u64)>,
     /// Wakes the running turn to stop it (`session.interrupt`): set when a prompt is taken for
     /// a turn, cleared as the turn ends, so a stop reaches only the turn running when it is
     /// sent.
@@ -505,7 +506,7 @@ impl LiveSession {
             hub.busy = true;
             hub.admitted = sequence;
             hub.generation = generation;
-            hub.current = prompt.admission.clone();
+            hub.current = prompt.admission.clone().map(|a| (a, hub.seq));
             hub.stop = Some(Arc::default());
             return Ok(Admitted::Start {
                 generation: hub.generation,
@@ -554,7 +555,7 @@ impl LiveSession {
         if let Some(admission) = prompt.admission.as_mut() {
             admission.generation = hub.generation;
         }
-        hub.current = prompt.admission.clone();
+        hub.current = prompt.admission.clone().map(|a| (a, hub.seq));
         hub.stop = Some(Arc::default());
         Next::Run(prompt, permit)
     }
@@ -666,7 +667,11 @@ impl Hub {
     fn pending(&self, session_id: &str, running: bool) -> Vec<Value> {
         let unknown = self.unknown.iter().map(|a| a.row(session_id, "unknown"));
         let current = self.current.iter().filter(|_| running && self.busy);
-        let started = current.map(|admission| admission.row(session_id, "started"));
+        let started = current.map(|(admission, after)| {
+            let mut row = admission.row(session_id, "started");
+            row["replay_after"] = (*after).into();
+            row
+        });
         let queued = self
             .queue
             .iter()
@@ -1003,6 +1008,30 @@ mod tests {
         let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
         assert!(matches!(live.next(&mut slot), Next::Run(..)));
         assert!(live.state().0, "the next turn runs");
+    }
+
+    #[test]
+    fn each_started_admission_replays_only_its_own_stream() {
+        let chat = crate::chat::Chat::new(hermes_config::GatewayConfig::default());
+        let live = session();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let slot = || Arc::clone(&slots).try_acquire_owned().ok();
+        live.publish(json!({"type": "message.complete"}), None);
+        for id in ["first", "next"] {
+            let mut queued = prompt(id);
+            queued.admission = Some(Box::new(Admission::new(&chat, id.into(), None, id.into())));
+            assert!(live.admit(slot, queued, ok).is_ok());
+        }
+        live.publish(json!({"type": "message.delta"}), None);
+        let pending = live.pending("s", true);
+        assert_eq!(pending[0]["replay_after"], 1);
+        assert!(pending[1].get("replay_after").is_none());
+        live.end_turn();
+        live.publish(json!({"type": "message.complete"}), None);
+        assert!(matches!(live.next(&mut slot()), Next::Run(..)));
+        let pending = live.pending("s", true);
+        assert_eq!(pending[0]["admission_id"], "next");
+        assert_eq!(pending[0]["replay_after"], 3);
     }
 
     #[test]

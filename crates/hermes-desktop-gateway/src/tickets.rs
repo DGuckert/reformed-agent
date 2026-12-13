@@ -1,6 +1,6 @@
 //! One-use tickets, the only credential of local mode's native path (upstream
 //! gateway/control_socket.py `session-ticket`: 30 seconds, one use, bound to a purpose).
-// Only local mode, which is Unix only, mints.
+// Only local mode mints tickets.
 #![cfg_attr(not(any(unix, windows)), allow(dead_code))]
 
 use std::collections::HashMap;

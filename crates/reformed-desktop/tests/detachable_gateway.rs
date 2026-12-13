@@ -409,6 +409,58 @@ fn shared_bridge_reports_restarting_stopped_and_recovers_after_connection_loss()
     server.abort();
 }
 
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_during_a_stalled_ticket_reply_leaves_the_windows_owner_running() {
+    use hermes_config::owner_only::local_pipe;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::timeout;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = local_pipe::canonical_home(dir.path()).unwrap();
+    let mut owner = local_pipe::bind(&home).unwrap();
+    let provider = LocalSocketProvider::new(home.clone());
+    let desktop = AttachLoop::start(Arc::new(provider), Arc::new(|_, _| {}));
+    timeout(Duration::from_secs(10), async {
+        for verb in ["identify", "session-ticket"] {
+            let mut pipe = BufReader::new(owner.accept().await.unwrap());
+            let mut line = String::new();
+            pipe.read_line(&mut line).await.unwrap();
+            let request = serde_json::from_str::<serde_json::Value>(&line).unwrap();
+            assert_eq!(request["verb"], verb);
+            if verb == "session-ticket" {
+                // Withhold the reply until the attach worker hits its own deadline.
+                timeout(
+                    Duration::from_secs(6),
+                    tokio::task::spawn_blocking(move || drop(desktop)),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                return;
+            }
+            let reply = json!({
+                "protocol": 1, "ok": true, "id": 1,
+                "result": {
+                    "runtime_protocol": 1, "pid": std::process::id(), "state": "ready",
+                    "api_origin": "http://127.0.0.1:9123", "instance_id": "owner",
+                    "hermes_home": home,
+                }
+            });
+            pipe.write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            assert_eq!(pipe.read_line(&mut line).await.unwrap(), 0);
+        }
+    })
+    .await
+    .unwrap();
+    assert!(local_pipe::bind(&home).is_err());
+    drop(owner);
+    local_pipe::bind(&home).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {

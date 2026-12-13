@@ -20,7 +20,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, SECURITY_IDENTIFICATION,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
-use windows_sys::Win32::System::SystemServices::FILE_CS_FLAG_CASE_SENSITIVE_DIR;
+use windows_sys::Win32::System::SystemServices::{
+    FILE_CS_FLAG_CASE_SENSITIVE_DIR, FILE_SUPPORTS_HARD_LINKS,
+};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
@@ -60,16 +62,33 @@ pub fn canonical_home(home: &Path) -> io::Result<PathBuf> {
     if !home.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
+    // The desktop must publish its private recovery record before sending.
+    // Check the resolved directory, which can be on a mounted volume.
+    check_profile_volume(super::windows::volume_flags(&open_directory(&home)?)?)?;
     Ok(home)
 }
 
-fn case_sensitive(dir: &Path) -> bool {
+fn check_profile_volume(flags: u32) -> io::Result<()> {
+    super::windows::keeps_acls(flags)?;
+    if flags & FILE_SUPPORTS_HARD_LINKS == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the shared gateway profile needs a local volume with file permissions and hard links, such as NTFS",
+        ));
+    }
+    Ok(())
+}
+
+fn open_directory(dir: &Path) -> io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
-    let Ok(file) = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(dir)
-    else {
+}
+
+fn case_sensitive(dir: &Path) -> bool {
+    let Ok(file) = open_directory(dir) else {
         return false;
     };
     let mut info = FILE_CASE_SENSITIVE_INFO::default();
@@ -285,6 +304,8 @@ pub struct Reply {
     pub server: Peer,
 }
 
+const MAX_LINE: usize = 64 << 10;
+
 async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
     let mut pipe = loop {
         match ClientOptions::new()
@@ -299,14 +320,15 @@ async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
         }
     };
     let server = peer(&pipe, true)?;
-    if !Current::read(&pipe)?.matches(&descriptor()?)? || !server.is_alive() {
+    let current = Current::read(&pipe).map_err(|_| refused())?;
+    if !current.matches(&descriptor()?)? || !server.is_alive() {
         return Err(refused());
     }
     pipe.write_all(request).await?;
     let mut reply = Vec::new();
-    let mut reader = BufReader::new(pipe.take(65537));
+    let mut reader = BufReader::new(pipe.take(MAX_LINE as u64 + 1));
     reader.read_until(b'\n', &mut reply).await?;
-    if reply.len() > 65536 || !reply.ends_with(b"\n") {
+    if reply.len() > MAX_LINE || !reply.ends_with(b"\n") {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Reply {
@@ -318,7 +340,7 @@ async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
 /// One newline-framed request. Both the CLI and the desktop call this from
 /// synchronous code, sometimes on a thread already hosting a Tokio runtime.
 pub fn exchange(home: &Path, request: &[u8], timeout: Duration) -> io::Result<Reply> {
-    if request.len() > 65536 || !request.ends_with(b"\n") {
+    if request.len() > MAX_LINE || !request.ends_with(b"\n") {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let name = pipe_name(&canonical_home(home)?)?;
@@ -359,9 +381,20 @@ mod tests {
         if server.connect().await.is_ok() {
             assert!(!matches!(server.read(&mut first).await, Ok(1)));
         }
-        assert!(
-            matches!(request.await.unwrap(), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
-        );
+        let error = request.await.unwrap().err().expect("unverified listener");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error:?}");
+    }
+
+    #[test]
+    fn discovery_requires_private_atomic_records_before_attaching() {
+        use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+        for flags in [0, FILE_PERSISTENT_ACLS, FILE_SUPPORTS_HARD_LINKS] {
+            assert_eq!(
+                check_profile_volume(flags).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+        check_profile_volume(FILE_PERSISTENT_ACLS | FILE_SUPPORTS_HARD_LINKS).unwrap();
     }
 
     #[test]

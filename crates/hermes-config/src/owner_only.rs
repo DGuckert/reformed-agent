@@ -385,6 +385,10 @@ mod windows {
 
     /// A volume without ACLs accepts a descriptor and ignores it.
     fn require_acls(file: &File, path: &Path) -> io::Result<()> {
+        acls_kept(path, volume_flags(file))
+    }
+
+    pub(super) fn volume_flags(file: &File) -> io::Result<u32> {
         let mut flags = 0;
         // SAFETY: the handle and the flags buffer remain valid for the call.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -400,12 +404,9 @@ mod windows {
                 0,
             )
         };
-        acls_kept(
-            path,
-            (ok != 0)
-                .then_some(flags)
-                .ok_or_else(io::Error::last_os_error),
-        )
+        (ok != 0)
+            .then_some(flags)
+            .ok_or_else(io::Error::last_os_error)
     }
 
     /// `volume_flags`, or the error that stopped them being read, as an error

@@ -162,7 +162,6 @@ impl BridgeState {
                 let chat_event = to_chat_event(run, &notification);
                 self.push_notification(notification);
                 let effect = self.chat.on_event(chat_event);
-                self.retire_if_settled();
                 EventOutcome {
                     lost_run: None,
                     effect,
@@ -470,6 +469,10 @@ impl Bridge {
             if guard.shutting_down {
                 return Err(SubmitRejected::NotReady);
             }
+            // An explicit subsequent submission also acknowledges a settled turn.
+            if !text.trim().is_empty() && guard.chat.can_submit() {
+                guard.retire_if_settled();
+            }
             guard.chat.set_composer(text);
             let effect = guard.chat.submit()?;
             if guard.ownership == GatewayOwnership::SharedPersistent {
@@ -561,6 +564,15 @@ impl Bridge {
     /// Bounded snapshot of status, active run and retained notifications.
     pub fn snapshot(&self) -> Snapshot {
         self.state.lock().unwrap().snapshot()
+    }
+
+    /// A closing frame or another screen cannot acknowledge an unseen answer.
+    pub(crate) fn chat_for_frame(&self, showing_chat: bool) -> ChatSnapshot {
+        let mut guard = self.state.lock().unwrap();
+        if showing_chat && !guard.shutting_down && guard.chat.can_submit() {
+            guard.retire_if_settled();
+        }
+        guard.chat.snapshot()
     }
 
     /// Read-only snapshot of the chat state for rendering.

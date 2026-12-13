@@ -288,7 +288,7 @@ impl DesktopApp {
         &mut self.state
     }
 
-    fn sync_from_bridge(&mut self) {
+    fn sync_from_bridge(&mut self, closing: bool) {
         while let Ok((request_id, outcome)) = self.verify_rx.try_recv() {
             self.state
                 .onboarding
@@ -301,7 +301,9 @@ impl DesktopApp {
             return;
         };
         self.state.engine_status = Some(bridge.status());
-        let snap = bridge.chat_snapshot();
+        let showing_chat =
+            !closing && self.state.screen == ui::Screen::Home && !self.state.onboarding.is_active();
+        let snap = bridge.chat_for_frame(showing_chat);
         if snap.confirmed_seq > self.last_confirmed_seq {
             self.last_confirmed_seq = snap.confirmed_seq;
             if snap.confirmed_prompt.as_deref() == Some(self.state.composer.as_str()) {
@@ -662,10 +664,11 @@ fn parse_proposal_detail_response(val: serde_json::Value) -> Result<ProposalDeta
 
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.sync_from_bridge();
+        let closing = ui.input(|input| input.viewport().close_requested());
+        self.sync_from_bridge(closing);
         ui::show(ui, &mut self.state);
         self.dispatch_actions();
-        if ui.input(|input| input.viewport().close_requested()) {
+        if closing {
             self.close_blocked = self
                 .bridge
                 .as_ref()

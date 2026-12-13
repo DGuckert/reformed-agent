@@ -12,11 +12,14 @@ connect to it through a local named pipe. No Python service is required.
 The Rust desktop uses a private child by default. With `--attach-gateway`
 the desktop records the session ID, submission ID and gateway replay epoch
 before sending. [Recovery](crates/reformed-desktop/src/bridge/recovery.rs)
-resumes that session without submitting again. A private child stops with the
-window. An uncertain outcome stays visible until the user checks it.
+resumes that session without submitting again. For a running turn it asks for
+events since the turn began, so the window can show the text already streamed.
+A private child stops with the window. An uncertain outcome stays visible until
+the user checks it.
 
 Windows serves one local profile per process. The sign-in session and
-elevation must match. The Unix browser controls and upstream profile
+elevation must match. The profile needs a local volume that supports file
+permissions and hard links, such as NTFS. The Unix browser controls and upstream profile
 multiplexer are outside this port. A gateway restart or machine shutdown can
 interrupt work.
 

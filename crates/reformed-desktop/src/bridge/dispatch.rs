@@ -115,7 +115,6 @@ impl Dispatcher {
                     match opened {
                         Ok(Open::Resumed(saved)) => {
                             guard.record = saved.apply(&mut guard.chat, run, &epoch, &request_id);
-                            guard.retire_if_settled();
                         }
                         Ok(Open::Created(id)) => {
                             guard
@@ -188,7 +187,6 @@ impl Dispatcher {
                         guard
                             .chat
                             .on_replay_result(run, &session_id, &epoch, &request_id, res);
-                    guard.retire_if_settled();
                     let ready = match guard.chat.lifecycle() {
                         SessionLifecycle::Ready { session_id, .. } => Some(session_id.clone()),
                         _ => None,
@@ -246,7 +244,6 @@ impl Dispatcher {
                 guard
                     .chat
                     .on_submit_result(run, &session_id, &epoch, &op_id, res);
-                guard.retire_if_settled();
                 drop(guard);
                 (dispatcher.wake)();
             })

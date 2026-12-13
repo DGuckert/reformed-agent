@@ -7,6 +7,7 @@ fn pending(input: &str, status: &str) -> Admission {
         input_id: Some(input.into()),
         status: status.into(),
         text: "same request".into(),
+        replay_after: None,
     }
 }
 
@@ -107,6 +108,14 @@ fn only_the_matched_admission_can_resolve_an_uncertain_request() {
         assert!(
             matches!(chat.submit_state(),SubmitState::Uncertain {op_id,admission_id:Some(aid),..} if op_id=="ours" && aid=="admission-ours")
         );
+        let SubmitState::Uncertain { reason, .. } = chat.submit_state() else {
+            unreachable!()
+        };
+        assert!(
+            reason.contains("A tool may already have run"),
+            "{status}: {reason}"
+        );
+        assert!(!reason.contains("Wait for the result"));
         assert!(chat.submit().is_err());
         chat.on_event(start_event("older"));
         assert!(matches!(chat.submit_state(), SubmitState::Uncertain { .. }));
@@ -308,6 +317,97 @@ fn completed_windows_accept_prior_retirement_but_preserve_an_identical_replaceme
         drop(state);
         assert_eq!(bridge.prepare_close().is_err(), replaced);
     }
+}
+
+#[test]
+fn completion_after_the_last_frame_keeps_the_turn_for_reopen() {
+    use crate::client::{Event, Notification};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pending");
+    let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
+    recovery.snapshot.submission = None;
+    recovery.snapshot.pending = vec![pending("ours", "started")];
+    let record = recovery.apply(&mut chat, 1, "new", &request).unwrap();
+    let bridge = crate::bridge::Bridge::stopped(String::new());
+    {
+        let mut state = bridge.state.lock().unwrap();
+        state.active_run = 1;
+        state.chat = chat;
+        state.recovery_path = Some(path.clone());
+        state.record = Some(record);
+    }
+    assert!(!bridge.chat_snapshot().can_submit());
+    bridge.state.lock().unwrap().apply_event(Event::Gateway {
+        run: 1,
+        notification: Notification {
+            kind: "message.complete".into(),
+            session_id: Some("original".into()),
+            replay_epoch: Some("new".into()),
+            seq: Some(15),
+            admission_id: Some("admission-ours".into()),
+            payload: json!({"text":"finished once"}),
+        },
+    });
+    assert!(bridge.chat_snapshot().can_submit());
+    bridge.prepare_close().unwrap();
+    drop(bridge);
+    let (saved, _) = Interrupted::read(&path).unwrap().unwrap();
+    assert_eq!(saved.session_id, "original");
+    assert_eq!(saved.input_id, "ours");
+}
+
+#[test]
+fn only_a_live_admission_can_replay_from_its_own_start() {
+    for (status, after, expected) in [
+        ("started", Some(9), Some(9)),
+        ("started", None, Some(14)),
+        ("started", Some(15), None),
+        ("queued", None, Some(14)),
+        ("unknown", Some(8), Some(14)),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending");
+        let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
+        recovery.snapshot.submission = None;
+        let mut admission = pending("ours", status);
+        admission.replay_after = after;
+        recovery.snapshot.pending = vec![admission];
+        recovery.snapshot.messages.push(Message {
+            role: "assistant".into(),
+            content: "earlier answer".into(),
+        });
+        let saved = recovery.apply(&mut chat, 1, "new", &request);
+        assert_eq!(saved.map(|_| chat.last_seq()), expected);
+        assert_eq!(
+            chat.transcript()
+                .iter()
+                .filter(|m| m.content == "earlier answer")
+                .count(),
+            usize::from(expected.is_some())
+        );
+    }
+}
+
+#[test]
+fn a_missing_receipt_does_not_replay_history_already_in_the_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pending");
+    let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
+    recovery.snapshot.submission = None;
+    recovery.snapshot.messages.push(Message {
+        role: "assistant".into(),
+        content: "earlier answer".into(),
+    });
+    let record = recovery.apply(&mut chat, 1, "new", &request).unwrap();
+    assert!(matches!(chat.submit_state(), SubmitState::Uncertain { .. }));
+    assert!(matches!(
+        chat.on_connected(2, "new".into()),
+        Some(ChatEffect::ReplayEvents { last_seen: 14, .. })
+    ));
+    assert_eq!(chat.transcript().len(), 1);
+    assert_eq!(chat.transcript()[0].content, "earlier answer");
+    record.verify(&path).unwrap();
 }
 
 #[test]
