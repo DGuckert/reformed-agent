@@ -240,8 +240,11 @@ fn transcript_pane(ui: &mut Ui, state: &AppState) {
     ));
     let row_height = ui.text_style_height(&egui::TextStyle::Body);
     let reserved_composer_height = 84.0 + (visible_rows as f32) * row_height;
-    let available = (ui.available_height() - reserved_composer_height).max(40.0);
+    let available = (ui.available_height() - reserved_composer_height).max(row_height);
     egui::ScrollArea::vertical()
+        // A wrapped toolbar and a six-line draft can leave less than the
+        // scroll area's default minimum. Keep Send visible on small windows.
+        .min_scrolled_height(row_height)
         .max_height(available)
         .stick_to_bottom(true)
         .show(ui, |ui| {

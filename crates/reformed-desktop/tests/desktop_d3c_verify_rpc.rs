@@ -269,9 +269,22 @@ fn desktop_app_validates_verify_key_payloads_and_enforces_bounded_timeout() {
 
 #[test]
 fn expanded_composer_stays_visible_in_constrained_window_with_populated_transcript() {
-    for draft in ["l1\nl2\nl3\nl4\nl5\nl6".to_string(), "wrapped ".repeat(100)] {
+    let lines = "l1\nl2\nl3\nl4\nl5\nl6".to_string();
+    let wrapped = "wrapped ".repeat(100);
+    for (draft, connected) in [
+        (lines.clone(), false),
+        (wrapped.clone(), false),
+        (lines, true),
+        (wrapped, true),
+    ] {
         let mut state = ui::AppState::default();
         state.composer = draft;
+        if connected {
+            state.engine_status = Some(Status::Connected {
+                run: 1,
+                version: env!("CARGO_PKG_VERSION").into(),
+            });
+        }
         state.chat = Some(ChatSnapshot {
             lifecycle: SessionLifecycle::Ready {
                 run: 1,
