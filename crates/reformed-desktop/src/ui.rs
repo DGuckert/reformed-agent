@@ -37,6 +37,12 @@ pub enum UiAction {
     VerifyProvider(ProviderVerificationInput),
     RefreshProposals,
     ListChats(usize),
+    MoreProjects(String),
+    SetProject {
+        id: String,
+        previous: String,
+        project: String,
+    },
     OpenChat(String),
     NewChat,
     ListReplies {

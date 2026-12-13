@@ -14,6 +14,9 @@ use crate::rpc_authorize::RpcAuthGate;
 pub(super) const METHODS: &[(&str, Handler)] = &[("session.project.set", |r| Box::pin(assign(r)))];
 
 const NAME_PAGE: usize = 30;
+// Original timestamp text and ID, exactly as SQLite sorts them. A project
+// move or a deletion on a previous page must not skip the next chat.
+type Cursor = (String, String);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +26,7 @@ struct Browse {
     // None means all projects, the empty string means unassigned.
     project: Option<String>,
     after_project: Option<String>,
+    before: Option<Cursor>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +71,14 @@ pub(super) async fn list(
 ) -> Result<Value, RpcError> {
     let browse: Browse = serde_json::from_value(options).map_err(|_| invalid())?;
     if browse.query.chars().count() > 128
+        || browse.before.is_some() != (offset != 0)
+        || offset.checked_add(limit).is_none()
+        || (browse.after_project.is_some() && offset != 0)
+        || browse.before.as_ref().is_some_and(|(at, id)| {
+            !valid_session_id(id)
+                || at.len() > 100
+                || hermes_core::time::parse_rfc3339(at).is_none()
+        })
         || browse
             .project
             .as_deref()
@@ -106,9 +118,10 @@ pub(super) async fn list(
         }
         if browse.after_project.is_none() {
             let (sessions, next) =
-                matches(&tx, allowed.as_deref(), browse, limit, offset).map_err(failed)?;
+                matches(&tx, allowed.as_deref(), browse, limit).map_err(failed)?;
             out["sessions"] = Value::Array(sessions);
-            out["next_offset"] = json!(next);
+            out["next_offset"] = json!(next.as_ref().map(|_| offset + limit));
+            out["next_cursor"] = json!(next);
         }
         Ok(out)
     })
@@ -149,14 +162,14 @@ fn matches(
     allowed: Option<&str>,
     browse: Browse,
     limit: usize,
-    offset: usize,
-) -> rusqlite::Result<(Vec<Value>, Option<usize>)> {
+) -> rusqlite::Result<(Vec<Value>, Option<Cursor>)> {
     let mut stmt = db.prepare(&format!(
         "SELECT s.id, s.title, s.platform, s.created_at, s.updated_at, s.message_count,
                 (SELECT substr(ltrim(m.content, ' ' || char(9,10,13)),1,?3)
                    FROM messages m WHERE m.session_id=s.id AND m.active=1 AND m.role='user'
                    ORDER BY m.id LIMIT 1), s.desktop_project
          {VISIBLE} AND (?4 IS NULL OR COALESCE(s.desktop_project,'') = ?4)
+         AND (?5 IS NULL OR (s.created_at,s.id) < (?5,?6))
          ORDER BY s.created_at DESC, s.id DESC"
     ))?;
     let query = browse.query.trim().to_lowercase();
@@ -164,10 +177,12 @@ fn matches(
         allowed,
         MAX_SESSION_ID as i64,
         PREVIEW_CHARS,
-        browse.project
+        browse.project,
+        browse.before.as_ref().map(|v| &v.0),
+        browse.before.as_ref().map(|v| &v.1)
     ])?;
     let mut sessions = Vec::new();
-    let mut skip = offset;
+    let mut next = None;
     while let Some(row) = rows.next()? {
         let Some(mut item) = SessionListing::try_from(row).ok().and_then(entry) else {
             continue;
@@ -187,12 +202,12 @@ fn matches(
         {
             continue;
         }
-        if skip > 0 {
-            skip -= 1;
-        } else if sessions.len() == limit {
-            return Ok((sessions, offset.checked_add(limit)));
-        } else {
-            sessions.push(item);
+        if sessions.len() == limit {
+            return Ok((sessions, next));
+        }
+        sessions.push(item);
+        if sessions.len() == limit {
+            next = Some((row.get(3)?, row.get(0)?));
         }
     }
     Ok((sessions, None))

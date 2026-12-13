@@ -1,7 +1,10 @@
 //! Drive the same DesktopApp as the window, with the real local gateway and a
 //! scripted provider. Opening history must never call the provider.
 use super::{secret, start_gateway, Arc, Client, Duration, Instant, Mutex, Token};
-use egui_kittest::{kittest::Queryable, Harness};
+use egui_kittest::{
+    kittest::{NodeT, Queryable},
+    Harness,
+};
 use reformed_desktop::{
     app::DesktopApp,
     bridge::{Bridge, MAX_NOTIFICATIONS},
@@ -76,7 +79,10 @@ fn ready(h: &mut Harness<'_, DesktopApp>, n: usize) -> String {
 }
 
 fn click(h: &mut Harness<'_, DesktopApp>, label: &str) {
-    until(h, label, |h| h.query_by_label(label).is_some());
+    until(h, label, |h| {
+        h.query_by_label(label)
+            .is_some_and(|node| !node.accesskit_node().is_disabled())
+    });
     h.get_by_label(label).click();
     h.step();
 }
@@ -86,6 +92,87 @@ fn submit(h: &mut Harness<'_, DesktopApp>, text: &str) {
     state.composer = text.to_owned();
     state.actions.push(UiAction::Submit(text.to_owned()));
     h.step();
+}
+
+fn type_field(h: &mut Harness<'_, DesktopApp>, label: &str, text: &str) {
+    use eframe::egui::{accesskit::Role, Event};
+    until(h, label, |h| {
+        h.query_by_role_and_label(Role::TextInput, label).is_some()
+    });
+    h.get_by_role_and_label(Role::TextInput, label).click();
+    h.step();
+    h.input_mut().events.push(Event::Text(text.to_owned()));
+    h.step();
+}
+
+#[test]
+fn projects_and_search_work_in_a_fresh_window_without_discarding_a_draft() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (addr, served) = runtime.block_on(start_gateway(&home, requests.clone()));
+    let mut h = window(addr);
+    ready(&mut h, 0);
+    submit(&mut h, "Review the blueprints");
+    ready(&mut h, 2);
+    click(&mut h, "Chats");
+    click(&mut h, "Set project for Review the blueprints");
+    type_field(&mut h, "Project name", "  North   wing  ");
+    click(&mut h, "Save project");
+    until(&mut h, "project saved", |h| {
+        h.query_by_label("Filter by project").is_some()
+    });
+    click(&mut h, "New chat");
+    ready(&mut h, 0);
+    submit(&mut h, "Check the garden");
+    ready(&mut h, 2);
+    drop(h);
+    runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), served).await })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let (addr, _served) = runtime.block_on(start_gateway(&home, requests.clone()));
+    let mut h = window(addr);
+    ready(&mut h, 0);
+    h.state_mut().state_mut().composer = "Keep this unsent".into();
+    click(&mut h, "Chats");
+    click(&mut h, "Filter by project");
+    click(&mut h, "Project · North wing");
+    until(&mut h, "only the project chat", |h| {
+        h.query_by_label("Open Review the blueprints").is_some()
+            && h.query_by_label("Open Check the garden").is_none()
+    });
+    click(&mut h, "Filter by project");
+    click(&mut h, "All projects");
+    until(&mut h, "both chats", |h| {
+        h.query_by_label("Open Check the garden").is_some()
+    });
+    type_field(&mut h, "Search", "BLUEprints");
+    click(&mut h, "Find");
+    until(&mut h, "search result", |h| {
+        h.query_by_label("Open Review the blueprints").is_some()
+    });
+    assert!(h.query_by_label("Open Check the garden").is_none());
+    click(&mut h, "Clear");
+    click(&mut h, "Set project for Check the garden");
+    click(&mut h, "Existing projects");
+    click(&mut h, "North wing");
+    click(&mut h, "Save project");
+    click(&mut h, "Set project for Check the garden");
+    click(&mut h, "Remove from project");
+    until(&mut h, "reloaded chat after removal", |h| {
+        h.query_by_label("Open Check the garden").is_some()
+    });
+    click(&mut h, "Filter by project");
+    click(&mut h, "Unassigned");
+    until(&mut h, "only unassigned", |h| {
+        h.query_by_label("Open Check the garden").is_some()
+    });
+    assert!(h.query_by_label("Open Review the blueprints").is_none());
+    click(&mut h, "Back");
+    assert_eq!(h.state_mut().state_mut().composer, "Keep this unsent");
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
 #[test]

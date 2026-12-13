@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::{button, focus_once, go, styled_button, AppState, Screen, SessionLifecycle, UiAction};
 
+mod projects;
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct Entry {
     pub id: String,
@@ -12,6 +14,8 @@ pub(crate) struct Entry {
     preview: String,
     source: String,
     updated_at: i64,
+    #[serde(default)]
+    project: String,
 }
 
 impl Entry {
@@ -34,6 +38,10 @@ impl Entry {
 pub(crate) struct Page {
     pub sessions: Vec<Entry>,
     pub next_offset: Option<usize>,
+    pub next_cursor: Option<(String, String)>,
+    // Absent on an engine that only knows the original session.list.
+    projects: Option<Vec<String>>,
+    next_project: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +69,9 @@ pub(crate) struct Chats {
     pub new_chat: Option<String>,
     pub busy: bool,
     pub error: Option<&'static str>,
+    pub editing: Option<projects::Editor>,
+    pub query: String,
+    pub project: Option<String>,
     filter: String,
 }
 
@@ -69,6 +80,8 @@ impl Chats {
         self.page = Page::default();
         self.labels.clear();
         self.replies = None;
+        self.editing = None;
+        self.filter.clone_from(&self.query);
         self.busy = false;
         self.error = None;
     }
@@ -110,12 +123,35 @@ impl Chats {
     }
 
     pub fn load(&mut self, offset: usize, page: Page) -> Result<(), &'static str> {
+        let catalogue = if offset == 0 {
+            page.projects.is_some()
+        } else {
+            self.page.projects.is_some()
+        };
         if page.next_offset.is_some_and(|next| next <= offset)
+            || (offset != 0 && self.page.next_offset != Some(offset))
+            || (catalogue && page.next_cursor.is_some() != page.next_offset.is_some())
+            || page.next_cursor.as_ref().is_some_and(|cursor| {
+                page.sessions.last().is_none_or(|row| row.id != cursor.1)
+                    || (offset > 0
+                        && self
+                            .page
+                            .next_cursor
+                            .as_ref()
+                            .is_some_and(|old| cursor >= old))
+            })
             || page.sessions.iter().any(|entry| entry.id.is_empty())
         {
             return Err("The engine returned an invalid chat list.");
         }
         if offset == 0 {
+            if let Some(names) = &page.projects {
+                projects::validate(names, page.next_project.as_deref(), "")?;
+            } else {
+                self.project = None;
+            }
+            self.page.projects = page.projects;
+            self.page.next_project = page.next_project;
             self.page.sessions.clear();
         }
         // A new chat may have shifted an earlier row to the next page.
@@ -127,6 +163,7 @@ impl Chats {
             }
         }
         self.page.next_offset = page.next_offset;
+        self.page.next_cursor = page.next_cursor;
         // Two deliberate branches of the same reply have the same title.
         // Number collisions in stable ID order, independent of sorting or search.
         self.labels.clear();
@@ -134,11 +171,19 @@ impl Chats {
         for entry in &self.page.sessions {
             groups.entry(entry.name()).or_default().push(&entry.id);
         }
+        let raw_names: std::collections::HashSet<_> = groups.keys().copied().collect();
         for (name, mut ids) in groups.into_iter().filter(|(_, ids)| ids.len() > 1) {
             ids.sort_unstable();
-            for (i, id) in ids.into_iter().enumerate() {
-                self.labels
-                    .insert(id.clone(), format!("{name} ({})", i + 1));
+            let mut suffix = 0;
+            for id in ids {
+                let label = loop {
+                    suffix += 1;
+                    let candidate = format!("{name} ({suffix})");
+                    if !raw_names.contains(candidate.as_str()) {
+                        break candidate;
+                    }
+                };
+                self.labels.insert(id.clone(), label);
             }
         }
         Ok(())
@@ -152,6 +197,10 @@ impl Chats {
 }
 
 pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
+    if state.chats.editing.is_some() {
+        projects::edit(ui, state);
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         let back = button(ui, "Back");
         focus_once(state, &back);
@@ -206,20 +255,20 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         if ui.add_enabled(switch, styled_button("New chat")).clicked() {
             state.actions.push(UiAction::NewChat);
         }
-        let label = ui.label("Search");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.chats.filter).hint_text("Filter loaded chats"),
-        )
-        .labelled_by(label.id);
-        if !state.chats.filter.is_empty() && ui.button("Clear").clicked() {
-            state.chats.filter.clear();
-        }
+        projects::search(ui, state);
     });
+    projects::filter(ui, state);
     let current = state.chat.as_ref().and_then(|chat| match &chat.lifecycle {
         SessionLifecycle::Ready { session_id, .. } => Some(session_id),
         _ => None,
     });
-    let needle = state.chats.filter.trim().to_lowercase();
+    let searchable = state.chats.page.projects.is_some();
+    let needle = if searchable {
+        String::new()
+    } else {
+        state.chats.filter.trim().to_lowercase()
+    };
+    let mut editing = None;
     ui.separator();
     egui::ScrollArea::vertical()
         .id_salt("saved-chats")
@@ -255,21 +304,40 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                                 before: None,
                             });
                         }
+                        if searchable {
+                            let assign =
+                                ui.add_enabled(!state.chats.busy, egui::Button::new("Project"));
+                            ui.ctx().accesskit_node_builder(assign.id, |node| {
+                                node.set_label(format!("Set project for {name}"));
+                            });
+                            if assign.clicked() {
+                                editing = Some(projects::Editor::new(entry, name));
+                            }
+                        }
                         ui.strong(name).on_hover_text(&entry.id);
                     });
                     if !entry.title.is_empty() && !entry.preview.is_empty() {
                         ui.label(&entry.preview);
                     }
-                    ui.weak(format!("{} · {}", entry.source, age(entry.updated_at)));
+                    let info = format!("{} · {}", entry.source, age(entry.updated_at));
+                    if entry.project.is_empty() {
+                        ui.weak(info);
+                    } else {
+                        ui.weak(format!("{} · {info}", entry.project));
+                    }
                 });
                 ui.separator();
             }
             if !found && !state.chats.busy && state.chats.error.is_none() {
-                ui.label(if needle.is_empty() {
-                    "No saved chats here. Your first reply saves a conversation."
-                } else {
-                    "No matches in the loaded chats."
-                });
+                ui.label(
+                    if !state.chats.query.is_empty() || state.chats.project.is_some() {
+                        "No chats match. Clear the search or choose another project."
+                    } else if needle.is_empty() {
+                        "No saved chats here. Your first reply saves a conversation."
+                    } else {
+                        "No matches in the loaded chats."
+                    },
+                );
             }
             if let Some(offset) = state.chats.page.next_offset {
                 if ui
@@ -280,6 +348,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                 }
             }
         });
+    if let Some(editor) = editing {
+        state.chats.error = None;
+        state.chats.editing = Some(editor);
+    }
 }
 
 fn show_retries(ui: &mut Ui, state: &mut AppState, switch: bool) {
@@ -403,3 +475,6 @@ fn age(updated: i64) -> String {
         seconds => format!("{} days ago", seconds / 86400),
     }
 }
+
+#[cfg(test)]
+mod tests;

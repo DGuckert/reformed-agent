@@ -90,7 +90,13 @@ async fn the_catalogue_searches_beyond_page_one_and_only_counts_visible_matches(
     }
     tx.commit().unwrap();
     assert_eq!(before, catalogue(&chat, &restricted, json!({}), 0).await);
-    let last = catalogue(&chat, &restricted, json!({}), 1).await;
+    let last = catalogue(
+        &chat,
+        &restricted,
+        json!({"before":before["next_cursor"]}),
+        1,
+    )
+    .await;
     assert_eq!(last["sessions"][0]["id"], "older");
     assert!(last["next_offset"].is_null());
     for options in [
@@ -136,6 +142,64 @@ async fn the_catalogue_searches_beyond_page_one_and_only_counts_visible_matches(
         .unwrap();
     assert!(ordinary.get("projects").is_none());
     assert!(ordinary["sessions"][0].get("project").is_none());
+}
+
+#[tokio::test]
+async fn moving_the_previous_page_does_not_skip_the_next_chat() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    for id in ["a", "b", "c"] {
+        save(&store, id, "Shared");
+    }
+    connection(&store)
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET created_at='2026-01-01T00:00:00Z', desktop_project='Team'",
+            [],
+        )
+        .unwrap();
+    let chat = gateway(home.path());
+    let conn = client(|_| {});
+    let first = catalogue(&chat, &conn, json!({"project":"Team"}), 0).await;
+    assert_eq!(first["sessions"][0]["id"], "c");
+    chat.call(&conn, "session.project.set", change("c", "Team", "Other"))
+        .await
+        .unwrap();
+    let next = catalogue(
+        &chat,
+        &conn,
+        json!({"project":"Team", "before":first["next_cursor"]}),
+        1,
+    )
+    .await;
+    assert_eq!(next["sessions"][0]["id"], "b");
+    store.delete_session("b").unwrap();
+    let last = catalogue(
+        &chat,
+        &conn,
+        json!({"project":"Team", "before":next["next_cursor"]}),
+        2,
+    )
+    .await;
+    assert_eq!(last["sessions"][0]["id"], "a");
+    assert!(last["next_cursor"].is_null());
+    assert!(last["next_offset"].is_null());
+    for options in [
+        json!({}),
+        json!({"before":["bad","b"]}),
+        json!({"before":["2026-01-01T00:00:00Z","/"]}),
+    ] {
+        assert_eq!(
+            chat.call(
+                &conn,
+                "session.list",
+                json!({"offset":1,"catalogue":options})
+            )
+            .await
+            .unwrap_err(),
+            invalid()
+        );
+    }
 }
 
 #[tokio::test]

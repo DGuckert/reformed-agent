@@ -394,6 +394,8 @@ impl DesktopApp {
                     self.dispatch_proposal_list(None, false);
                 }
                 action @ (UiAction::ListChats(_)
+                | UiAction::MoreProjects(_)
+                | UiAction::SetProject { .. }
                 | UiAction::OpenChat(_)
                 | UiAction::NewChat
                 | UiAction::ListReplies { .. }

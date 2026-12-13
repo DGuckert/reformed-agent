@@ -52,14 +52,34 @@ impl DesktopApp {
             browser.error = Some("Wait for the engine to connect, then refresh.");
             return;
         }
-        if !matches!(action, UiAction::ListChats(_))
-            && (!chat.can_submit() || chat.defaults.updating || !self.state.composer.is_empty())
+        if !matches!(
+            action,
+            UiAction::ListChats(_) | UiAction::MoreProjects(_) | UiAction::SetProject { .. }
+        ) && (!chat.can_submit() || chat.defaults.updating || !self.state.composer.is_empty())
         {
             browser.error = Some("Finish the current turn and clear your draft first.");
             return;
         }
         let (method, params) = match &action {
-            UiAction::ListChats(offset) => ("session.list", json!({"offset": offset, "limit": 30})),
+            UiAction::ListChats(offset) => (
+                "session.list",
+                json!({
+                    "offset": offset, "limit": 30,
+                    "catalogue":{"query":browser.query, "project":browser.project,
+                        "before": if *offset == 0 { None } else { browser.page.next_cursor.as_ref() }}
+                }),
+            ),
+            UiAction::MoreProjects(after) => {
+                ("session.list", json!({"catalogue":{"after_project":after}}))
+            }
+            UiAction::SetProject {
+                id,
+                previous,
+                project,
+            } => (
+                "session.project.set",
+                json!({"session_id":id, "previous":previous, "project":project}),
+            ),
             UiAction::OpenChat(id) => cursor(id),
             UiAction::NewChat => {
                 let Some(id) = browser.new_chat.clone().or_else(request_id) else {
@@ -144,6 +164,10 @@ impl DesktopApp {
         self.state.chats.busy = false;
         let result = result
             .map_err(|error| match error {
+                crate::client::Error::Rpc { code: 4091, .. } => {
+                    self.state.chats.editing = None;
+                    "That project changed in another window. Refresh before trying again."
+                }
                 crate::client::Error::Rpc { code: 4090, .. } => {
                     if let UiAction::BranchChat { id, .. } = &request.action {
                         self.state.chats.retries.remove(id);
@@ -158,6 +182,9 @@ impl DesktopApp {
                 }
                 _ if matches!(request.action, UiAction::BranchChat { .. }) => {
                     "Could not confirm the branch. Retry the same reply or check All chats."
+                }
+                _ if matches!(request.action, UiAction::SetProject { .. }) => {
+                    "The project change was not confirmed. Retry or cancel and refresh."
                 }
                 _ => "Could not load the chat. Refresh and try again.",
             })
@@ -174,6 +201,20 @@ impl DesktopApp {
             let page =
                 serde_json::from_value(value).map_err(|_| "Could not read the saved chats.")?;
             return self.state.chats.load(offset, page);
+        }
+        if let UiAction::MoreProjects(after) = request.action {
+            let page = serde_json::from_value(value).map_err(|_| "Could not read the projects.")?;
+            return self.state.chats.load_projects(&after, page);
+        }
+        if let UiAction::SetProject { id, project, .. } = request.action {
+            if value["session_id"] != id || value["project"] != project {
+                return Err("The saved project changed. Refresh and try again.");
+            }
+            // Drop the previous options too. A filter clicked in the frame
+            // before the refreshed list arrives would otherwise be ignored.
+            self.state.chats.forget_page();
+            self.state.actions.push(UiAction::ListChats(0));
+            return Ok(());
         }
         if let UiAction::ListReplies { id, before } = request.action {
             let page =
