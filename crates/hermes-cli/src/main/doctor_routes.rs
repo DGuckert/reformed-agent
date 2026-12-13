@@ -498,10 +498,15 @@ async fn append_deep_doctor_checks(
 
     let pid_path = gateway_pid_path_for_cli(cli);
     let pid = read_gateway_pid(&pid_path);
-    let pid_alive = pid.map(gateway_pid_is_alive).unwrap_or(false);
+    let live = pid.map_or(Ok(false), |pid| gateway_record_is_live(cli, pid));
+    let pid_alive = matches!(live, Ok(true));
     println!(
         "  gateway pid... {}",
-        if pid_alive { "✓" } else { "(not running)" }
+        match live {
+            Ok(true) => "✓",
+            Ok(false) => "(not running)",
+            Err(_) => "(could not verify)",
+        }
     );
     checks.push(serde_json::json!({
         "name": "gateway_pid",
@@ -618,16 +623,18 @@ fn run_doctor_self_heal(cli: &Cli) -> Vec<serde_json::Value> {
     let pid_path = gateway_pid_path_for_cli(cli);
     if pid_path.exists() {
         match read_gateway_pid(&pid_path) {
-            Some(pid) if !gateway_pid_is_alive(pid) => push_self_heal_io_result(
-                &mut actions,
-                std::fs::remove_file(&pid_path),
-                format!(
-                    "removed stale gateway pid file {} (pid {})",
-                    pid_path.display(),
-                    pid
-                ),
-                &format!("remove stale pid {} failed", pid_path.display()),
-            ),
+            Some(pid) if matches!(gateway_record_is_live(cli, pid), Ok(false)) => {
+                push_self_heal_io_result(
+                    &mut actions,
+                    std::fs::remove_file(&pid_path),
+                    format!(
+                        "removed stale gateway pid file {} (pid {})",
+                        pid_path.display(),
+                        pid
+                    ),
+                    &format!("remove stale pid {} failed", pid_path.display()),
+                )
+            }
             Some(pid) => actions.push(serde_json::json!({
                 "ok": true,
                 "status": "noop",

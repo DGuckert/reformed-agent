@@ -20,8 +20,47 @@ fn run_gateway_ensure(timeout: &str) -> ! {
     std::process::exit(code)
 }
 
-#[cfg(unix)]
+// The ensure process exits immediately after printing its verdict. Do not let
+// its detached child retain the caller's original pipes alongside its NUL
+// streams. Otherwise a caller collecting stdout waits until the gateway exits.
+#[cfg(windows)]
+fn detach_ensure_streams() -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
+
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: the standard stream owns the handle. This only clears
+        // inheritance for future children of this short-lived CLI process.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
 fn ensure_verdict(timeout: std::time::Duration) -> (String, i32) {
+    #[cfg(windows)]
+    if let Err(e) = detach_ensure_streams() {
+        return (
+            serde_json::json!({
+                "client_code_sha": null, "detail": e.to_string(), "endpoint": null,
+                "reason_code": "runtime_start_failed", "state": "inaccessible"
+            })
+            .to_string(),
+            7,
+        );
+    }
     let home = hermes_config::hermes_home();
     let mut command = std::process::Command::new(
         std::env::current_exe().unwrap_or_else(|_| PathBuf::from("reformed")),
@@ -33,11 +72,10 @@ fn ensure_verdict(timeout: std::time::Duration) -> (String, i32) {
     (verdict.to_json(), verdict.exit_code())
 }
 
-/// Upstream reaches its Windows gateway over a named pipe with SID checks, not ported here.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn ensure_verdict(_timeout: std::time::Duration) -> (String, i32) {
     (
-        r#"{"client_code_sha":null,"detail":"the local desktop gateway runs on Linux and macOS only","endpoint":null,"reason_code":"unsupported_platform","state":"inaccessible"}"#.to_string(),
+        r#"{"client_code_sha":null,"detail":"the local desktop gateway requires Unix or Windows","endpoint":null,"reason_code":"unsupported_platform","state":"inaccessible"}"#.to_string(),
         7,
     )
 }
@@ -137,10 +175,16 @@ async fn run_gateway(
                 println!("Gateway service restarted.");
                 return Ok(());
             }
+            #[cfg(windows)]
+            stop_windows_gateway(&hermes_state_root(&cli)).await?;
+            #[cfg(not(windows))]
             let pid_path = gateway_pid_path_for_cli(&cli);
+            #[cfg(not(windows))]
             let home = hermes_state_root(&cli);
+            #[cfg(not(windows))]
             let signalled =
                 read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
+            #[cfg(not(windows))]
             if let Some(pid) = signalled {
                 let _ = gateway_pid_terminate(pid);
                 cleanup_stale_gateway_metadata(&pid_path);
@@ -246,7 +290,11 @@ async fn run_gateway(
                 }
             };
 
+            #[cfg(windows)]
+            let mut desktop = hermes_desktop_gateway::local::claim(&hermes_state_root(&cli))
+                .map_err(|e| AgentError::Config(format!("Desktop local runtime: {e}")))?;
             let pid_path = gateway_pid_path_for_cli(&cli);
+            #[cfg(not(windows))]
             if let Some(pid) = read_gateway_pid(&pid_path) {
                 if gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
                     println!(
@@ -418,7 +466,7 @@ async fn run_gateway(
             let own_pid = std::process::id();
             write_gateway_pid(&pid_path, own_pid)?;
             // Ready for the desktop only now, so `gateway stop` can stop what ensure reports.
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if let Some(runtime) = desktop.as_mut() {
                 let chat = hermes_desktop_gateway::Chat::new(config.clone());
                 handle_desktop_runtime_serve_result(runtime.serve(chat), &pid_path).await?;
@@ -440,11 +488,22 @@ async fn run_gateway(
             });
             println!("Gateway runtime initialized with context-aware model/provider routing.");
             println!("Gateway is ready. Press Ctrl+C to stop.");
+            #[cfg(windows)]
+            let shutdown = shutdown.map(|signal| async {
+                if let Some(runtime) = desktop.as_ref() {
+                    tokio::select! {
+                        () = signal => {},
+                        () = runtime.stop_requested() => {},
+                    }
+                } else {
+                    signal.await;
+                }
+            });
             let stopping = await_gateway_shutdown(shutdown).await;
             // Withdraw local mode before the slower shutdown below, whilst keeping the home
             // claimed until exit: the pid file goes next, and ensure must not report ready an
             // owner that `gateway stop` can no longer find.
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if let Some(runtime) = desktop.as_mut() {
                 runtime.stop_serving();
             }
@@ -462,7 +521,7 @@ async fn run_gateway(
             session_browsers.close_all().await;
             let drained_releases = browser_releases.drain().await;
             let _ = tokio::fs::remove_file(&pid_path).await;
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             drop(desktop);
             stopping?;
             stopped_adapters?;
@@ -471,6 +530,14 @@ async fn run_gateway(
                 .map_err(|err| AgentError::Io(format!("Gateway browser cleanup failed: {err}")))?;
             println!("Gateway stopped.");
         }
+        #[cfg(windows)]
+        Some("status") => {
+            match hermes_desktop_gateway::local::running_pid(&hermes_state_root(&cli))? {
+                Some(pid) => println!("Gateway status: running (PID {pid})"),
+                None => println!("Gateway status: not running"),
+            }
+        }
+        #[cfg(not(windows))]
         Some("status") => {
             #[cfg(target_os = "macos")]
             if let Some(service_state) = gateway_service_status()? {
@@ -505,6 +572,9 @@ async fn run_gateway(
                 }
             }
         }
+        #[cfg(windows)]
+        Some("stop") => stop_windows_gateway(&hermes_state_root(&cli)).await?,
+        #[cfg(not(windows))]
         Some("stop") => {
             #[cfg(target_os = "macos")]
             if try_stop_gateway_service()? {
@@ -552,7 +622,16 @@ fn log_recovered_pending_replies(recovered: usize) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(windows)]
+async fn stop_windows_gateway(home: &Path) -> Result<(), AgentError> {
+    match hermes_desktop_gateway::local::request_shutdown(home).await? {
+        Some(pid) => println!("Stopped gateway PID {pid}."),
+        None => println!("Gateway stop: no running gateway for this profile."),
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
 async fn handle_desktop_runtime_serve_result<E: std::fmt::Display>(
     result: Result<(), E>,
     pid_path: &Path,
@@ -576,6 +655,7 @@ async fn await_gateway_shutdown<F: std::future::Future<Output = ()>>(
     }
 }
 
+#[cfg(any(not(windows), test))]
 fn finish_gateway_pid_terminate(pid: u32, pid_path: &Path, result: std::io::Result<()>) {
     match result {
         Ok(()) => {

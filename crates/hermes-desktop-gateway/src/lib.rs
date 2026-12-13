@@ -53,7 +53,7 @@ mod attach;
 pub mod chat;
 mod children;
 mod config_get;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod local;
 mod private;
 pub mod rpc_authorize;
@@ -131,7 +131,7 @@ enum Auth {
     /// Remote mode: the session token.
     Token(String),
     /// Local mode: one-use tickets from the control socket, and no browser origin.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     Native(Arc<Tickets>),
 }
 

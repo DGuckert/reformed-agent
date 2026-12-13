@@ -282,13 +282,12 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
     let _mode_attached = DesktopApp::build_for_mode(&ctx, None, home.path(), true, true);
     let _mode_owned = DesktopApp::build_for_mode(&ctx, None, home.path(), false, true);
 
-    // Non-Unix LocalSocketProvider returns permanent unsupported error (stops immediately without backoff);
-    // Unix rejects missing socket.
+    // A missing local gateway is retryable on supported platforms.
     let local_err = LocalSocketProvider::new(home.path().to_path_buf())
         .resolve()
         .err()
         .expect("expected error");
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         assert!(local_err.starts_with("permanent: "));
         let perm_clock = Arc::new(FakeClock::new(None));
@@ -302,8 +301,8 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
         });
         assert!(perm_clock.waits.lock().unwrap().is_empty());
     }
-    #[cfg(unix)]
-    assert!(!local_err.is_empty());
+    #[cfg(any(unix, windows))]
+    assert!(!local_err.starts_with("permanent: "));
 
     server.abort();
 }
@@ -460,6 +459,7 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
     let home_link = tmp.path().join("home-link");
     std::os::unix::fs::symlink(&home, &home_link).unwrap();
 
+    let canonical = std::fs::canonicalize(&home).unwrap();
     let srv = std::thread::spawn(move || {
         for _ in 0..4 {
             let (mut stream, _) = listener.accept().unwrap();
@@ -475,12 +475,20 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
                         "state": "ready",
                         "api_origin": "http://127.0.0.1:9123",
                         "instance_id": "inst-unix",
-                        "hermes_home": "/tmp/unix-home"
+                        "runtime_protocol": 1,
+                        "hermes_home": canonical
                     }
                 }),
                 Some("session-ticket") => json!({
                     "ok": true,
-                    "result": { "ticket": "u".repeat(40) }
+                    "protocol": 1,
+                    "id": 2,
+                    "result": {
+                        "runtime_protocol": 1,
+                        "profile_id": canonical,
+                        "instance_id": "inst-unix",
+                        "ticket": "u".repeat(40)
+                    }
                 }),
                 _ => json!({"ok": false, "error": "unexpected"}),
             };

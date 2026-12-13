@@ -1,0 +1,230 @@
+//! Windows transport for the shared gateway's existing control protocol.
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
+
+use hermes_config::owner_only::local_pipe::{self, Listener, Reply};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::windows::named_pipe::NamedPipeServer;
+use tokio::sync::{Mutex, Notify};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
+use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+
+use super::*;
+
+pub(super) struct Claim {
+    listener: Mutex<Listener>,
+    profile: File,
+    stop: Notify,
+}
+
+impl Claim {
+    pub(super) fn new(home: &Path) -> io::Result<Self> {
+        // Keep the claimed directory open without delete sharing. Also check its
+        // identity before dispatch in case an ancestor has since changed.
+        let profile = OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(home)?;
+        Ok(Self {
+            listener: Mutex::new(local_pipe::bind(home)?),
+            profile,
+            stop: Notify::new(),
+        })
+    }
+
+    fn serves(&self, home: &Path) -> bool {
+        hermes_config::file_identity_from_file(&self.profile)
+            .zip(hermes_config::file_identity(home))
+            .is_some_and(|(claimed, current)| claimed.same_file(&current))
+    }
+}
+
+impl LocalRuntime {
+    /// The owner keeps the profile claimed until shutdown has completed.
+    pub async fn stop_requested(&self) {
+        self.pipe.stop.notified().await;
+    }
+}
+
+pub(super) async fn serve_control(claim: Arc<Claim>, control: Arc<Control>) {
+    let mut listener = claim.listener.lock().await;
+    loop {
+        let Ok(mut stream) = listener.accept().await else {
+            // A gateway without a control channel cannot be discovered or stopped.
+            claim.stop.notify_one();
+            return;
+        };
+        let result =
+            tokio::time::timeout(CONTROL_TIMEOUT, answer(&mut stream, &claim, &control)).await;
+        if let Ok(Ok(stop)) = result {
+            // Disconnecting discards unread replies. Give the client time to
+            // consume its line and close, without letting it hold the listener.
+            let _ = tokio::time::timeout(CONTROL_TIMEOUT, stream.read_u8()).await;
+            if stop {
+                claim.stop.notify_one();
+                return;
+            }
+        }
+    }
+}
+
+async fn answer(
+    stream: &mut NamedPipeServer,
+    claim: &Claim,
+    control: &Control,
+) -> io::Result<bool> {
+    let peer = local_pipe::verify_client(stream)?;
+    let mut line = Vec::new();
+    BufReader::new((&mut *stream).take(MAX_LINE as u64 + 1))
+        .read_until(b'\n', &mut line)
+        .await?;
+    if !line.ends_with(b"\n")
+        || line.len() > MAX_LINE
+        || !peer.is_alive()
+        || !claim.serves(&control.home)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let reply = control.answer(&line, true);
+    let mut bytes = reply.to_string();
+    bytes.push('\n');
+    if bytes.len() > MAX_LINE {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    stream.write_all(bytes.as_bytes()).await?;
+    Ok(reply["result"]["stopping"] == true)
+}
+
+pub(super) fn spawn(home: &Path, command: &mut Command) -> io::Result<Started> {
+    for key in DAEMON_STRIPPED_ENV {
+        command.env_remove(key);
+    }
+    let child = command
+        .current_dir(home)
+        .env("HERMES_HOME", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+        .spawn()?;
+    Ok(Started { child })
+}
+
+fn identify(home: &Path, timeout: Duration) -> io::Result<Reply> {
+    let reply = local_pipe::exchange(
+        home,
+        b"{\"protocol\":1,\"id\":1,\"verb\":\"identify\"}\n",
+        timeout,
+    )?;
+    let parsed: Value = serde_json::from_slice(&reply.line)?;
+    let result = &parsed["result"];
+    if result["pid"] != reply.server.pid || result["hermes_home"] != home.to_string_lossy().as_ref()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "gateway identity mismatch",
+        ));
+    }
+    Ok(reply)
+}
+
+pub(super) fn discover(home: &Path, timeout: Duration) -> Discovery {
+    match identify(home, timeout.min(CONTROL_TIMEOUT)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Discovery::Absent,
+        reply => discovery_from_reply(reply.map(|reply| reply.line), home),
+    }
+}
+
+fn running(home: &Path) -> io::Result<Option<(Reply, Value)>> {
+    let reply = match identify(home, CONTROL_TIMEOUT) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let endpoint = endpoint_verdict(&reply.line, home)
+        .endpoint
+        .filter(|endpoint| endpoint["profile_id"] == home.to_string_lossy().as_ref())
+        .ok_or_else(|| io::Error::other("the local gateway is not ready for this profile"))?;
+    Ok(Some((reply, endpoint)))
+}
+
+fn existing_home(home: &Path) -> io::Result<Option<PathBuf>> {
+    match resolve_home(home) {
+        Ok(home) => Ok(Some(home)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Read status from the verified process, independent of stale PID files.
+pub fn running_pid(home: &Path) -> io::Result<Option<u32>> {
+    let Some(home) = existing_home(home)? else {
+        return Ok(None);
+    };
+    Ok(running(&home)?.map(|(reply, _)| reply.server.pid))
+}
+
+/// Ask that exact gateway to shut down. Never signal a PID from disk.
+pub async fn request_shutdown(home: &Path) -> io::Result<Option<u32>> {
+    let Some(home) = existing_home(home)? else {
+        return Ok(None);
+    };
+    let Some((identified, endpoint)) = running(&home)? else {
+        return Ok(None);
+    };
+    let request = json!({"protocol": 1, "id": 1, "verb": "stop", "params": {
+        "profile_id": endpoint["profile_id"], "instance_id": endpoint["instance_id"]
+    }});
+    let reply = local_pipe::exchange(&home, format!("{request}\n").as_bytes(), CONTROL_TIMEOUT)?;
+    let ack: Value = serde_json::from_slice(&reply.line)?;
+    if identified.server.pid != reply.server.pid
+        || ack["protocol"] != 1
+        || ack["id"] != 1
+        || ack["ok"] != true
+        || ack["result"]["stopping"] != true
+    {
+        return Err(io::Error::other("gateway did not acknowledge shutdown"));
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while identified.server.is_alive() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
+    Ok(Some(identified.server.pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_missing_home_has_no_owner_to_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("unused");
+        assert_eq!(running_pid(&home).unwrap(), None);
+        assert_eq!(request_shutdown(&home).await.unwrap(), None);
+        assert!(!home.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn discovery_respects_a_short_deadline_during_startup() {
+        let home = tempfile::tempdir().unwrap();
+        let mut runtime = claim(home.path()).unwrap().unwrap();
+        let start = Instant::now();
+        let verdict = ensure(
+            home.path(),
+            Duration::from_millis(40),
+            Command::new("unused"),
+        );
+        assert_eq!(verdict.exit_code(), 5);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let cfg = hermes_config::load_config(home.path().to_str()).unwrap();
+        runtime.serve(Chat::new(cfg)).unwrap();
+        assert_eq!(running_pid(home.path()).unwrap(), Some(std::process::id()));
+    }
+}

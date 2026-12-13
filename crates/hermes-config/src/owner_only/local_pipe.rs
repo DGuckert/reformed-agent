@@ -1,0 +1,389 @@
+//! Local Windows control channel for a single desktop profile.
+//! Only the same user in the same logon and elevation context can attach.
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+use windows_sys::Win32::Foundation::{
+    ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, HANDLE,
+    WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TokenSessionId, TokenStatistics, TOKEN_ELEVATION,
+    TOKEN_STATISTICS,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FileCaseSensitiveInfo, GetDriveTypeW, GetFileInformationByHandleEx, FILE_CASE_SENSITIVE_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, SECURITY_IDENTIFICATION,
+};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
+use windows_sys::Win32::System::SystemServices::FILE_CS_FLAG_CASE_SENSITIVE_DIR;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
+use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE};
+
+use super::windows::{current_user, process_token, user_from_token, Current, Descriptor};
+
+fn refused() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "cannot verify local gateway owner",
+    )
+}
+
+fn check_drive(path: &Path) -> io::Result<()> {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Err(refused());
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return Err(refused());
+    };
+    let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: drive is a NUL-terminated absolute drive root.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    match unsafe { GetDriveTypeW(drive.as_ptr()) } {
+        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK => Ok(()),
+        _ => Err(refused()),
+    }
+}
+
+/// Resolve aliases once and reject shares and mapped network drives.
+pub fn canonical_home(home: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(home)?;
+    check_drive(&absolute)?;
+    let home = std::fs::canonicalize(absolute)?;
+    check_drive(&home)?;
+    if !home.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(home)
+}
+
+fn case_sensitive(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+    else {
+        return false;
+    };
+    let mut info = FILE_CASE_SENSITIVE_INFO::default();
+    // SAFETY: file is live. The buffer and its size match FileCaseSensitiveInfo.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileCaseSensitiveInfo,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+        )
+    };
+    ok != 0 && info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0
+}
+
+// Match gateway/control_socket.py's windows_pipe_name on normal Windows drives.
+// Keep the canonical spelling when the filesystem distinguishes case.
+fn pipe_name(home: &Path) -> io::Result<String> {
+    let path = home.to_str().ok_or_else(refused)?;
+    let mut normalized = path
+        .strip_prefix(r"\\?\")
+        .unwrap_or(path)
+        .replace('/', "\\");
+    if !home.ancestors().skip(1).any(case_sensitive) {
+        normalized = normalized.to_lowercase();
+    }
+    let hash = hermes_core::audit_ledger::sha256_hex(normalized.as_bytes());
+    Ok(format!(r"\\.\pipe\hermes-gateway-{}", &hash[..16]))
+}
+
+fn descriptor() -> io::Result<Descriptor> {
+    let sid = current_user()?;
+    Descriptor::parse(&format!("O:{sid}D:P(A;;FA;;;{sid})"))
+}
+
+/// Keep the name claimed continuously. A fresh handle for each connection
+/// prevents a previous client's buffered bytes or EOF reaching its successor.
+pub struct Listener {
+    name: String,
+    next: NamedPipeServer,
+}
+
+impl Listener {
+    pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
+        loop {
+            let result = self.next.connect().await;
+            let next = create(&self.name, false)?;
+            let stream = std::mem::replace(&mut self.next, next);
+            match result {
+                Ok(()) => return Ok(stream),
+                // Discovery can time out before a cold gateway enters accept.
+                Err(e)
+                    if matches!(
+                        e.raw_os_error().map(|code| code as u32),
+                        Some(ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
+                    ) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// Only the initial listener may claim a new profile.
+pub fn bind(home: &Path) -> io::Result<Listener> {
+    let name = pipe_name(&canonical_home(home)?)?;
+    let next = create(&name, true)?;
+    Ok(Listener { name, next })
+}
+
+fn create(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+    let security = descriptor()?;
+    let mut attributes = security.attributes();
+    // SAFETY: the descriptor and SECURITY_ATTRIBUTES live through CreateNamedPipeW.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        ServerOptions::new()
+            .first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .create_with_security_attributes_raw(name, (&raw mut attributes).cast())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Identity {
+    sid: String,
+    logon: (i32, u32),
+    session: u32,
+    elevated: bool,
+}
+
+fn identity(token: &OwnedHandle) -> io::Result<Identity> {
+    let mut stats = TOKEN_STATISTICS::default();
+    let mut session = 0u32;
+    let mut elevation = TOKEN_ELEVATION::default();
+    for (class, data, size) in [
+        (
+            TokenStatistics,
+            (&raw mut stats).cast(),
+            size_of_val(&stats),
+        ),
+        (
+            TokenSessionId,
+            (&raw mut session).cast(),
+            size_of_val(&session),
+        ),
+        (
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of_val(&elevation),
+        ),
+    ] {
+        let mut written = 0;
+        // SAFETY: each class is paired with a live, aligned buffer of its exact
+        // Win32 type and size. The token is open for TOKEN_QUERY throughout.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                class,
+                data,
+                size as u32,
+                &mut written,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if written as usize != size {
+            return Err(refused());
+        }
+    }
+    Ok(Identity {
+        sid: user_from_token(token, &mut [0u64; 16])?,
+        logon: (
+            stats.AuthenticationId.HighPart,
+            stats.AuthenticationId.LowPart,
+        ),
+        session,
+        elevated: elevation.TokenIsElevated != 0,
+    })
+}
+
+/// Keep the verified peer's process and token alive until this exchange ends.
+pub struct Peer {
+    pub pid: u32,
+    process: OwnedHandle,
+    _token: OwnedHandle,
+}
+
+impl Peer {
+    /// A process whose handle has been signalled has already exited.
+    pub fn is_alive(&self) -> bool {
+        // SAFETY: process is live as a handle with SYNCHRONIZE access.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+}
+
+fn peer(pipe: &impl AsRawHandle, server: bool) -> io::Result<Peer> {
+    let mut pid = 0;
+    let get_pid = if server {
+        GetNamedPipeServerProcessId
+    } else {
+        GetNamedPipeClientProcessId
+    };
+    // SAFETY: the connected pipe and the output buffer are live throughout.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { get_pid(pipe.as_raw_handle(), &mut pid) } == 0 || pid == 0 {
+        return Err(refused());
+    }
+    // SAFETY: OpenProcess validates the PID and returns an owned handle or null.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let raw: HANDLE = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if raw.is_null() {
+        return Err(refused());
+    }
+    // SAFETY: the non-null result above has a single owner.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let token = process_token(Some(process.as_raw_handle()))?;
+    if identity(&token)? != identity(&process_token(None)?)? {
+        return Err(refused());
+    }
+    let peer = Peer {
+        pid,
+        process,
+        _token: token,
+    };
+    if !peer.is_alive() {
+        return Err(refused());
+    }
+    Ok(peer)
+}
+
+/// Check the client before dispatching even a discovery request.
+pub fn verify_client(pipe: &NamedPipeServer) -> io::Result<Peer> {
+    peer(pipe, false)
+}
+
+/// A bounded reply and the verified server that sent it.
+pub struct Reply {
+    pub line: Vec<u8>,
+    pub server: Peer,
+}
+
+async fn exchange_inner(name: &str, request: &[u8]) -> io::Result<Reply> {
+    let mut pipe = loop {
+        match ClientOptions::new()
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(name)
+        {
+            Ok(pipe) => break pipe,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let server = peer(&pipe, true)?;
+    if !Current::read(&pipe)?.matches(&descriptor()?)? || !server.is_alive() {
+        return Err(refused());
+    }
+    pipe.write_all(request).await?;
+    let mut reply = Vec::new();
+    let mut reader = BufReader::new(pipe.take(65537));
+    reader.read_until(b'\n', &mut reply).await?;
+    if reply.len() > 65536 || !reply.ends_with(b"\n") {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Reply {
+        line: reply,
+        server,
+    })
+}
+
+/// One newline-framed request. Both the CLI and the desktop call this from
+/// synchronous code, sometimes on a thread already hosting a Tokio runtime.
+pub fn exchange(home: &Path, request: &[u8], timeout: Duration) -> io::Result<Reply> {
+    if request.len() > 65536 || !request.ends_with(b"\n") {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let name = pipe_name(&canonical_home(home)?)?;
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .spawn_scoped(scope, || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                rt.block_on(async {
+                    tokio::time::timeout(timeout, exchange_inner(&name, request))
+                        .await
+                        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+                })
+            })?
+            .join()
+            .map_err(|_| io::Error::other("the gateway control thread stopped"))?
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_names_are_profile_specific_and_match_the_upstream_normalisation() {
+        let plain = pipe_name(Path::new(r"C:\Users\Example\Agent")).unwrap();
+        assert_eq!(
+            plain,
+            pipe_name(Path::new(r"\\?\C:\USERS\EXAMPLE\Agent")).unwrap()
+        );
+        assert_ne!(
+            plain,
+            pipe_name(Path::new(r"C:\Users\Other\Agent")).unwrap()
+        );
+        assert!(check_drive(Path::new(r"\\host\share\Agent")).is_err());
+        assert!(check_drive(Path::new(r"\\?\UNC\host\share\Agent")).is_err());
+        assert!(check_drive(Path::new("relative")).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn both_ends_check_identity_and_the_listener_keeps_its_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut listener = bind(dir.path()).unwrap();
+        assert!(bind(dir.path()).is_err());
+        for _ in 0..12 {
+            let home = dir.path().to_path_buf();
+            let request = tokio::task::spawn_blocking(move || {
+                exchange(&home, b"identify\n", Duration::from_secs(3))
+            });
+            let mut server = tokio::time::timeout(Duration::from_secs(4), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+
+            let mut buf = [0; 9];
+            assert!(bind(dir.path()).is_err());
+            server.read_exact(&mut buf).await.unwrap();
+            assert_eq!(buf, *b"identify\n");
+            assert!(verify_client(&server).unwrap().is_alive());
+            server.write_all(b"ready\n").await.unwrap();
+            let reply = request.await.unwrap().unwrap();
+            assert_eq!(reply.line, b"ready\n");
+            assert_eq!(reply.server.pid, std::process::id());
+            server.disconnect().unwrap();
+        }
+    }
+}

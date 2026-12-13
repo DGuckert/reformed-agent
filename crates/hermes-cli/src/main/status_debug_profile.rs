@@ -389,7 +389,9 @@ fn collect_debug_report(cli: &Cli, lines: u32) -> Result<String, AgentError> {
         report.push_str(&format!(
             "- gateway_pid: {} (alive={})\n",
             pid,
-            gateway_pid_is_alive(pid)
+            gateway_record_is_live(cli, pid)
+                .map(|live| live.to_string())
+                .unwrap_or_else(|_| "unknown".to_string())
         ));
     } else {
         report.push_str("- gateway_pid: none\n");
