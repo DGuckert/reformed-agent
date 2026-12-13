@@ -12,10 +12,11 @@ use serde_json::Value;
 
 use crate::chat::{ChatEffect, ChatSnapshot, ChatState, SessionLifecycle, SubmitRejected};
 use crate::client::{self, Client, Event, Events, Notification, Options, Reply};
-use crate::engine::{self, AttachLoop, EngineState, GatewayOwnership, SharedProvider, Supervisor};
+use crate::engine::{self, AttachLoop, GatewayOwnership, SharedProvider, Supervisor};
 use crate::session_controls::SessionDefaultsPatch;
 
 mod dispatch;
+mod owned;
 mod recovery;
 mod shared;
 use dispatch::{random_prefix, to_chat_event, Dispatcher, OnLost};
@@ -211,91 +212,6 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// Starts the supervisor, gateway client and off-paint consumer for `config`.
-    pub fn start(config: engine::Config, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let (client, events) = Client::with_options(Options::default(), || {});
-        let state = Arc::new(Mutex::new(BridgeState::new(
-            Status::Starting,
-            MAX_NOTIFICATIONS,
-        )));
-        let client_slot = Arc::new(Mutex::new(Some(client)));
-        let waiters = Arc::new(Mutex::new(Vec::new()));
-        let dispatcher = Dispatcher {
-            state: Arc::clone(&state),
-            client: Arc::clone(&client_slot),
-            wake: Arc::clone(&wake),
-            waiters,
-        };
-
-        state.lock().unwrap().recovery_path = Some(config.home.join("desktop-interrupted.json"));
-        let sup_state = Arc::clone(&state);
-        let sup_client = Arc::clone(&client_slot);
-        let sup_wake = Arc::clone(&wake);
-        let supervisor = Supervisor::start(
-            config,
-            Arc::new(move |engine_state| {
-                let connect_target = {
-                    let mut guard = sup_state.lock().unwrap();
-                    if guard.shutting_down {
-                        return;
-                    }
-                    match engine_state {
-                        EngineState::Starting => {
-                            guard.status = Status::Starting;
-                            None
-                        }
-                        EngineState::Running(endpoint) => {
-                            guard.select_run(endpoint.run);
-                            guard.last_endpoint = Some((endpoint.addr, endpoint.token.clone()));
-                            Some((endpoint.addr, endpoint.token.clone(), endpoint.run))
-                        }
-                        EngineState::Restarting { retry_in, reason } => {
-                            guard.status = Status::Restarting {
-                                retry_in: *retry_in,
-                                reason: reason.clone(),
-                            };
-                            None
-                        }
-                        EngineState::Stopped { reason } => {
-                            guard.status = Status::Stopped {
-                                reason: reason.clone(),
-                            };
-                            None
-                        }
-                    }
-                };
-                if let Some((addr, token, run)) = connect_target {
-                    let active = sup_client.lock().unwrap().clone();
-                    if let (Some(client), Ok(token)) =
-                        (active, client::Token::new(token.expose().to_owned()))
-                    {
-                        client.connect(addr, token, run);
-                    }
-                }
-                (sup_wake)();
-            }),
-        );
-
-        let on_lost = supervisor.lost_notifier();
-        let consumer = spawn_consumer(
-            events,
-            Arc::clone(&state),
-            Arc::clone(&on_lost),
-            dispatcher.clone(),
-            wake,
-        );
-
-        Self {
-            state,
-            supervisor: Some(supervisor),
-            attach: None,
-            client: client_slot,
-            consumer: Some(consumer),
-            dispatcher,
-            on_lost: Some(on_lost),
-        }
-    }
-
     /// Attaches to an existing shared persistent gateway resolved by `provider`. Dropping this
     /// bridge closes only the desktop's WebSocket and reconnect loop; it never stops the gateway.
     pub fn attach_shared(
@@ -319,15 +235,35 @@ impl Bridge {
 
     /// A stopped bridge with no threads or child process, used when engine discovery fails.
     pub fn stopped(reason: String) -> Self {
-        let state = Arc::new(Mutex::new(BridgeState::new(
-            Status::Stopped { reason },
-            MAX_NOTIFICATIONS,
-        )));
-        let client = Arc::new(Mutex::new(None));
+        let state = BridgeState::new(Status::Stopped { reason }, MAX_NOTIFICATIONS);
+        Self::new(state, None, Arc::new(|| {}))
+    }
+
+    /// Headless constructor taking sole ownership of `(Client, Events)` for deterministic tests
+    /// of run attribution, stale-reply filtering, backpressure, chat lifecycle and reconnect.
+    pub fn from_client(
+        client: Client,
+        events: Events,
+        max_notifications: usize,
+        on_lost: OnLost,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let state = BridgeState::new(Status::Starting, max_notifications);
+        Self::new(state, Some(client), wake).with_consumer(events, on_lost)
+    }
+
+    fn for_gateway(state: BridgeState, wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Events) {
+        let (client, events) = Client::with_options(Options::default(), || {});
+        (Self::new(state, Some(client), wake), events)
+    }
+
+    fn new(state: BridgeState, client: Option<Client>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let state = Arc::new(Mutex::new(state));
+        let client = Arc::new(Mutex::new(client));
         let dispatcher = Dispatcher {
             state: Arc::clone(&state),
             client: Arc::clone(&client),
-            wake: Arc::new(|| {}),
+            wake,
             waiters: Arc::new(Mutex::new(Vec::new())),
         };
         Self {
@@ -341,42 +277,16 @@ impl Bridge {
         }
     }
 
-    /// Headless constructor taking sole ownership of `(Client, Events)` for deterministic tests
-    /// of run attribution, stale-reply filtering, backpressure, chat lifecycle and reconnect.
-    pub fn from_client(
-        client: Client,
-        events: Events,
-        max_notifications: usize,
-        on_lost: OnLost,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Self {
-        let state = Arc::new(Mutex::new(BridgeState::new(
-            Status::Starting,
-            max_notifications,
-        )));
-        let client_slot = Arc::new(Mutex::new(Some(client)));
-        let dispatcher = Dispatcher {
-            state: Arc::clone(&state),
-            client: Arc::clone(&client_slot),
-            wake: Arc::clone(&wake),
-            waiters: Arc::new(Mutex::new(Vec::new())),
-        };
-        let consumer = spawn_consumer(
+    fn with_consumer(mut self, events: Events, on_lost: OnLost) -> Self {
+        self.consumer = Some(spawn_consumer(
             events,
-            Arc::clone(&state),
+            Arc::clone(&self.state),
             Arc::clone(&on_lost),
-            dispatcher.clone(),
-            wake,
-        );
-        Self {
-            state,
-            supervisor: None,
-            attach: None,
-            client: client_slot,
-            consumer: Some(consumer),
-            dispatcher,
-            on_lost: Some(on_lost),
-        }
+            self.dispatcher.clone(),
+            Arc::clone(&self.dispatcher.wake),
+        ));
+        self.on_lost = Some(on_lost);
+        self
     }
 
     /// Selects `run` as the active run, resetting status to `Starting` and clearing notifications
@@ -582,6 +492,18 @@ impl Bridge {
     /// Drains all currently retained notifications in FIFO order.
     pub fn take_notifications(&self) -> Vec<Notification> {
         self.state.lock().unwrap().notifications.drain(..).collect()
+    }
+}
+
+impl Dispatcher {
+    fn connect_and_wake(&self, target: Option<(SocketAddr, client::Token, u64)>) {
+        if let Some((addr, token, run)) = target {
+            let active = self.client.lock().unwrap().clone();
+            if let Some(client) = active {
+                client.connect(addr, token, run);
+            }
+        }
+        (self.wake)();
     }
 }
 

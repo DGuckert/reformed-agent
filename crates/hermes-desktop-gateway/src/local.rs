@@ -866,7 +866,7 @@ enum Discovery {
 /// answer until `timeout` passes (upstream `ensure_gateway_runtime`). The command runs
 /// in its own process group with no stdin. Unix appends the output to the profile's
 /// `logs/gateway-stdio.log`. Windows detaches all 3 standard streams.
-pub fn ensure(home: &Path, timeout: Duration, mut command: Command) -> Verdict {
+pub fn ensure(home: &Path, timeout: Duration, command: Command) -> Verdict {
     // A timeout past what an Instant holds waits a year instead.
     let deadline = Instant::now()
         .checked_add(timeout)
@@ -888,6 +888,10 @@ pub fn ensure(home: &Path, timeout: Duration, mut command: Command) -> Verdict {
             )),
         );
     }
+    wait_for_runtime(&home, deadline, command)
+}
+
+fn wait_for_runtime(home: &Path, deadline: Instant, mut command: Command) -> Verdict {
     let mut started: Option<Started> = None;
     let mut delay = Duration::from_millis(25);
     loop {
@@ -897,13 +901,13 @@ pub fn ensure(home: &Path, timeout: Duration, mut command: Command) -> Verdict {
             .as_mut()
             .and_then(|started| started.child.try_wait().ok().flatten());
         #[cfg(unix)]
-        let discovery = discover(&home);
+        let discovery = discover(home);
         #[cfg(windows)]
-        let discovery = discover(&home, deadline.saturating_duration_since(Instant::now()));
+        let discovery = discover(home, deadline.saturating_duration_since(Instant::now()));
         match discovery {
             Discovery::Found(verdict) => return verdict,
             Discovery::Starting => {}
-            Discovery::Absent if started.is_none() => match spawn(&home, &mut command) {
+            Discovery::Absent if started.is_none() => match spawn(home, &mut command) {
                 Ok(child) => started = Some(child),
                 Err(e) => {
                     return Verdict::refused(

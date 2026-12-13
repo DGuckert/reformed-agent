@@ -68,6 +68,8 @@ mod pty_unix;
 #[cfg(all(test, unix))]
 mod pty_unix_tests;
 mod relay;
+#[cfg(test)]
+mod resume_tests;
 mod session;
 mod session_list;
 mod setup_status;
@@ -1529,6 +1531,32 @@ impl Turn {
         }
     }
 
+    // Keep the prompt and any reply already streamed, even on failure. The
+    // caller holds the publication lock until the terminal event is recorded.
+    async fn save_failed_turn(
+        &self,
+        mut transcript: Vec<Message>,
+        model: String,
+        partial: String,
+        error: String,
+    ) -> String {
+        if !partial.is_empty() {
+            transcript.push(Message::assistant(partial));
+        }
+        let id = self.id.clone();
+        let saved = self
+            .chat
+            .write_store(move |store| {
+                store.persist_session(&id, &transcript, Some(&model), Some("desktop"), None, None)
+            })
+            .await
+            .and_then(|saved| saved.map_err(|e| e.to_string()));
+        match saved {
+            Ok(()) => error,
+            Err(e) => format!("{error} (the prompt was not saved: {e})"),
+        }
+    }
+
     /// Runs the turn; returns the reply and a warning when it could not be saved.
     async fn ask<'a>(
         &self,
@@ -1585,31 +1613,10 @@ impl Turn {
         let mut result = match answered {
             Ok(result) => result,
             Err(error) => {
-                // As upstream keeps the user's row once a prompt is admitted, a failed turn
-                // keeps the prompt and what streamed, for the transcript and the next turn.
                 let partial = session.streamed_text();
-                if !partial.is_empty() {
-                    transcript.push(Message::assistant(partial));
-                }
-                let (id, model) = (self.id.clone(), model.clone());
-                let saved = self
-                    .chat
-                    .write_store(move |store| {
-                        store.persist_session(
-                            &id,
-                            &transcript,
-                            Some(&model),
-                            Some("desktop"),
-                            None,
-                            None,
-                        )
-                    })
-                    .await
-                    .and_then(|saved| saved.map_err(|e| e.to_string()));
-                return Err(match saved {
-                    Ok(()) => error,
-                    Err(e) => format!("{error} (the prompt was not saved: {e})"),
-                });
+                return Err(self
+                    .save_failed_turn(transcript, model, partial, error)
+                    .await);
             }
         };
         if sent_images {
@@ -2245,6 +2252,21 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.0, IMAGE_WRITE_FAILED);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_waits_for_a_failed_turn_to_publish_its_partial_reply() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = chat_in(home.path());
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+        let (canon_tx, _canonical) = tokio::sync::mpsc::unbounded_channel();
+        let canon_conn = Conn::new(2, canon_tx, true);
+        let id = chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let session = chat.lock_sessions().get(&id).cloned().unwrap();
 
         // Partial streamed text is persisted on a failed turn.
         session.publish(
@@ -2258,18 +2280,12 @@ mod tests {
             .await
             .is_err());
         let saved = chat.history(&id).unwrap().unwrap();
-        assert!(
-            saved
+        for (role, text) in [("user", "hello"), ("assistant", "partial")] {
+            let rows = saved
                 .iter()
-                .any(|m| m["role"] == "user" && m["content"] == "hello"),
-            "user message not persisted: {saved:?}"
-        );
-        assert!(
-            saved
-                .iter()
-                .any(|m| m["role"] == "assistant" && m["content"] == "partial"),
-            "partial assistant message not persisted: {saved:?}"
-        );
+                .filter(|m| m["role"] == role && m["content"] == text);
+            assert_eq!(rows.count(), 1, "{saved:?}");
+        }
 
         // Force a resume after the database write but before the final event.
         // Reading these rows with the previous cursor would replay the reply.

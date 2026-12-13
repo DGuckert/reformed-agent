@@ -384,18 +384,7 @@ fn collect_debug_report(cli: &Cli, lines: u32) -> Result<String, AgentError> {
             svc.replace('\n', " | ")
         ));
     }
-    let pid_path = gateway_pid_path_for_cli(cli);
-    if let Some(pid) = read_gateway_pid(&pid_path) {
-        report.push_str(&format!(
-            "- gateway_pid: {} (alive={})\n",
-            pid,
-            gateway_record_is_live(cli, pid)
-                .map(|live| live.to_string())
-                .unwrap_or_else(|_| "unknown".to_string())
-        ));
-    } else {
-        report.push_str("- gateway_pid: none\n");
-    }
+    append_gateway_pid_debug(&mut report, cli);
     if let Ok(cfg) = load_config(cli.config_dir.as_deref()) {
         report.push_str("\n## Config Summary\n");
         report.push_str(&format!(

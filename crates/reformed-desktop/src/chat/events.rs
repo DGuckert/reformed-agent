@@ -266,50 +266,55 @@ impl ChatState {
                 if let Some(aid) = admission_id {
                     push_bounded(&mut self.completed_admissions, aid);
                 }
-                let limit = self.max_message_bytes;
+                if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
+                    self.active_assistant_id = None;
+                }
                 if status == "complete" {
-                    let msg = self.ensure_assistant_message(&msg_id);
-                    if !text.is_empty() {
-                        msg.content = bound_text(&text, limit);
-                    }
-                    msg.status = MessageStatus::Complete;
-                    if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
-                        self.active_assistant_id = None;
-                    }
-                    if settles_active {
-                        self.submit = SubmitState::Idle;
-                        self.last_error = None;
-                        if error.as_deref() == Some("reply_not_saved") {
-                            self.warn_unsaved_reply(!text.is_empty());
-                        }
-                    }
+                    self.complete_reply(&msg_id, &text, error.as_deref(), settles_active);
                 } else {
-                    if let Some(msg) = self.transcript.iter_mut().find(|m| m.id == msg_id) {
-                        if !text.is_empty() {
-                            msg.content = bound_text(&text, limit);
-                        }
-                        msg.status = MessageStatus::Failed;
-                    }
                     let reason = error.unwrap_or_else(|| format!("Turn ended with {status}."));
-                    let err_id = self.alloc_id("err");
-                    self.push_message(ChatMessage {
-                        id: err_id,
-                        role: Role::Error,
-                        content: reason.clone(),
-                        status: MessageStatus::Failed,
-                    });
-                    if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
-                        self.active_assistant_id = None;
-                    }
-                    if settles_active
-                        || (!already_closed && matches!(self.submit, SubmitState::Idle))
-                    {
-                        self.last_error = Some(reason.clone());
-                        self.submit = SubmitState::Failed { reason };
-                    }
+                    let show_failure = settles_active
+                        || (!already_closed && matches!(self.submit, SubmitState::Idle));
+                    self.fail_reply(&msg_id, &text, reason, show_failure);
                 }
             }
             GatewayEventKind::Other => {}
+        }
+    }
+
+    fn complete_reply(&mut self, id: &str, text: &str, error: Option<&str>, settles_active: bool) {
+        let limit = self.max_message_bytes;
+        let message = self.ensure_assistant_message(id);
+        if !text.is_empty() {
+            message.content = bound_text(text, limit);
+        }
+        message.status = MessageStatus::Complete;
+        if settles_active {
+            self.submit = SubmitState::Idle;
+            self.last_error = None;
+            if error == Some("reply_not_saved") {
+                self.warn_unsaved_reply(!text.is_empty());
+            }
+        }
+    }
+
+    fn fail_reply(&mut self, id: &str, text: &str, reason: String, show_failure: bool) {
+        if let Some(message) = self.transcript.iter_mut().find(|m| m.id == id) {
+            if !text.is_empty() {
+                message.content = bound_text(text, self.max_message_bytes);
+            }
+            message.status = MessageStatus::Failed;
+        }
+        let err_id = self.alloc_id("err");
+        self.push_message(ChatMessage {
+            id: err_id,
+            role: Role::Error,
+            content: reason.clone(),
+            status: MessageStatus::Failed,
+        });
+        if show_failure {
+            self.last_error = Some(reason.clone());
+            self.submit = SubmitState::Failed { reason };
         }
     }
 
@@ -319,43 +324,27 @@ impl ChatState {
             || self.prior_admissions.iter().any(|c| c == aid)
     }
 
-    fn completion_owns_active(&self, event_admission_id: Option<&str>) -> bool {
-        match &self.submit {
-            SubmitState::Streaming {
-                admission_id: Some(bound),
-                ..
-            } => event_admission_id == Some(bound.as_str()),
-            SubmitState::Streaming {
-                admission_id: None, ..
-            } => event_admission_id.is_none_or(|aid| !self.is_non_promotable(aid)),
-            SubmitState::Idle
-            | SubmitState::Submitting { .. }
-            | SubmitState::Uncertain { .. }
-            | SubmitState::Failed { .. } => false,
+    fn admission_matches(&self, bound: Option<&str>, event_id: Option<&str>) -> bool {
+        match bound {
+            Some(id) => event_id == Some(id),
+            None => event_id.is_none_or(|id| !self.is_non_promotable(id)),
         }
     }
 
-    fn promote_pending_submission(&mut self, event_admission_id: Option<&str>) -> bool {
-        let promoted = match &self.submit {
+    fn completion_owns_active(&self, event_id: Option<&str>) -> bool {
+        matches!(&self.submit, SubmitState::Streaming { admission_id, .. }
+            if self.admission_matches(admission_id.as_deref(), event_id))
+    }
+
+    fn promote_pending_submission(&mut self, event_id: Option<&str>) -> bool {
+        let (op_id, session_id, epoch, prompt, bound) = match &self.submit {
             SubmitState::Submitting {
                 op_id,
                 session_id,
                 epoch,
                 prompt,
                 ..
-            } => {
-                if event_admission_id.is_some_and(|aid| self.is_non_promotable(aid)) {
-                    None
-                } else {
-                    Some((
-                        op_id.clone(),
-                        session_id.clone(),
-                        epoch.clone(),
-                        prompt.clone(),
-                        event_admission_id.map(str::to_owned),
-                    ))
-                }
-            }
+            } => (op_id, session_id, epoch, prompt, None),
             SubmitState::Uncertain {
                 op_id,
                 session_id,
@@ -364,41 +353,32 @@ impl ChatState {
                 admission_id,
                 ..
             } => {
-                let matches_bound = match admission_id.as_deref() {
-                    // With no matching record on reopen, an unrelated event
-                    // cannot resolve the missing submission.
-                    None if prompt.is_empty() => false,
-                    Some(bound) => event_admission_id == Some(bound),
-                    None => event_admission_id.is_none_or(|aid| !self.is_non_promotable(aid)),
-                };
-                matches_bound.then(|| {
-                    (
-                        op_id.clone(),
-                        session_id.clone(),
-                        epoch.clone(),
-                        prompt.clone(),
-                        admission_id
-                            .clone()
-                            .or_else(|| event_admission_id.map(str::to_owned)),
-                    )
-                })
+                // A missing recovery record cannot be resolved by an unrelated event.
+                if admission_id.is_none() && prompt.is_empty() {
+                    return false;
+                }
+                (op_id, session_id, epoch, prompt, admission_id.as_deref())
             }
-            _ => None,
+            _ => return false,
         };
-        if let Some((op_id, session_id, epoch, prompt, admission_id)) = promoted {
-            self.confirm_submitted_prompt(&op_id, &prompt);
-            self.submit = SubmitState::Streaming {
-                op_id,
-                run: self.active_run,
-                session_id,
-                epoch,
-                prompt,
-                admission_id,
-            };
-            true
-        } else {
-            false
+        if !self.admission_matches(bound, event_id) {
+            return false;
         }
+        let op_id = op_id.clone();
+        let session_id = session_id.clone();
+        let epoch = epoch.clone();
+        let prompt = prompt.clone();
+        let admission_id = bound.or(event_id).map(str::to_owned);
+        self.confirm_submitted_prompt(&op_id, &prompt);
+        self.submit = SubmitState::Streaming {
+            op_id,
+            run: self.active_run,
+            session_id,
+            epoch,
+            prompt,
+            admission_id,
+        };
+        true
     }
 
     fn confirm_submitted_prompt(&mut self, op_id: &str, prompt: &str) {
