@@ -142,6 +142,47 @@ fn a_message_search_rejects_the_wrong_mode_and_resumes_past_non_matching_chats()
 }
 
 #[test]
+fn empty_message_results_offer_the_next_group_and_explain_skipped_messages() {
+    use egui_kittest::{kittest::Queryable, Harness};
+
+    let mut state = AppState {
+        screen: Screen::Chats,
+        ..Default::default()
+    };
+    state.chats.query = "ferry".into();
+    state.chats.search_messages = true;
+    let first = page(
+        json!({"chat_view":"active", "projects":[], "search_messages":true,
+        "sessions":[], "next_offset":30, "next_cursor":["2026","b"]}),
+    );
+    state.chats.load(0, first).unwrap();
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(show, state);
+    h.run();
+    let more = "No matches in this group. Search older chats to continue.";
+    let partial = "Some messages could not be searched.";
+    h.get_by_label(more);
+    assert!(h.query_by_label(partial).is_none());
+    h.get_by_label("Search older chats").click();
+    h.step();
+    assert_eq!(h.state_mut().take_actions(), [UiAction::ListChats(30)]);
+
+    let last = page(
+        json!({"chat_view":"active", "sessions":[], "search_messages":true,
+        "search_incomplete":true}),
+    );
+    h.state_mut().chats.load(30, last).unwrap();
+    h.run();
+    h.get_by_label(partial);
+    assert!(h.query_by_label(more).is_none());
+    assert!(h.query_by_label("Search older chats").is_none());
+    assert!(h
+        .query_by_label("No chats match. Clear the search or choose another project.")
+        .is_none());
+}
+
+#[test]
 fn older_replies_require_the_same_chat_and_a_decreasing_cursor() {
     let mut chats = Chats::default();
     let cursor = |id| (id, "f".repeat(64));
