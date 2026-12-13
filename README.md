@@ -131,6 +131,9 @@ Closing the window stops that engine. When you reopen the same profile, the
 app warns you about an interrupted turn. Check whether any tools ran before
 choosing **Dismiss**. The app does not resend the prompt.
 
+On first use, open the desktop without `--attach-gateway`, then close it.
+The desktop creates its profile folder if it is missing.
+
 To let a turn continue, start a shared gateway for an existing profile and
 open the desktop with `--attach-gateway`. On Windows, use matching builds of
 both executables. The v0.23.0 and v0.23.1 installers predate Windows attachment.
@@ -336,9 +339,10 @@ reformed gateway run
 ```
 
 On Windows, Linux and macOS, `reformed gateway run` also serves the local
-desktop over loopback. Run `reformed gateway ensure --json` to start the
-gateway if needed. It serves one profile and issues a fresh one-use ticket
-for each connection. See [how to keep a turn running](#keep-a-turn-running-after-closing-the-window).
+desktop over loopback. For an existing profile, run
+`reformed gateway ensure --json` to start the gateway if needed. It serves
+one profile and issues a fresh one-use ticket for each connection. See
+[how to keep a turn running](#keep-a-turn-running-after-closing-the-window).
 
 On Windows the control channel is a local named pipe. Use a local profile
 directory and run both programs under the same Windows sign-in and elevation.

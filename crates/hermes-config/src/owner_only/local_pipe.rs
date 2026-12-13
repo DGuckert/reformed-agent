@@ -386,6 +386,66 @@ mod tests {
     }
 
     #[test]
+    fn invalid_request_frames_and_non_directories_never_open_a_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ordinary-file");
+        std::fs::write(&file, b"untouched").unwrap();
+        for data in [b"missing terminator".to_vec(), vec![b'\n'; MAX_LINE + 1]] {
+            let err = exchange(&file, &data, Duration::from_secs(2))
+                .err()
+                .unwrap();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+        let err = exchange(&file, b"identify\n", Duration::from_secs(2))
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::NotADirectory);
+        assert_eq!(std::fs::read(file).unwrap(), b"untouched");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn frames_include_the_terminator_in_the_limit_and_reject_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut listener = bind(dir.path()).unwrap();
+        for size in [MAX_LINE, MAX_LINE + 1] {
+            let home = dir.path().to_owned();
+            let task = tokio::task::spawn_blocking(move || {
+                let mut request = vec![b'a'; MAX_LINE];
+                request[MAX_LINE - 1] = b'\n';
+                exchange(&home, &request, Duration::from_secs(5))
+            });
+            let mut stream = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut request = vec![0; MAX_LINE];
+            stream.read_exact(&mut request).await.unwrap();
+            assert_eq!(request.last(), Some(&b'\n'));
+            let mut bytes = vec![b'b'; size];
+            bytes[size - 1] = b'\n';
+            stream.write_all(&bytes).await.unwrap();
+            let result = task.await.unwrap();
+            if size == MAX_LINE {
+                assert_eq!(result.unwrap().line, bytes);
+            } else {
+                assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn busy_listener_stops_retrying_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let _listener = bind(dir.path()).unwrap();
+        let name = pipe_name(&canonical_home(dir.path()).unwrap()).unwrap();
+        let _occupied = ClientOptions::new().open(name).unwrap();
+        let err = exchange(dir.path(), b"identify\n", Duration::from_millis(80))
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
     fn discovery_requires_private_atomic_records_before_attaching() {
         use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
         for flags in [0, FILE_PERSISTENT_ACLS, FILE_SUPPORTS_HARD_LINKS] {

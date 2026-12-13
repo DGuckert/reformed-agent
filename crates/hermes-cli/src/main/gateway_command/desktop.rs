@@ -1,6 +1,6 @@
 /// `reformed gateway ensure`: print the verdict for the home's local desktop runtime, starting a
 /// detached `gateway run` when none answers, and exit with upstream's code for it.
-fn run_gateway_ensure(timeout: &str) -> ! {
+fn run_gateway_ensure(timeout: &str) -> ExitCode {
     const INVALID: &str =
         r#"{"endpoint":null,"reason_code":"invalid_invocation","state":"inaccessible"}"#;
     let timeout = timeout
@@ -14,7 +14,8 @@ fn run_gateway_ensure(timeout: &str) -> ! {
     };
     println!("{line}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    std::process::exit(code)
+    // Return through the runtime thread so it can finish cleanup on every verdict.
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
 // The ensure process exits immediately after printing its verdict. Do not let

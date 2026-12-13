@@ -427,6 +427,7 @@ jobs:
           cargo llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # This test builds the matching CLI for the real desktop close and reopen tests.
+          $env:REFORMED_TEST_REQUIRE_ENSURE_PROFILE = '1'
           cargo llvm-cov --locked --no-report -p hermes-cli --test gateway_windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
@@ -498,6 +499,11 @@ jobs:
                 'a_start_takes_over_only_records_that_stopped_processes_left',
                 'windows_reaps_a_running_bridge_child'
               )
+            },
+            @{
+              pkg = 'hermes-cli'
+              bin = 'reformed'
+              filters = @('gateway_pid_repair_tests', 'gateway_service_cov_tests')
             },
             @{
               pkg = 'hermes-cli'
@@ -579,7 +585,9 @@ jobs:
             # Some CLI and tool tests temporarily select a synthetic user profile.
             $features = @()
             if ($suite.features) { $features = @('--features', $suite.features) }
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features --lib -- --test-threads=1 @($suite.filters)
+            $target = @('--lib')
+            if ($suite.bin) { $target = @('--bin', $suite.bin) }
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
             $rc = $LASTEXITCODE
             $out | Write-Host
             if ($rc -ne 0) { exit $rc }

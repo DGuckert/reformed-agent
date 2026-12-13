@@ -240,6 +240,74 @@ mod tests {
             .unwrap();
     }
 
+    async fn answer_once(listener: &mut Listener, verb: &str, reply: Value) {
+        let mut stream = tokio::time::timeout(CONTROL_TIMEOUT, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["verb"], verb);
+        stream
+            .write_all(format!("{reply}\n").as_bytes())
+            .await
+            .unwrap();
+        // Wait for the client to consume this response before dropping the pipe.
+        let _ = tokio::time::timeout(CONTROL_TIMEOUT, stream.read_u8())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rejects_mismatched_identity_and_unacknowledged_shutdown() {
+        let root = tempfile::tempdir().unwrap();
+        let home = resolve_home(root.path()).unwrap();
+        let mut listener = local_pipe::bind(&home).unwrap();
+        let pid = std::process::id();
+        let ready = json!({
+            "ok": true, "protocol": 1, "id": 1,
+            "result": {
+                "pid": pid, "hermes_home": home, "runtime_protocol": 1,
+                "served_profiles": [{"home": home, "profile_id": home}],
+                "state": "ready", "capabilities": [CAPABILITY], "authority_epoch": 1,
+                "instance_id": "test", "api_origin": "http://127.0.0.1:9000", "supervisor": "none"
+            }
+        });
+        for (key, value) in [("pid", json!(0)), ("hermes_home", json!("wrong"))] {
+            let mut invalid = ready.clone();
+            invalid["result"][key] = value;
+            let location = home.clone();
+            let status = tokio::task::spawn_blocking(move || running_pid(&location));
+            answer_once(&mut listener, "identify", invalid).await;
+            assert_eq!(
+                status.await.unwrap().unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+
+        let location = home.clone();
+        let stop = tokio::spawn(async move { request_shutdown(&location).await });
+        answer_once(&mut listener, "identify", ready).await;
+        answer_once(
+            &mut listener,
+            "stop",
+            json!({
+                "protocol": 1, "id": 1, "ok": true, "result": {"stopping": false}
+            }),
+        )
+        .await;
+        let err = stop.await.unwrap().unwrap_err();
+        assert_eq!(err.to_string(), "gateway did not acknowledge shutdown");
+        let file = home.join("file");
+        std::fs::write(&file, b"file").unwrap();
+        assert!(running_pid(&file).is_err());
+        assert!(request_shutdown(&file).await.is_err());
+    }
+
     #[tokio::test]
     async fn a_missing_home_has_no_owner_to_stop() {
         let root = tempfile::tempdir().unwrap();

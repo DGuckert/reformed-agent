@@ -72,6 +72,7 @@ fn apply_route_autotune_env_overrides(cli: &Cli) -> Vec<String> {
     applied
 }
 
+#[cfg(any(not(windows), test))]
 fn read_gateway_pid(path: &Path) -> Option<u32> {
     parse_gateway_pid(&std::fs::read_to_string(path).ok()?)
 }
