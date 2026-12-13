@@ -39,6 +39,9 @@ async fn serve(mut ws: Ws, legacy: bool) {
         let request: Value = serde_json::from_str(&text).unwrap();
         let id = &request["id"];
         let p = &request["params"];
+        if request["method"] == "session.list" {
+            assert!(p["catalogue"].get("search_messages").is_none());
+        }
         let response = match request["method"].as_str().unwrap() {
             "session.create" => rpc_reply(id, json!({"session_id":"current"})),
             "session.list" if p["offset"] == 1 => {
@@ -154,6 +157,7 @@ fn legacy_search_filters_loaded_rows_and_keeps_working_after_a_refused_action() 
     visible(&mut h, "Open Red");
     assert!(h.query_by_label("Pinned").is_none());
     assert!(h.query_by_label("Archived").is_none());
+    assert!(h.query_by_label("Find including messages").is_none());
     assert!(h.query_by_label("Pin Red").is_none());
     type_field(&mut h, "Search", "BLue");
     visible(&mut h, "No matches in the loaded chats.");

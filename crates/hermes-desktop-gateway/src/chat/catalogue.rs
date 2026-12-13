@@ -26,6 +26,8 @@ type Cursor = (String, String);
 struct Browse {
     #[serde(default)]
     query: String,
+    #[serde(default)]
+    search_messages: bool,
     // None means all projects, the empty string means unassigned.
     project: Option<String>,
     after_project: Option<String>,
@@ -93,6 +95,8 @@ pub(super) async fn list(
         },
     };
     if browse.query.chars().count() > 128
+        || (browse.search_messages
+            && (view.is_none() || browse.query.trim().is_empty() || browse.after_project.is_some()))
         || browse.before.is_some() != (offset != 0)
         || offset.checked_add(limit).is_none()
         || (browse.after_project.is_some() && offset != 0)
@@ -123,6 +127,8 @@ pub(super) async fn list(
         let mut out = json!({});
         if let Some(name) = view {
             out["chat_view"] = name.into();
+            // Acknowledge the mode even on an empty browser page.
+            out["search_messages"] = browse.search_messages.into();
         }
         if !store.db_path().try_exists().map_err(failed)? {
             out["sessions"] = json!([]);
@@ -144,11 +150,13 @@ pub(super) async fn list(
             out["next_project"] = json!(more);
         }
         if browse.after_project.is_none() {
-            let (sessions, next) =
-                matches(&tx, allowed.as_deref(), browse, view, limit).map_err(failed)?;
-            out["sessions"] = Value::Array(sessions);
-            out["next_offset"] = json!(next.as_ref().map(|_| offset + limit));
-            out["next_cursor"] = json!(next);
+            let page = matches(&tx, allowed.as_deref(), browse, view, limit).map_err(failed)?;
+            out["sessions"] = Value::Array(page.sessions);
+            out["next_offset"] = json!(page.next.as_ref().map(|_| offset + limit));
+            out["next_cursor"] = json!(page.next);
+            if page.incomplete {
+                out["search_incomplete"] = true.into();
+            }
         }
         Ok(out)
     })
@@ -184,13 +192,52 @@ fn names(
     Ok((names, None))
 }
 
+#[derive(Default)]
+struct Matches {
+    sessions: Vec<Value>,
+    next: Option<Cursor>,
+    incomplete: bool,
+}
+
+// Cap both text and short rows per request. Charge at least 1 KiB for each
+// message so even a history of empty replies is bounded to 16,384 rows.
+const SEARCH_BYTES: usize = 16 * 1024 * 1024;
+const SEARCH_TEXT: &str =
+    "SELECT CASE WHEN octet_length(content) > ?2 THEN NULL ELSE COALESCE(content,'') END
+     FROM messages WHERE session_id=?1 AND active=1 AND role IN ('user','assistant')
+     ORDER BY id DESC";
+
+// None means the remainder of this chat did not fit. Read only the same
+// roles and content as history(), never tool arguments or reasoning.
+fn message_match(
+    stmt: &mut rusqlite::Statement<'_>,
+    id: &str,
+    query: &str,
+    left: &mut usize,
+) -> rusqlite::Result<Option<bool>> {
+    let mut rows = stmt.query(params![id, *left as i64])?;
+    while let Some(row) = rows.next()? {
+        let Ok(text) = row.get_ref(0)?.as_str() else {
+            return Ok(None);
+        };
+        let Some(remaining) = left.checked_sub(text.len().max(1024)) else {
+            return Ok(None);
+        };
+        *left = remaining;
+        if text.to_lowercase().contains(query) {
+            return Ok(Some(true));
+        }
+    }
+    Ok(Some(false))
+}
+
 fn matches(
     db: &Connection,
     allowed: Option<&str>,
     browse: Browse,
     view: Option<&str>,
     limit: usize,
-) -> rusqlite::Result<(Vec<Value>, Option<Cursor>)> {
+) -> rusqlite::Result<Matches> {
     let mut stmt = db.prepare(&format!(
         "SELECT s.id, s.title, s.platform, s.created_at, s.updated_at, s.message_count,
                 (SELECT substr(ltrim(m.content, ' ' || char(9,10,13)),1,?3)
@@ -214,8 +261,12 @@ fn matches(
         browse.before.as_ref().map(|v| &v.1),
         view
     ])?;
-    let mut sessions = Vec::new();
-    let mut next = None;
+    let mut page = Matches::default();
+    let mut left = SEARCH_BYTES;
+    let mut messages = browse
+        .search_messages
+        .then(|| db.prepare(SEARCH_TEXT))
+        .transpose()?;
     while let Some(row) = rows.next()? {
         let Some(mut item) = SessionListing::try_from(row).ok().and_then(entry) else {
             continue;
@@ -223,6 +274,7 @@ fn matches(
         let project: Option<String> = row.get(7)?;
         item["project"] = json!(project.filter(|name| valid_name(name)).unwrap_or_default());
         item["session_instance"] = row.get::<_, String>(8)?.into();
+        let cursor = || -> rusqlite::Result<Cursor> { Ok((row.get(3)?, row.get(0)?)) };
         // Compare the visible preview. Use Unicode lowercase and literal
         // punctuation, including SQL wildcard characters such as % and _.
         if !query.is_empty()
@@ -234,10 +286,31 @@ fn matches(
                         .is_some_and(|text| text.to_lowercase().contains(&query))
                 })
         {
-            continue;
+            let Some(scan) = messages.as_mut() else {
+                continue;
+            };
+            match message_match(scan, &row.get::<_, String>(0)?, &query, &mut left)? {
+                Some(true) => item["message_match"] = true.into(),
+                Some(false) => {
+                    page.next = Some(cursor()?);
+                    continue;
+                }
+                // Retry this chat with a fresh budget on the next page. If
+                // it alone is too large, report the gap and advance past it.
+                None => {
+                    if page.next.is_none() {
+                        page.incomplete = true;
+                        let skipped = cursor()?;
+                        if rows.next()?.is_some() {
+                            page.next = Some(skipped);
+                        }
+                    }
+                    return Ok(page);
+                }
+            }
         }
-        if sessions.len() == limit {
-            return Ok((sessions, next));
+        if page.sessions.len() == limit {
+            return Ok(page);
         }
         if view.is_some() {
             item["organisation"] = json!({
@@ -246,12 +319,13 @@ fn matches(
                 "revision":row.get::<_, i64>(11)?,
             });
         }
-        sessions.push(item);
-        if sessions.len() == limit {
-            next = Some((row.get(3)?, row.get(0)?));
+        page.sessions.push(item);
+        if messages.is_some() || page.sessions.len() == limit {
+            page.next = Some(cursor()?);
         }
     }
-    Ok((sessions, None))
+    page.next = None;
+    Ok(page)
 }
 
 const EDITABLE: &str = "WHERE id=?1 AND desktop_instance=?2

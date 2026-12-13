@@ -59,6 +59,13 @@ pub(super) fn search(ui: &mut Ui, state: &mut AppState) {
         && !chats.busy
         && (ui.button("Find").clicked()
             || input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+    let messages = chats.page.search_messages.is_some()
+        && ui
+            .add_enabled(
+                !chats.busy && !chats.filter.trim().is_empty(),
+                egui::Button::new("Find including messages"),
+            )
+            .clicked();
     let clear = (!chats.filter.is_empty() || !chats.query.is_empty())
         && ui
             .add_enabled(!chats.busy, egui::Button::new("Clear"))
@@ -66,7 +73,8 @@ pub(super) fn search(ui: &mut Ui, state: &mut AppState) {
     if clear {
         chats.filter.clear();
     }
-    if global && (find || clear) {
+    if (global || chats.search_messages) && (find || messages || clear) {
+        chats.search_messages = messages;
         chats.query = chats.filter.trim().to_owned();
         reload(state);
     }
@@ -74,6 +82,7 @@ pub(super) fn search(ui: &mut Ui, state: &mut AppState) {
 
 fn reload(state: &mut AppState) {
     state.chats.page.sessions.clear();
+    state.chats.page.search_incomplete = false;
     state.chats.page.next_offset = None;
     state.chats.page.next_cursor = None;
     state.actions.push(UiAction::ListChats(0));

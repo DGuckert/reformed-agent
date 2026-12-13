@@ -34,6 +34,8 @@ pub(crate) struct Entry {
     #[serde(default)]
     project: String,
     organisation: Option<Organisation>,
+    #[serde(default)]
+    message_match: bool,
 }
 
 impl Entry {
@@ -68,6 +70,9 @@ impl Entry {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct Page {
     chat_view: Option<View>,
+    search_messages: Option<bool>,
+    #[serde(default)]
+    search_incomplete: bool,
     pub sessions: Vec<Entry>,
     pub next_offset: Option<usize>,
     pub next_cursor: Option<(String, String)>,
@@ -104,6 +109,7 @@ pub(crate) struct Chats {
     pub error: Option<&'static str>,
     pub editing: Option<projects::Editor>,
     pub query: String,
+    pub search_messages: bool,
     pub project: Option<String>,
     filter: String,
 }
@@ -161,6 +167,12 @@ impl Chats {
     }
 
     pub fn load(&mut self, offset: usize, page: Page) -> Result<(), &'static str> {
+        if self.search_messages != page.search_messages.unwrap_or_default()
+            || (page.search_messages.is_some() && page.chat_view.is_none())
+            || (!self.search_messages && page.search_incomplete)
+        {
+            return Err("The engine did not confirm the search. Clear it and try again.");
+        }
         let catalogue = if offset == 0 {
             page.projects.is_some()
         } else {
@@ -174,7 +186,10 @@ impl Chats {
             || (offset != 0 && self.page.next_offset != Some(offset))
             || (catalogue && page.next_cursor.is_some() != page.next_offset.is_some())
             || page.next_cursor.as_ref().is_some_and(|cursor| {
-                page.sessions.last().is_none_or(|row| row.id != cursor.1)
+                // A search may stop at the last chat examined, even on a
+                // page with no matches. Its cursor must still move back.
+                (!self.search_messages && page.sessions.last().is_none_or(|row| row.id != cursor.1))
+                    || cursor.1.is_empty()
                     || (offset > 0
                         && self
                             .page
@@ -185,6 +200,7 @@ impl Chats {
             || page.sessions.iter().any(|entry| {
                 entry.id.is_empty()
                     || !entry.in_view(page.chat_view)
+                    || (entry.message_match && !self.search_messages)
                     || (catalogue && entry.session_instance.as_ref().is_none_or(|s| s.is_empty()))
             })
         {
@@ -197,6 +213,8 @@ impl Chats {
                 self.project = None;
             }
             self.page.projects = page.projects;
+            self.page.search_messages = page.search_messages;
+            self.page.search_incomplete = false;
             self.page.chat_view = page.chat_view;
             self.view = page.chat_view.unwrap_or_default();
             self.page.next_project = page.next_project;
@@ -210,6 +228,7 @@ impl Chats {
                 self.page.sessions.push(entry);
             }
         }
+        self.page.search_incomplete |= page.search_incomplete;
         self.page.next_offset = page.next_offset;
         self.page.next_cursor = page.next_cursor;
         // Two deliberate branches of the same reply have the same title.
@@ -393,6 +412,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                     if !entry.title.is_empty() && !entry.preview.is_empty() {
                         ui.label(&entry.preview);
                     }
+                    if entry.message_match {
+                        ui.label("Match in a saved message");
+                    }
                     let info = format!("{} · {}", entry.source, age(entry.updated_at));
                     if entry.project.is_empty() {
                         ui.weak(info);
@@ -402,7 +424,14 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                 });
                 ui.separator();
             }
-            if !found && !state.chats.busy && state.chats.error.is_none() {
+            if state.chats.page.search_incomplete {
+                ui.label("Some messages could not be searched.");
+            }
+            if !found
+                && !state.chats.busy
+                && state.chats.error.is_none()
+                && !state.chats.page.search_incomplete
+            {
                 // The shell starts a queued reload after painting this frame.
                 if state
                     .actions
@@ -413,7 +442,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                     return;
                 }
                 ui.label(
-                    if !state.chats.query.is_empty() || state.chats.project.is_some() {
+                    if state.chats.search_messages && state.chats.page.next_offset.is_some() {
+                        "No matches in this group. Search older chats to continue."
+                    } else if !state.chats.query.is_empty() || state.chats.project.is_some() {
                         "No chats match. Clear the search or choose another project."
                     } else if state.chats.page.chat_view == Some(View::Pinned) {
                         "No pinned chats. Choose Pin beside an active chat."
@@ -429,8 +460,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                 );
             }
             if let Some(offset) = state.chats.page.next_offset {
+                let label = if state.chats.search_messages {
+                    "Search older chats"
+                } else {
+                    "Load more chats"
+                };
                 if ui
-                    .add_enabled(!state.chats.busy, styled_button("Load more chats"))
+                    .add_enabled(!state.chats.busy, styled_button(label))
                     .clicked()
                 {
                     state.actions.push(UiAction::ListChats(offset));

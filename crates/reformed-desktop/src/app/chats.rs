@@ -78,14 +78,19 @@ impl DesktopApp {
             _ => None,
         };
         let (method, params) = match &action {
-            UiAction::ListChats(offset) => (
-                "session.list",
-                json!({
-                    "offset": offset, "limit": 30, "chat_view":browser.view,
-                    "catalogue":{"query":browser.query, "project":browser.project,
-                        "before": if *offset == 0 { None } else { browser.page.next_cursor.as_ref() }}
-                }),
-            ),
+            UiAction::ListChats(offset) => {
+                let mut options = json!({"query":browser.query, "project":browser.project,
+                    "before": if *offset == 0 { None } else { browser.page.next_cursor.as_ref() }});
+                // Gateways with the original catalogue reject unknown nested fields.
+                if browser.search_messages {
+                    options["search_messages"] = true.into();
+                }
+                (
+                    "session.list",
+                    json!({"offset":offset,"limit":30,
+                    "chat_view":browser.view,"catalogue":options}),
+                )
+            }
             UiAction::MoreProjects(after) => {
                 ("session.list", json!({"catalogue":{"after_project":after}}))
             }

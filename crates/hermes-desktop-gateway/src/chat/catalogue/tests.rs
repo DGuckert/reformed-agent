@@ -4,6 +4,7 @@ use hermes_agent::SessionPersistence;
 use hermes_core::Message;
 use std::sync::Arc;
 
+mod messages;
 mod organisation;
 
 fn client(edit: impl FnOnce(&mut RpcCallerPolicy)) -> Conn {
@@ -433,6 +434,7 @@ async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
         json!({"after_project":""}),
         json!({"project":" A"}),
         json!({"x":true}),
+        json!({"query":"x","search_messages":null}),
     ] {
         assert_eq!(
             chat.call(&conn, "session.list", json!({"catalogue": opts}))

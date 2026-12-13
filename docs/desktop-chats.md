@@ -6,9 +6,9 @@ built from this revision.
 
 ## Find and continue a chat
 
-1. Enter part of a title, the first message preview or a project name in
-   **Search**. Select **Find** or press Enter. Search includes chats beyond the
-   first page. It does not search the full transcript.
+1. Enter part of a title, the first message preview, a project name, a chat
+   ID or a source in **Search**. Select **Find** or press Enter. Search
+   includes chats beyond the first page.
 2. Select **Open** beside a result. Wait for the current turn to finish and
    send or clear any draft before switching.
 3. Send your next message to continue that chat, or select **Chats** then
@@ -16,6 +16,21 @@ built from this revision.
 
 If the gateway only supports the older chat list, search filters the loaded
 page. Select **Load more chats** to include older conversations.
+
+## Find a phrase in a saved message
+
+Enter a phrase and select **Find including messages**. This also searches
+saved user messages and assistant replies in the selected view and project.
+Punctuation such as `%` and `_` matches literally. Chats found this way show
+**Match in a saved message**. The list keeps the original preview.
+
+Select **Search older chats** to continue, even if the first group has no
+matches. If a chat is too large to search in one pass, the list warns that
+some messages could not be searched. Opening a chat shows recent history,
+so an older match may be outside the visible messages.
+
+Select **Find** to return to the usual search or **Clear** to remove the
+query. Older gateways may omit **Find including messages**.
 
 ## Pin or archive a chat
 

@@ -153,6 +153,19 @@ fn projects_and_search_work_in_a_fresh_window_without_discarding_a_draft() {
         h.query_by_label("Open Review the blueprints").is_some()
             && h.query_by_label("Open Check the garden").is_none()
     });
+    type_field(&mut h, "Search", "WÖRLD!");
+    click(&mut h, "Find");
+    until(&mut h, "reply is absent from titles and previews", |h| {
+        h.query_by_label("No chats match. Clear the search or choose another project.")
+            .is_some()
+    });
+    click(&mut h, "Find including messages");
+    until(&mut h, "only the reply within the project matches", |h| {
+        h.query_by_label("Match in a saved message").is_some()
+            && h.query_by_label("Open Review the blueprints").is_some()
+            && h.query_by_label("Open Check the garden").is_none()
+    });
+    click(&mut h, "Clear");
     click(&mut h, "Filter by project");
     click(&mut h, "All projects");
     until(&mut h, "both chats", |h| {

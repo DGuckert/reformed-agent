@@ -108,6 +108,40 @@ fn only_acknowledged_views_accept_their_own_rows_and_pages() {
 }
 
 #[test]
+fn a_message_search_rejects_the_wrong_mode_and_resumes_past_non_matching_chats() {
+    let mut chats = Chats {
+        query: "phrase".into(),
+        search_messages: true,
+        ..Default::default()
+    };
+    let mut first = json!({"projects":[], "chat_view":"active", "sessions":[],
+        "next_offset":30, "next_cursor":["2026","b"]});
+    assert!(chats.load(0, page(first.clone())).is_err());
+    first["search_messages"] = json!(false);
+    assert!(chats.load(0, page(first.clone())).is_err());
+    first["search_messages"] = json!(true);
+    first["search_incomplete"] = json!(true);
+    chats.load(0, page(first.clone())).unwrap();
+    assert!(chats.page.sessions.is_empty());
+    assert!(chats.load(30, page(first.clone())).is_err());
+    let mut hit = row("a", "Plan");
+    hit["organisation"] = json!({"pinned":false,"archived":false,"revision":0});
+    hit["message_match"] = json!(true);
+    let mut last = json!({"sessions":[hit],"chat_view":"active","search_messages":true});
+    chats.load(30, page(last.clone())).unwrap();
+    assert!(chats.page.search_incomplete);
+    assert_eq!(chats.page.sessions[0].id, "a");
+    chats.search_messages = false;
+    last["search_messages"] = json!(false);
+    last["projects"] = json!([]);
+    assert!(chats.load(0, page(last)).is_err());
+    chats
+        .load(0, page(json!({"projects":[],"sessions":[]})))
+        .unwrap();
+    assert!(!chats.page.search_incomplete);
+}
+
+#[test]
 fn older_replies_require_the_same_chat_and_a_decreasing_cursor() {
     let mut chats = Chats::default();
     let cursor = |id| (id, "f".repeat(64));
