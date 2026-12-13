@@ -76,6 +76,7 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("session.events.since", S::SessionRead, REQ_SID),
     p!("session.defaults.get", S::SessionRead, REQ_SID),
     // Session mutations, attachments & interrupts
+    p!("session.project.set", S::SessionWrite, REQ_SID),
     p!("session.defaults.update", S::SessionWrite, REQ_SID),
     p!("prompt.submit", S::SessionWrite, REQ_SID),
     p!("file.attach", S::SessionWrite, REQ_SID),

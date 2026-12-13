@@ -46,6 +46,7 @@ mod admissions_restart_tests;
 mod admissions_tests;
 mod branch;
 mod canonical;
+mod catalogue;
 mod defaults;
 mod history;
 mod host;
@@ -319,6 +320,7 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
     branch::METHODS,
+    catalogue::METHODS,
     defaults::METHODS,
     history::METHODS,
     images::METHODS,

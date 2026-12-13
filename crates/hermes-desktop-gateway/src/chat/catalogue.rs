@@ -1,0 +1,229 @@
+//! Projects are profile-local labels on saved conversations. They never select
+//! an execution directory, alter tools or grant access to another conversation.
+use hermes_agent::{session_persistence::PREVIEW_CHARS, SessionListing};
+use rusqlite::{params, Connection};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::{
+    branch::connection, history::visible_words, session_list::entry, valid_session_id, Chat,
+    Handler, Request, RpcError, INVALID_PARAMS, MAX_SESSION_ID,
+};
+use crate::rpc_authorize::RpcAuthGate;
+
+pub(super) const METHODS: &[(&str, Handler)] = &[("session.project.set", |r| Box::pin(assign(r)))];
+
+const NAME_PAGE: usize = 30;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Browse {
+    #[serde(default)]
+    query: String,
+    // None means all projects, the empty string means unassigned.
+    project: Option<String>,
+    after_project: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    session_id: String,
+    previous: String,
+    project: String,
+}
+
+fn invalid() -> RpcError {
+    (
+        INVALID_PARAMS,
+        "Invalid project name or chat search.".into(),
+    )
+}
+
+fn failed<T>(_: T) -> RpcError {
+    (5000, "Could not access the saved chat list.".into())
+}
+
+fn valid_name(text: &str) -> bool {
+    text.chars().count() <= 64 && visible_words(text) == text
+}
+
+// Apply the same visibility rules before selecting names, counting matches or
+// returning a cursor. The JSON array is a bound parameter, never a SQL fragment.
+const VISIBLE: &str = "
+    FROM sessions s
+    WHERE (?1 IS NULL OR s.id IN (SELECT value FROM json_each(?1)))
+      AND s.platform IN ('cli','tui','desktop') AND COALESCE(s.end_reason,'') <> 'compression'
+      AND length(s.id) BETWEEN 1 AND ?2 AND instr(s.id, char(0))=0
+      AND s.id NOT GLOB '*[^A-Za-z0-9_-]*'
+      AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id AND m.active=1 AND m.role='user')";
+
+pub(super) async fn list(
+    chat: &Chat,
+    gate: &RpcAuthGate,
+    options: Value,
+    limit: usize,
+    offset: usize,
+) -> Result<Value, RpcError> {
+    let browse: Browse = serde_json::from_value(options).map_err(|_| invalid())?;
+    if browse.query.chars().count() > 128
+        || browse
+            .project
+            .as_deref()
+            .is_some_and(|name| !valid_name(name))
+        || browse
+            .after_project
+            .as_deref()
+            .is_some_and(|name| name.is_empty() || !valid_name(name))
+    {
+        return Err(invalid());
+    }
+    let allowed = gate
+        .caller()
+        .allowed_sessions
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(failed)?;
+    chat.with_store(move |store| {
+        if !store.db_path().try_exists().map_err(failed)? {
+            return Ok(
+                json!({"sessions":[], "next_offset":null, "projects":[], "next_project":null}),
+            );
+        }
+        let mut db = connection(&store)?;
+        let tx = db.transaction().map_err(failed)?;
+        let mut out = json!({});
+        if offset == 0 {
+            let (names, more) = names(
+                &tx,
+                allowed.as_deref(),
+                browse.after_project.as_deref().unwrap_or_default(),
+            )
+            .map_err(failed)?;
+            out["projects"] = json!(names);
+            out["next_project"] = json!(more);
+        }
+        if browse.after_project.is_none() {
+            let (sessions, next) =
+                matches(&tx, allowed.as_deref(), browse, limit, offset).map_err(failed)?;
+            out["sessions"] = Value::Array(sessions);
+            out["next_offset"] = json!(next);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(failed)?
+}
+
+fn names(
+    db: &Connection,
+    allowed: Option<&str>,
+    after: &str,
+) -> rusqlite::Result<(Vec<String>, Option<String>)> {
+    let mut stmt = db.prepare(&format!(
+        "SELECT DISTINCT s.desktop_project {VISIBLE}
+         AND s.desktop_project > ?3 AND length(s.desktop_project) <= 64
+         ORDER BY s.desktop_project"
+    ))?;
+    let mut rows = stmt.query(params![allowed, MAX_SESSION_ID as i64, after])?;
+    let mut names = Vec::new();
+    while let Some(row) = rows.next()? {
+        let Ok(name) = row.get::<_, String>(0) else {
+            continue;
+        };
+        if !valid_name(&name) {
+            continue;
+        }
+        if names.len() == NAME_PAGE {
+            let next = names.last().cloned();
+            return Ok((names, next));
+        }
+        names.push(name);
+    }
+    Ok((names, None))
+}
+
+fn matches(
+    db: &Connection,
+    allowed: Option<&str>,
+    browse: Browse,
+    limit: usize,
+    offset: usize,
+) -> rusqlite::Result<(Vec<Value>, Option<usize>)> {
+    let mut stmt = db.prepare(&format!(
+        "SELECT s.id, s.title, s.platform, s.created_at, s.updated_at, s.message_count,
+                (SELECT substr(ltrim(m.content, ' ' || char(9,10,13)),1,?3)
+                   FROM messages m WHERE m.session_id=s.id AND m.active=1 AND m.role='user'
+                   ORDER BY m.id LIMIT 1), s.desktop_project
+         {VISIBLE} AND (?4 IS NULL OR COALESCE(s.desktop_project,'') = ?4)
+         ORDER BY s.created_at DESC, s.id DESC"
+    ))?;
+    let query = browse.query.trim().to_lowercase();
+    let mut rows = stmt.query(params![
+        allowed,
+        MAX_SESSION_ID as i64,
+        PREVIEW_CHARS,
+        browse.project
+    ])?;
+    let mut sessions = Vec::new();
+    let mut skip = offset;
+    while let Some(row) = rows.next()? {
+        let Some(mut item) = SessionListing::try_from(row).ok().and_then(entry) else {
+            continue;
+        };
+        let project: Option<String> = row.get(7)?;
+        item["project"] = json!(project.filter(|name| valid_name(name)).unwrap_or_default());
+        // Compare the visible preview. Use Unicode lowercase and literal
+        // punctuation, including SQL wildcard characters such as % and _.
+        if !query.is_empty()
+            && !["title", "preview", "id", "source", "project"]
+                .iter()
+                .any(|key| {
+                    item[*key]
+                        .as_str()
+                        .is_some_and(|text| text.to_lowercase().contains(&query))
+                })
+        {
+            continue;
+        }
+        if skip > 0 {
+            skip -= 1;
+        } else if sessions.len() == limit {
+            return Ok((sessions, offset.checked_add(limit)));
+        } else {
+            sessions.push(item);
+        }
+    }
+    Ok((sessions, None))
+}
+
+async fn assign(req: Request) -> Result<Value, RpcError> {
+    req.conn.authorize("session.resume", &req.params)?;
+    let input: Assignment =
+        serde_json::from_value(Value::Object(req.params)).map_err(|_| invalid())?;
+    if !valid_session_id(&input.session_id)
+        || !valid_name(&input.previous)
+        || !valid_name(&input.project)
+    {
+        return Err(invalid());
+    }
+    tokio::task::yield_now().await;
+    req.chat.write_store(move |store| {
+        let db = connection(&store)?;
+        let count = db.execute(
+            "UPDATE sessions SET desktop_project=NULLIF(?1,'')
+             WHERE id=?2 AND COALESCE(desktop_project,'') IN (?3,?1)
+               AND platform IN ('cli','tui','desktop') AND COALESCE(end_reason,'') <> 'compression'
+               AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=?2 AND m.active=1 AND m.role='user')",
+            params![input.project, input.session_id, input.previous],
+        ).map_err(failed)?;
+        if count != 1 {
+            return Err((4091, "The chat or project changed. Refresh and try again.".into()));
+        }
+        Ok(json!({"session_id":input.session_id, "project":input.project}))
+    }).await.map_err(failed)?
+}
+
+#[cfg(test)]
+mod tests;

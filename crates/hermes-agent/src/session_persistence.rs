@@ -933,6 +933,7 @@ impl SessionPersistence {
             "model_config",
             "end_reason",
             "ended_at",
+            "desktop_project",
         ] {
             Self::ensure_text_column(&conn, "sessions", column)?;
         }

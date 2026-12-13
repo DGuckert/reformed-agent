@@ -109,7 +109,7 @@ impl SessionPersistence {
         let rows = stmt
             .query_map(
                 rusqlite::params![count(limit.saturating_add(1)), count(offset), PREVIEW_CHARS],
-                |row| Ok(listing(row).ok()),
+                |row| Ok(SessionListing::try_from(row).ok()),
             )
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
@@ -124,18 +124,22 @@ impl SessionPersistence {
 
 /// One row of the listing query. Only the preview is optional: a first message stored as bytes
 /// loses its preview, not the session.
-fn listing(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionListing> {
-    Ok(SessionListing {
-        id: row.get(0)?,
-        title: row.get(1)?,
-        platform: row.get(2)?,
-        created_at: row.get(3)?,
-        updated_at: row.get(4)?,
-        message_count: u64::try_from(row.get::<_, Option<i64>>(5)?.unwrap_or(0)).unwrap_or(0),
-        preview: row
-            .get::<_, Option<String>>(6)
-            .ok()
-            .flatten()
-            .unwrap_or_default(),
-    })
+impl TryFrom<&rusqlite::Row<'_>> for SessionListing {
+    type Error = rusqlite::Error;
+
+    fn try_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            platform: row.get(2)?,
+            created_at: row.get(3)?,
+            updated_at: row.get(4)?,
+            message_count: u64::try_from(row.get::<_, Option<i64>>(5)?.unwrap_or(0)).unwrap_or(0),
+            preview: row
+                .get::<_, Option<String>>(6)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        })
+    }
 }

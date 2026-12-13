@@ -62,7 +62,7 @@ fn unavailable<T>(_: T) -> RpcError {
     (5001, "Could not access saved conversations.".into())
 }
 
-fn connection(store: &SessionPersistence) -> Result<Connection, RpcError> {
+pub(super) fn connection(store: &SessionPersistence) -> Result<Connection, RpcError> {
     store.ensure_db().map_err(unavailable)?;
     Connection::open_with_flags(store.db_path(), OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(unavailable)
@@ -151,8 +151,8 @@ async fn branch(req: Request) -> Result<Value, RpcError> {
         // No system prompt, host privileges, approvals, live defaults or tool
         // executions are inherited. Tool calls and their results are history.
         tx.execute(
-            "INSERT INTO sessions (id, platform, created_at, updated_at, title, parent_session_id)
-             VALUES (?1, 'desktop', ?2, ?2, ?3, ?4)",
+            "INSERT INTO sessions (id, platform, created_at, updated_at, title, parent_session_id, desktop_project)
+             SELECT ?1, 'desktop', ?2, ?2, ?3, id, desktop_project FROM sessions WHERE id=?4",
             params![child, now, title, parent]
         ).map_err(unavailable)?;
         let count = tx.execute(
