@@ -14,6 +14,8 @@ use crate::proposal_review::{
 use crate::ui::UiAction;
 use crate::{bridge, ui};
 
+mod chats;
+
 const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Outcome of an off-paint `skills.proposals.*` JSON-RPC call tagged with its monotonic sequence
@@ -136,6 +138,7 @@ pub struct DesktopApp {
     proposal_tx: mpsc::Sender<ProposalRpcOutcome>,
     proposal_rx: mpsc::Receiver<ProposalRpcOutcome>,
     proposal_req_seq: u64,
+    chat_request: Option<chats::Pending>,
     verify_timeout: Duration,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     last_confirmed_seq: u64,
@@ -177,6 +180,7 @@ impl DesktopApp {
             proposal_tx,
             proposal_rx,
             proposal_req_seq: 0,
+            chat_request: None,
             verify_timeout: DEFAULT_VERIFY_RPC_TIMEOUT,
             wake: None,
             last_confirmed_seq: 0,
@@ -287,6 +291,7 @@ impl DesktopApp {
     }
 
     fn sync_from_bridge(&mut self) {
+        self.poll_chat_request();
         while let Ok((request_id, outcome)) = self.verify_rx.try_recv() {
             self.state
                 .onboarding
@@ -374,6 +379,9 @@ impl DesktopApp {
                 }
                 UiAction::RefreshProposals => {
                     self.dispatch_proposal_list(None, false);
+                }
+                action @ (UiAction::ListChats(_) | UiAction::OpenChat(_) | UiAction::NewChat) => {
+                    self.request_chat(action);
                 }
                 UiAction::ProposalReview(act) => {
                     self.dispatch_proposal_action(act);

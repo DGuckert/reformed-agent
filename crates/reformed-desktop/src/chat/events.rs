@@ -459,7 +459,7 @@ fn append_bounded(dst: &mut String, chunk: &str, max_bytes: usize) {
     dst.push_str(&chunk[..end]);
 }
 
-fn bound_text(text: &str, max_bytes: usize) -> String {
+pub(super) fn bound_text(text: &str, max_bytes: usize) -> String {
     let end = text.floor_char_boundary(max_bytes.min(text.len()));
     text[..end].to_owned()
 }

@@ -11,6 +11,8 @@ use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
 use crate::session_controls::SessionDefaultsPatch;
 use crate::{bridge, composer, fonts, palette, session_controls};
 
+pub(crate) mod chats;
+
 pub const TITLE: &str = "Reformed Agent Desktop";
 /// Shown on the About screen once 'semper' is typed there.
 pub const MOTTO: &str = "Semper reformanda: always reforming.";
@@ -20,6 +22,7 @@ const MOTTO_KEY: &str = "semper";
 pub enum Screen {
     #[default]
     Home,
+    Chats,
     About,
     Proposals,
 }
@@ -33,6 +36,9 @@ pub enum UiAction {
     RestartEngine,
     VerifyProvider(ProviderVerificationInput),
     RefreshProposals,
+    ListChats(usize),
+    OpenChat(String),
+    NewChat,
     ProposalReview(crate::proposal_review::ProposalReviewAction),
     UpdateSessionDefaults(SessionDefaultsPatch),
 }
@@ -54,6 +60,7 @@ pub struct AppState {
     pub onboarding: OnboardingFlow,
     /// Pending skill proposal review panel state (PR M2).
     pub proposals: crate::proposal_review::ProposalReviewState,
+    pub(crate) chats: chats::Chats,
     /// Off-paint actions requested by the user on the current frame.
     pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
@@ -107,6 +114,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
         match state.screen {
             Screen::Home => home(ui, state),
+            Screen::Chats => chats::show(ui, state),
             Screen::About => about(ui, state),
             Screen::Proposals => proposals(ui, state),
         }
@@ -114,8 +122,15 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 }
 
 fn home(ui: &mut Ui, state: &mut AppState) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.heading(TITLE);
+        if ui
+            .add_enabled(!state.onboarding.is_active(), styled_button("Chats"))
+            .clicked()
+        {
+            go(state, Screen::Chats);
+            state.actions.push(UiAction::ListChats(0));
+        }
         if button(ui, "Proposals").clicked() {
             go(state, Screen::Proposals);
             state.actions.push(UiAction::RefreshProposals);
