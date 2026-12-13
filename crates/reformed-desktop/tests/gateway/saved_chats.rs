@@ -198,6 +198,15 @@ fn losing_the_branch_reply_and_navigating_away_does_not_duplicate_the_child() {
         }
         false
     });
+    // This normal save replaces the stored row IDs. The retry belongs to the
+    // old selection even though that selection no longer appears in the picker.
+    click(&mut h, "Back");
+    submit(&mut h, "Append to the original");
+    assert_eq!(ready(&mut h, 4), parent);
+    click(&mut h, "Chats");
+    until(&mut h, "updated parent", |h| {
+        h.query_by_label("Current chat Blue notebook").is_some()
+    });
     click(&mut h, "New chat");
     assert_ne!(ready(&mut h, 0), parent);
     click(&mut h, "Chats");
@@ -213,5 +222,38 @@ fn losing_the_branch_reply_and_navigating_away_does_not_duplicate_the_child() {
         .query_by_label("Open Branch at reply 1 · Blue notebook")
         .is_none());
     assert!(h.query_by_label("Open Blue notebook").is_some());
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn two_deliberate_branches_at_the_same_point_have_distinct_controls() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (addr, _served) = runtime.block_on(start_gateway(&home, requests.clone()));
+    let mut h = window(addr);
+    ready(&mut h, 0);
+    submit(&mut h, "Two routes");
+    ready(&mut h, 2);
+    let mut branch = || {
+        click(&mut h, "Chats");
+        click(&mut h, "Branch from Two routes");
+        click(&mut h, "Branch at reply 1");
+        ready(&mut h, 2)
+    };
+    let first = branch();
+    let second = branch();
+    assert_ne!(first, second);
+    let (a, b) = if first < second { (1, 2) } else { (2, 1) };
+    click(&mut h, "Chats");
+    let title = "Branch at reply 1 · Two routes";
+    until(&mut h, "both numbered branches", |h| {
+        h.query_by_label(&format!("Current chat {title} ({b})"))
+            .is_some()
+            && h.query_by_label(&format!("Branch from {title} ({a})"))
+                .is_some()
+    });
+    click(&mut h, &format!("Open {title} ({a})"));
+    assert_eq!(ready(&mut h, 2), first);
     assert_eq!(requests.lock().unwrap().len(), 1);
 }

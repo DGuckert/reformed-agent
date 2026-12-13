@@ -62,14 +62,27 @@ impl DesktopApp {
                 id,
                 through,
                 digest,
+                ..
             } => {
-                // Retain the same key through an ambiguous response and the following
-                // resume. A retry then finds the committed child instead of copying again.
-                let Some(key) = browser.retries.get(digest).cloned().or_else(request_id) else {
-                    browser.error = Some("Could not create a request ID. Try again.");
-                    return;
+                // A subsequent save can replace every row of the original chat.
+                // A retry must still send the original row, digest and request ID.
+                let key = match browser.retries.get(id) {
+                    Some((previous, key)) if *previous == action => key.clone(),
+                    Some(_) => {
+                        browser.error = Some("Retry or dismiss the earlier branch first.");
+                        return;
+                    }
+                    None => {
+                        let Some(key) = request_id() else {
+                            browser.error = Some("Could not create a request ID. Try again.");
+                            return;
+                        };
+                        browser
+                            .retries
+                            .insert(id.clone(), (action.clone(), key.clone()));
+                        key
+                    }
                 };
-                browser.retries.insert(digest.clone(), key.clone());
                 (
                     "session.branch",
                     json!({"session_id": id, "through_message_id": through, "prefix_sha256": digest, "request_id": key}),
@@ -114,6 +127,9 @@ impl DesktopApp {
         let result = result
             .map_err(|error| match error {
                 crate::client::Error::Rpc { code: 4090, .. } => {
+                    if let UiAction::BranchChat { id, .. } = &request.action {
+                        self.state.chats.retries.remove(id);
+                    }
                     "That saved reply changed. Refresh and choose it again."
                 }
                 crate::client::Error::Rpc { code: 4009, .. } => {
@@ -176,8 +192,8 @@ impl DesktopApp {
         }
         bridge.open_chat(&request.source, request.last_seq, target)?;
         match request.action {
-            UiAction::BranchChat { digest, .. } => {
-                self.state.chats.retries.remove(&digest);
+            UiAction::BranchChat { id, .. } => {
+                self.state.chats.retries.remove(&id);
             }
             UiAction::NewChat => self.state.chats.new_chat = None,
             _ => {}

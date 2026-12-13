@@ -77,7 +77,8 @@ async fn start_gateway(
         format!(
             "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
                  api: http://{model_addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
-                 key_env: DESKTOP_CLIENT_TEST_KEY\n    models:\n      mock-model: {{}}\n"
+                 key_env: DESKTOP_CLIENT_TEST_KEY\n    models:\n      mock-model: {{}}\n\
+                 agent:\n  code_index_enabled: false\n"
         ),
     )
     .unwrap();

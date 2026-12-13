@@ -1,6 +1,7 @@
 //! Saved conversations. Only request catalogue previews until a user opens a chat.
 use eframe::egui::{self, Ui};
 use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap};
 
 use super::{button, focus_once, go, styled_button, AppState, Screen, SessionLifecycle, UiAction};
 
@@ -55,7 +56,8 @@ struct Point {
 pub(crate) struct Chats {
     pub page: Page,
     pub replies: Option<Replies>,
-    pub retries: std::collections::HashMap<String, String>,
+    pub retries: BTreeMap<String, (UiAction, String)>,
+    labels: HashMap<String, String>,
     pub new_chat: Option<String>,
     pub busy: bool,
     pub error: Option<&'static str>,
@@ -65,6 +67,7 @@ pub(crate) struct Chats {
 impl Chats {
     pub fn forget_page(&mut self) {
         self.page = Page::default();
+        self.labels.clear();
         self.replies = None;
         self.busy = false;
         self.error = None;
@@ -124,7 +127,27 @@ impl Chats {
             }
         }
         self.page.next_offset = page.next_offset;
+        // Two deliberate branches of the same reply have the same title.
+        // Number collisions in stable ID order, independent of sorting or search.
+        self.labels.clear();
+        let mut groups = HashMap::<_, Vec<_>>::new();
+        for entry in &self.page.sessions {
+            groups.entry(entry.name()).or_default().push(&entry.id);
+        }
+        for (name, mut ids) in groups.into_iter().filter(|(_, ids)| ids.len() > 1) {
+            ids.sort_unstable();
+            for (i, id) in ids.into_iter().enumerate() {
+                self.labels
+                    .insert(id.clone(), format!("{name} ({})", i + 1));
+            }
+        }
         Ok(())
+    }
+
+    fn label<'a>(&'a self, entry: &'a Entry) -> &'a str {
+        self.labels
+            .get(&entry.id)
+            .map_or_else(|| entry.name(), String::as_str)
     }
 }
 
@@ -172,6 +195,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
     if let Some(error) = state.chats.error {
         ui.label(error);
     }
+    if !state.chats.busy {
+        show_retries(ui, state, switch);
+    }
     if state.chats.replies.is_some() {
         show_replies(ui, state, switch);
         return;
@@ -208,16 +234,17 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
             {
                 found = true;
                 let selected = current == Some(&entry.id);
+                let name = state.chats.label(entry);
                 ui.push_id(&entry.id, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let label = if selected { "Current chat" } else { "Open" };
                         let open = ui.add_enabled(switch && !selected, styled_button(label));
                         let branch = ui.add_enabled(switch, egui::Button::new("Branch"));
                         ui.ctx().accesskit_node_builder(open.id, |node| {
-                            node.set_label(format!("{label} {}", entry.name()));
+                            node.set_label(format!("{label} {name}"));
                         });
                         ui.ctx().accesskit_node_builder(branch.id, |node| {
-                            node.set_label(format!("Branch from {}", entry.name()));
+                            node.set_label(format!("Branch from {name}"));
                         });
                         if open.clicked() {
                             state.actions.push(UiAction::OpenChat(entry.id.clone()));
@@ -228,7 +255,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                                 before: None,
                             });
                         }
-                        ui.strong(entry.name());
+                        ui.strong(name).on_hover_text(&entry.id);
                     });
                     if !entry.title.is_empty() && !entry.preview.is_empty() {
                         ui.label(&entry.preview);
@@ -255,6 +282,59 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         });
 }
 
+fn show_retries(ui: &mut Ui, state: &mut AppState, switch: bool) {
+    let mut dismiss = None;
+    for (id, (action, _)) in &state.chats.retries {
+        let UiAction::BranchChat { number, .. } = action else {
+            continue;
+        };
+        if state
+            .chats
+            .replies
+            .as_ref()
+            .is_some_and(|page| page.session_id != *id)
+        {
+            continue;
+        }
+        let name = state
+            .chats
+            .page
+            .sessions
+            .iter()
+            .find(|entry| &entry.id == id)
+            .map_or(id.as_str(), |entry| state.chats.label(entry));
+        ui.push_id(("recover", id), |ui| {
+            ui.label(format!(
+                "Unconfirmed branch from {name}. Retrying checks for an existing copy first."
+            ));
+            ui.horizontal_wrapped(|ui| {
+                let retry = ui.add_enabled(
+                    switch,
+                    styled_button(format!("Retry branch at reply {number}")),
+                );
+                let clear = ui.button("Dismiss retry");
+                if state.chats.retries.len() > 1 {
+                    ui.ctx().accesskit_node_builder(retry.id, |n| {
+                        n.set_label(format!("Retry branch at reply {number} from {name}"))
+                    });
+                    ui.ctx().accesskit_node_builder(clear.id, |n| {
+                        n.set_label(format!("Dismiss retry for {name}"))
+                    });
+                }
+                if retry.clicked() {
+                    state.actions.push(action.clone());
+                }
+                if clear.clicked() {
+                    dismiss = Some(id.clone());
+                }
+            });
+        });
+    }
+    if let Some(id) = dismiss {
+        state.chats.retries.remove(&id);
+    }
+}
+
 fn show_replies(ui: &mut Ui, state: &mut AppState, switch: bool) {
     if ui
         .add_enabled(!state.chats.busy, egui::Button::new("All chats"))
@@ -278,22 +358,22 @@ fn show_replies(ui: &mut Ui, state: &mut AppState, switch: bool) {
                 ui.separator();
                 ui.strong(&point.question);
                 ui.label(&point.answer);
-                let action = UiAction::BranchChat {
-                    id: page.session_id.clone(),
-                    through: point.through_message_id,
-                    digest: point.prefix_sha256.clone(),
-                };
-                let retry = state.chats.retries.contains_key(&point.prefix_sha256);
-                let label = if retry {
-                    "Retry branch at reply"
-                } else {
-                    "Branch at reply"
-                };
+                if state.chats.retries.contains_key(&page.session_id) {
+                    continue;
+                }
                 if ui
-                    .add_enabled(switch, styled_button(format!("{label} {}", point.number)))
+                    .add_enabled(
+                        switch,
+                        styled_button(format!("Branch at reply {}", point.number)),
+                    )
                     .clicked()
                 {
-                    state.actions.push(action);
+                    state.actions.push(UiAction::BranchChat {
+                        id: page.session_id.clone(),
+                        through: point.through_message_id,
+                        digest: point.prefix_sha256.clone(),
+                        number: point.number,
+                    });
                 }
             }
             if let Some(before) = page.next_before {

@@ -47,6 +47,7 @@ pub enum UiAction {
         id: String,
         through: i64,
         digest: String,
+        number: usize,
     },
     ProposalReview(crate::proposal_review::ProposalReviewAction),
     UpdateSessionDefaults(SessionDefaultsPatch),
