@@ -128,9 +128,20 @@ async fn branch(req: Request) -> Result<Value, RpcError> {
         let through = input.through_message_id;
         let selection = json!([parent, through, input.prefix_sha256]);
         if let Some(raw) = receipt {
-            let (prior, child): (Value, String) = serde_json::from_str(&raw).map_err(unavailable)?;
+            let (prior, child, created): (Value, String, String) =
+                serde_json::from_str(&raw).map_err(unavailable)?;
             if prior != selection || !valid_session_id(&child) {
                 return Err(invalid());
+            }
+            // A deleted copy must not be recreated by a delayed retry. Its
+            // former ID may even have been imported as a different chat.
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND created_at=?2
+                 AND platform IN ('desktop','cli','tui') AND COALESCE(end_reason,'') <> 'compression')",
+                params![child, created], |row| row.get(0)
+            ).map_err(unavailable)?;
+            if !exists {
+                return Err(stale());
             }
             return Ok(json!({"branched_session_id": child}));
         }
@@ -163,7 +174,7 @@ async fn branch(req: Request) -> Result<Value, RpcError> {
         ).map_err(unavailable)?;
         let lineage = json!({"_branched_from": parent, "_fork_after_row_id": tx.last_insert_rowid()}).to_string();
         tx.execute("UPDATE sessions SET message_count=?1, model_config=?2 WHERE id=?3", params![count as i64, lineage, child]).map_err(unavailable)?;
-        tx.execute("INSERT INTO state_meta (key,value) VALUES (?1,?2)", params![key, json!([selection, child]).to_string()]).map_err(unavailable)?;
+        tx.execute("INSERT INTO state_meta (key,value) VALUES (?1,?2)", params![key, json!([selection, child, now]).to_string()]).map_err(unavailable)?;
         tx.commit().map_err(unavailable)?;
         Ok(json!({"branched_session_id": child}))
     }).await.map_err(unavailable)?

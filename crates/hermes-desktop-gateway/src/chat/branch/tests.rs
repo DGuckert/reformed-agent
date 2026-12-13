@@ -228,6 +228,53 @@ async fn no_branch_can_cross_an_unanswered_prompt_or_interrupted_tool_turn() {
 }
 
 #[tokio::test]
+async fn a_delayed_retry_cannot_recreate_a_removed_child_or_open_a_reused_id() {
+    let home = tempfile::tempdir().unwrap();
+    let store = save(home.path(), &history());
+    let chat = gateway(home.path());
+    let conn = caller(|_| {});
+    let req = selection(&answers(&chat).await["points"][1]);
+    let reply = chat
+        .call(&conn, "session.branch", req.clone())
+        .await
+        .unwrap();
+    let child = reply["branched_session_id"].as_str().unwrap();
+    assert!(store.delete_session(child).unwrap());
+    assert_eq!(
+        chat.call(&conn, "session.branch", req.clone())
+            .await
+            .unwrap_err(),
+        stale()
+    );
+    assert_eq!(store.list_session_page(10, 0).unwrap().sessions.len(), 1);
+    store
+        .persist_session(
+            child,
+            &[Message::user("Other chat")],
+            None,
+            Some("cli"),
+            None,
+            None,
+        )
+        .unwrap();
+    connection(&store)
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET created_at='2020-01-01T00:00:00Z' WHERE id=?1",
+            [child],
+        )
+        .unwrap();
+    assert_eq!(
+        chat.call(&conn, "session.branch", req).await.unwrap_err(),
+        stale()
+    );
+    assert_eq!(
+        store.load_session(child).unwrap()[0].content.as_deref(),
+        Some("Other chat")
+    );
+}
+
+#[tokio::test]
 async fn receipt_failure_rolls_back_all_rows_and_the_child_can_be_retried() {
     let home = tempfile::tempdir().unwrap();
     let store = save(home.path(), &history());
