@@ -33,6 +33,7 @@ struct Browse {
 #[serde(deny_unknown_fields)]
 struct Assignment {
     session_id: String,
+    session_instance: String,
     previous: String,
     project: String,
 }
@@ -167,7 +168,7 @@ fn matches(
         "SELECT s.id, s.title, s.platform, s.created_at, s.updated_at, s.message_count,
                 (SELECT substr(ltrim(m.content, ' ' || char(9,10,13)),1,?3)
                    FROM messages m WHERE m.session_id=s.id AND m.active=1 AND m.role='user'
-                   ORDER BY m.id LIMIT 1), s.desktop_project
+                   ORDER BY m.id LIMIT 1), s.desktop_project, s.desktop_instance
          {VISIBLE} AND (?4 IS NULL OR COALESCE(s.desktop_project,'') = ?4)
          AND (?5 IS NULL OR (s.created_at,s.id) < (?5,?6))
          ORDER BY s.created_at DESC, s.id DESC"
@@ -189,6 +190,7 @@ fn matches(
         };
         let project: Option<String> = row.get(7)?;
         item["project"] = json!(project.filter(|name| valid_name(name)).unwrap_or_default());
+        item["session_instance"] = row.get::<_, String>(8)?.into();
         // Compare the visible preview. Use Unicode lowercase and literal
         // punctuation, including SQL wildcard characters such as % and _.
         if !query.is_empty()
@@ -228,10 +230,10 @@ async fn assign(req: Request) -> Result<Value, RpcError> {
         let db = connection(&store)?;
         let count = db.execute(
             "UPDATE sessions SET desktop_project=NULLIF(?1,'')
-             WHERE id=?2 AND COALESCE(desktop_project,'') IN (?3,?1)
+             WHERE id=?2 AND COALESCE(desktop_project,'') IN (?3,?1) AND desktop_instance=?4
                AND platform IN ('cli','tui','desktop') AND COALESCE(end_reason,'') <> 'compression'
                AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=?2 AND m.active=1 AND m.role='user')",
-            params![input.project, input.session_id, input.previous],
+            params![input.project, input.session_id, input.previous, input.session_instance],
         ).map_err(failed)?;
         if count != 1 {
             return Err((4091, "The chat or project changed. Refresh and try again.".into()));

@@ -47,7 +47,7 @@ pub enum UiAction {
     NewChat,
     ListReplies {
         id: String,
-        before: Option<i64>,
+        before: Option<(i64, String)>,
     },
     BranchChat {
         id: String,

@@ -55,13 +55,10 @@ struct Submitted {
     admission_id: String,
 }
 
-async fn start_gateway(
+async fn configured_gateway(
     home: &tempfile::TempDir,
     requests: Arc<Mutex<Vec<serde_json::Value>>>,
-) -> (
-    std::net::SocketAddr,
-    tokio::task::JoinHandle<std::io::Result<()>>,
-) {
+) -> (tokio::net::TcpListener, hermes_desktop_gateway::Chat) {
     let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model_addr = model.local_addr().unwrap();
     let app = Router::new().route(
@@ -85,6 +82,17 @@ async fn start_gateway(
     let config = hermes_config::load_config(home.path().to_str()).unwrap();
     let chat = hermes_desktop_gateway::Chat::new(config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    (listener, chat)
+}
+
+async fn start_gateway(
+    home: &tempfile::TempDir,
+    requests: Arc<Mutex<Vec<serde_json::Value>>>,
+) -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+) {
+    let (listener, chat) = configured_gateway(home, requests).await;
     let addr = listener.local_addr().unwrap();
     let served = tokio::spawn(hermes_desktop_gateway::serve_private(
         listener,

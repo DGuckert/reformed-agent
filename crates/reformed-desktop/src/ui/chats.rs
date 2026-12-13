@@ -10,6 +10,7 @@ mod projects;
 #[derive(Debug, Deserialize)]
 pub(crate) struct Entry {
     pub id: String,
+    pub session_instance: Option<String>,
     title: String,
     preview: String,
     source: String,
@@ -48,7 +49,7 @@ pub(crate) struct Page {
 pub(crate) struct Replies {
     pub session_id: String,
     points: Vec<Point>,
-    next_before: Option<i64>,
+    next_before: Option<(i64, String)>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,11 +90,12 @@ impl Chats {
     pub fn load_replies(
         &mut self,
         id: &str,
-        before: Option<i64>,
+        before: Option<(i64, String)>,
         mut page: Replies,
     ) -> Result<(), &'static str> {
-        let mut previous = before.unwrap_or(i64::MAX);
+        let mut previous = before.as_ref().map_or(i64::MAX, |(id, _)| *id);
         if page.session_id != id
+            || (before.is_some() && page.points.is_empty())
             || page.points.iter().any(|point| {
                 let valid = point.through_message_id > 0
                     && point.through_message_id < previous
@@ -102,9 +104,13 @@ impl Chats {
                 previous = point.through_message_id;
                 !valid
             })
-            || page
-                .next_before
-                .is_some_and(|n| page.points.is_empty() || n != previous)
+            || page.next_before.as_ref().is_some_and(|(id, digest)| {
+                *id != previous
+                    || page
+                        .points
+                        .last()
+                        .is_none_or(|p| p.prefix_sha256 != *digest)
+            })
         {
             return Err("The saved replies changed. Refresh the chat.");
         }
@@ -112,7 +118,7 @@ impl Chats {
             let current = self
                 .replies
                 .as_mut()
-                .filter(|r| r.session_id == id && r.next_before == Some(cursor))
+                .filter(|r| r.session_id == id && r.next_before.as_ref() == Some(&cursor))
                 .ok_or("Refresh before loading earlier replies.")?;
             current.points.append(&mut page.points);
             current.next_before = page.next_before;
@@ -140,7 +146,10 @@ impl Chats {
                             .as_ref()
                             .is_some_and(|old| cursor >= old))
             })
-            || page.sessions.iter().any(|entry| entry.id.is_empty())
+            || page.sessions.iter().any(|entry| {
+                entry.id.is_empty()
+                    || (catalogue && entry.session_instance.as_ref().is_none_or(|s| s.is_empty()))
+            })
         {
             return Err("The engine returned an invalid chat list.");
         }
@@ -448,14 +457,14 @@ fn show_replies(ui: &mut Ui, state: &mut AppState, switch: bool) {
                     });
                 }
             }
-            if let Some(before) = page.next_before {
+            if let Some(before) = &page.next_before {
                 if ui
                     .add_enabled(!state.chats.busy, styled_button("Load earlier replies"))
                     .clicked()
                 {
                     state.actions.push(UiAction::ListReplies {
                         id: page.session_id.clone(),
-                        before: Some(before),
+                        before: Some(before.clone()),
                     });
                 }
             }

@@ -934,10 +934,12 @@ impl SessionPersistence {
             "end_reason",
             "ended_at",
             "desktop_project",
-            "desktop_branch_request",
+            "desktop_instance",
         ] {
             Self::ensure_text_column(&conn, "sessions", column)?;
         }
+        Self::ensure_desktop_instances(&conn)
+            .map_err(|e| AgentError::Io(format!("Failed to mark saved chats: {e}")))?;
         Self::ensure_text_column(&conn, "messages", "reasoning_content")?;
         Self::ensure_text_column(&conn, "messages", "name")?;
         for (table, column, def) in [

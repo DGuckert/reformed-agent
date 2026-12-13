@@ -2,7 +2,7 @@ use super::*;
 use serde_json::{json, Value};
 
 fn row(id: &str, name: &str) -> Value {
-    json!({"id":id,"title":name,"source":"desktop","updated_at":0,"preview":""})
+    json!({"id":id,"title":name,"source":"desktop","updated_at":0,"preview":"", "session_instance":"a".repeat(32)})
 }
 
 fn page(value: Value) -> Page {
@@ -75,27 +75,31 @@ fn stale_or_crossed_pages_do_not_replace_the_visible_entries() {
 #[test]
 fn older_replies_require_the_same_chat_and_a_decreasing_cursor() {
     let mut chats = Chats::default();
+    let cursor = |id| (id, "f".repeat(64));
     let reply = |id: &str, through: i64, next: Option<i64>| {
         serde_json::from_value(json!({"session_id":id, "points":[{"number":1,
             "through_message_id":through,"prefix_sha256":"f".repeat(64),"question":"Q","answer":"A"}],
-            "next_before":next})).unwrap()
+            "next_before":next.map(cursor)})).unwrap()
     };
     chats
         .load_replies("chat", None, reply("chat", 20, Some(20)))
         .unwrap();
     for invalid in [
+        serde_json::from_value(json!({"session_id":"chat", "points":[]})).unwrap(),
         reply("other", 10, None),
         reply("chat", 21, None),
         reply("chat", 10, Some(9)),
         reply("chat", 0, None),
     ] {
-        assert!(chats.load_replies("chat", Some(20), invalid).is_err());
+        assert!(chats
+            .load_replies("chat", Some(cursor(20)), invalid)
+            .is_err());
     }
     assert!(chats
-        .load_replies("chat", Some(19), reply("chat", 10, None))
+        .load_replies("chat", Some(cursor(19)), reply("chat", 10, None))
         .is_err());
     chats
-        .load_replies("chat", Some(20), reply("chat", 10, None))
+        .load_replies("chat", Some(cursor(20)), reply("chat", 10, None))
         .unwrap();
     let page = chats.replies.unwrap();
     assert_eq!(page.points.len(), 2);

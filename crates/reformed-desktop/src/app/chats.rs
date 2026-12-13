@@ -17,6 +17,7 @@ fn request_id() -> Option<String> {
 pub(super) struct Pending {
     action: UiAction,
     phase: Phase,
+    instance: Option<String>,
     source: SessionLifecycle,
     last_seq: u64,
     started: Instant,
@@ -60,6 +61,18 @@ impl DesktopApp {
             browser.error = Some("Finish the current turn and clear your draft first.");
             return;
         }
+        let instance = match &action {
+            UiAction::OpenChat(id)
+            | UiAction::ListReplies { id, .. }
+            | UiAction::SetProject { id, .. } => {
+                let Some(entry) = browser.page.sessions.iter().find(|row| row.id == *id) else {
+                    browser.error = Some("That chat changed. Refresh the list.");
+                    return;
+                };
+                entry.session_instance.clone()
+            }
+            _ => None,
+        };
         let (method, params) = match &action {
             UiAction::ListChats(offset) => (
                 "session.list",
@@ -78,7 +91,7 @@ impl DesktopApp {
                 project,
             } => (
                 "session.project.set",
-                json!({"session_id":id, "previous":previous, "project":project}),
+                json!({"session_id":id, "session_instance":instance, "previous":previous, "project":project}),
             ),
             UiAction::OpenChat(id) => cursor(id),
             UiAction::NewChat => {
@@ -91,7 +104,7 @@ impl DesktopApp {
             }
             UiAction::ListReplies { id, before } => (
                 "session.branch_points",
-                json!({"session_id": id, "before": before}),
+                json!({"session_id":id, "session_instance":instance, "before":before}),
             ),
             UiAction::BranchChat {
                 id,
@@ -137,6 +150,7 @@ impl DesktopApp {
                 _ => Phase::Action,
             },
             action,
+            instance,
             source: chat.lifecycle.clone(),
             last_seq: chat.last_seq,
             started: Instant::now(),
@@ -172,7 +186,7 @@ impl DesktopApp {
                     if let UiAction::BranchChat { id, .. } = &request.action {
                         self.state.chats.retries.remove(id);
                     }
-                    "That saved reply changed. Refresh and choose it again."
+                    "That saved chat changed. Refresh and choose it again."
                 }
                 crate::client::Error::Rpc { code: 4009, .. } => {
                     "Wait for the current turn to finish."
@@ -192,7 +206,7 @@ impl DesktopApp {
         self.state.chats.error = result.err();
     }
 
-    fn apply_chat_reply(&mut self, request: Pending, value: Value) -> Result<(), &'static str> {
+    fn apply_chat_reply(&mut self, mut request: Pending, value: Value) -> Result<(), &'static str> {
         let bridge = self.bridge.as_ref().ok_or("The engine disconnected.")?;
         if !bridge.is_current_chat(&request.source) {
             return Err("The current chat changed. Refresh the list.");
@@ -221,24 +235,19 @@ impl DesktopApp {
                 serde_json::from_value(value).map_err(|_| "Could not read the saved replies.")?;
             return self.state.chats.load_replies(&id, before, page);
         }
-        let branch_key = if let UiAction::BranchChat { id, .. } = &request.action {
-            let (_, key) = self
-                .state
-                .chats
-                .retries
-                .get(id)
-                .filter(|(action, _)| action == &request.action)
-                .ok_or("The branch selection changed. Check All chats.")?;
-            Some(key.as_str())
-        } else {
-            None
-        };
         let next = match (&request.action, &request.phase) {
             (UiAction::BranchChat { id, .. }, Phase::Action) => {
                 let child = value["branched_session_id"]
                     .as_str()
                     .filter(|child| !child.is_empty() && *child != id)
                     .ok_or("The engine did not confirm the new chat. Check All chats.")?;
+                request.instance = Some(
+                    value["session_instance"]
+                        .as_str()
+                        .filter(|key| !key.is_empty())
+                        .ok_or("The engine could not verify this branch. Check All chats.")?
+                        .to_owned(),
+                );
                 Some((Phase::Cursor(child.to_owned()), cursor(child)))
             }
             (_, Phase::Cursor(id)) => {
@@ -246,8 +255,8 @@ impl DesktopApp {
                     .filter(|_| matches!(&request.source, SessionLifecycle::Ready { epoch, .. } if value["epoch"].as_str() == Some(epoch)))
                     .ok_or("The chat connection changed. Refresh and try again.")?;
                 let mut params = json!({"session_id": id});
-                if let Some(key) = branch_key {
-                    params["branch_request_id"] = key.into();
+                if let Some(key) = &request.instance {
+                    params["session_instance"] = key.as_str().into();
                 }
                 Some((
                     Phase::Resume {
@@ -272,8 +281,12 @@ impl DesktopApp {
             });
             return Ok(());
         }
-        if branch_key.is_some_and(|key| value["branch_request_id"] != key) {
-            return Err("The engine could not verify this branch. Check All chats.");
+        if request
+            .instance
+            .as_deref()
+            .is_some_and(|key| value["session_instance"] != key)
+        {
+            return Err("The engine could not verify this chat. Refresh the list.");
         }
         let target: SavedChat =
             serde_json::from_value(value).map_err(|_| "Could not read the saved conversation.")?;

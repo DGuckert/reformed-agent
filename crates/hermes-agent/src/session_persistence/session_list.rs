@@ -25,6 +25,28 @@ pub struct SessionPage {
 }
 
 impl SessionPersistence {
+    // Imports can reproduce the original ID, dates and lineage. Give each local
+    // insert its own identity, preserved by ordinary saves and compression.
+    fn ensure_desktop_instances(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        let installed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='sessions_instance')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !installed {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TRIGGER IF NOT EXISTS sessions_instance AFTER INSERT ON sessions BEGIN
+                    UPDATE sessions SET desktop_instance=lower(hex(randomblob(16))) WHERE id=NEW.id;
+                 END;
+                 UPDATE sessions SET desktop_instance=lower(hex(randomblob(16)))
+                 WHERE desktop_instance IS NULL;",
+            )?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     /// Most recently active local conversation the caller can resume. Use
     /// update instants, unlike the sidebar's creation order. Scan only IDs
     /// and timestamps and never return an empty or superseded conversation.

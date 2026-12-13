@@ -135,6 +135,19 @@ async fn a_retry_across_restart_finds_one_independent_child_even_after_a_parent_
     assert_eq!(store.load_session(child).unwrap(), saved);
     assert_eq!(store.list_session_page(10, 0).unwrap().sessions.len(), 2);
     // Recheck the same authorisation even when returning a receipt.
+    let excluded = caller(|p| p.allowed_sessions = Some(["other".into()].into()));
+    assert_eq!(
+        restarted
+            .call(
+                &excluded,
+                "session.branch_points",
+                json!({"session_id":PARENT})
+            )
+            .await
+            .unwrap_err()
+            .0,
+        -32003
+    );
     for restricted in [
         caller(|p| {
             p.scopes.remove(&RpcScope::SessionCreate);
@@ -247,17 +260,17 @@ async fn a_delayed_retry_cannot_recreate_a_removed_child_or_open_a_reused_id() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    let resume = json!({"session_id":child, "branch_request_id":req["request_id"]});
+    let resume = json!({"session_id":child, "session_instance":reply["session_instance"]});
     let original = chat
         .call(&conn, "session.resume", resume.clone())
         .await
         .unwrap();
     assert_eq!(original["session_id"], child);
-    assert_eq!(original["branch_request_id"], req["request_id"]);
+    assert_eq!(original["session_instance"], reply["session_instance"]);
     for (field, value) in [
         ("submission_id", json!("an-unrelated-submission")),
         ("omit_messages", json!(true)),
-        ("branch_request_id", Value::Null),
+        ("session_instance", Value::Null),
     ] {
         let mut invalid = resume.clone();
         invalid[field] = value;
@@ -273,7 +286,7 @@ async fn a_delayed_retry_cannot_recreate_a_removed_child_or_open_a_reused_id() {
         chat.call(
             &conn,
             "session.resume",
-            json!({"session_id":child, "branch_request_id":"0".repeat(32)})
+            json!({"session_id":child, "session_instance":"0".repeat(32)})
         )
         .await
         .unwrap_err(),
@@ -360,6 +373,66 @@ async fn receipt_failure_rolls_back_all_rows_and_the_child_can_be_retried() {
 }
 
 #[tokio::test]
+async fn reply_paging_checks_the_boundary_even_when_older_answers_survive() {
+    let home = tempfile::tempdir().unwrap();
+    let rows: Vec<_> = (0..2 * PAGE_SIZE + 1)
+        .flat_map(|i| {
+            [
+                Message::user(format!("q{i}")),
+                Message::assistant(format!("a{i}")),
+            ]
+        })
+        .collect();
+    let store = save(home.path(), &rows);
+    let chat = gateway(home.path());
+    let conn = caller(|_| {});
+    let page = answers(&chat).await;
+    let cursor = &page["next_before"];
+    let req = json!({"session_id":PARENT, "before":cursor});
+    let second = chat
+        .call(&conn, "session.branch_points", req.clone())
+        .await
+        .unwrap();
+    assert_eq!(second["points"].as_array().unwrap().len(), PAGE_SIZE);
+    assert_eq!(second["points"][0]["number"], PAGE_SIZE + 1);
+    let last = chat
+        .call(
+            &conn,
+            "session.branch_points",
+            json!({"session_id":PARENT, "before":second["next_before"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(last["points"][0]["number"], 1);
+    assert!(last["next_before"].is_null());
+
+    let db = connection(&store).unwrap();
+    let id = cursor[0].as_i64().unwrap();
+    db.execute("UPDATE messages SET content='Edited' WHERE id=?1", [id])
+        .unwrap();
+    assert_eq!(
+        chat.call(&conn, "session.branch_points", req)
+            .await
+            .unwrap_err(),
+        stale()
+    );
+    let current = answers(&chat).await;
+    db.execute("UPDATE messages SET active=0 WHERE id>=?1", [id])
+        .unwrap();
+    assert_eq!(
+        chat.call(
+            &conn,
+            "session.branch_points",
+            json!({"session_id":PARENT,"before":current["next_before"]})
+        )
+        .await
+        .unwrap_err(),
+        stale()
+    );
+    assert_eq!(answers(&chat).await["points"][0]["number"], PAGE_SIZE + 1);
+}
+
+#[tokio::test]
 async fn answer_pages_are_bounded_and_exclude_broken_tool_exchanges() {
     let home = tempfile::tempdir().unwrap();
     let mut rows = vec![];
@@ -386,6 +459,27 @@ async fn answer_pages_are_bounded_and_exclude_broken_tool_exchanges() {
     assert_eq!(more["points"].as_array().unwrap().len(), 1);
     assert_eq!(more["points"][0]["answer"], "a0");
     assert!(more["next_before"].is_null());
+    save(home.path(), &rows);
+    assert_eq!(
+        chat.call(
+            &conn,
+            "session.branch_points",
+            json!({"session_id":PARENT, "before":page["next_before"]})
+        )
+        .await
+        .unwrap_err(),
+        stale()
+    );
+    let fresh = answers(&chat).await;
+    let older = chat
+        .call(
+            &conn,
+            "session.branch_points",
+            json!({"session_id":PARENT, "before":fresh["next_before"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(older["points"][0]["number"], 1);
     for index in [2, 3] {
         let mut damaged = history();
         damaged.remove(index);

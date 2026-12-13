@@ -41,8 +41,16 @@ async fn catalogue(chat: &Arc<Chat>, conn: &Conn, options: Value, offset: usize)
     .unwrap()
 }
 
-fn change(id: &str, from: &str, to: &str) -> Value {
-    json!({"session_id":id, "previous":from, "project":to})
+fn change(store: &SessionPersistence, id: &str, from: &str, to: &str) -> Value {
+    let instance: String = connection(store)
+        .unwrap()
+        .query_row(
+            "SELECT desktop_instance FROM sessions WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    json!({"session_id":id,"session_instance":instance,"previous":from,"project":to})
 }
 
 #[tokio::test]
@@ -63,9 +71,13 @@ async fn the_catalogue_searches_beyond_page_one_and_only_counts_visible_matches(
         [],
     )
     .unwrap();
-    chat.call(&all, "session.project.set", change("older", "", "Goodman"))
-        .await
-        .unwrap();
+    chat.call(
+        &all,
+        "session.project.set",
+        change(&store, "older", "", "Goodman"),
+    )
+    .await
+    .unwrap();
     let before = catalogue(&chat, &restricted, json!({}), 0).await;
     assert_eq!(before["sessions"][0]["id"], "recent");
     assert_eq!(before["next_offset"], 1);
@@ -162,9 +174,13 @@ async fn moving_the_previous_page_does_not_skip_the_next_chat() {
     let conn = client(|_| {});
     let first = catalogue(&chat, &conn, json!({"project":"Team"}), 0).await;
     assert_eq!(first["sessions"][0]["id"], "c");
-    chat.call(&conn, "session.project.set", change("c", "Team", "Other"))
-        .await
-        .unwrap();
+    chat.call(
+        &conn,
+        "session.project.set",
+        change(&store, "c", "Team", "Other"),
+    )
+    .await
+    .unwrap();
     let next = catalogue(
         &chat,
         &conn,
@@ -208,13 +224,19 @@ async fn an_old_profile_upgrades_once_and_labels_follow_the_live_chat_only() {
     let store = SessionPersistence::new(home.path());
     save(&store, "one", "First");
     let db = connection(&store).unwrap();
-    db.execute("ALTER TABLE sessions DROP COLUMN desktop_project", [])
-        .unwrap();
+    db.execute_batch(
+        "DROP TRIGGER sessions_instance;
+                      ALTER TABLE sessions DROP COLUMN desktop_instance;
+                      ALTER TABLE sessions DROP COLUMN desktop_project;",
+    )
+    .unwrap();
     let chat = gateway(home.path());
     let conn = client(|_| {});
     let before = catalogue(&chat, &conn, json!({}), 0).await;
     assert_eq!(before["sessions"][0]["project"], "");
-    let set = change("one", "", "Audit");
+    let instance = &before["sessions"][0]["session_instance"];
+    assert_eq!(instance.as_str().unwrap().len(), 32);
+    let set = change(&store, "one", "", "Audit");
     for _ in 0..2 {
         chat.call(&conn, "session.project.set", set.clone())
             .await
@@ -235,6 +257,7 @@ async fn an_old_profile_upgrades_once_and_labels_follow_the_live_chat_only() {
     store.ensure_db().unwrap();
     let after = catalogue(&chat, &conn, json!({}), 0).await;
     assert_eq!(after["sessions"][0]["project"], "Audit");
+    assert_eq!(after["sessions"][0]["session_instance"], *instance);
     assert!(after["next_offset"].is_null());
     assert_eq!(
         db.query_row(
@@ -252,9 +275,29 @@ async fn an_old_profile_upgrades_once_and_labels_follow_the_live_chat_only() {
         json!([])
     );
     save(&store, "one", "Another chat using the same ID");
+    let open = json!({"session_id":"one", "session_instance":instance});
+    for method in ["session.resume", "session.branch_points"] {
+        assert_eq!(
+            chat.call(&conn, method, open.clone()).await.unwrap_err().0,
+            4090
+        );
+    }
     assert_eq!(
-        catalogue(&chat, &conn, json!({}), 0).await["sessions"][0]["project"],
-        ""
+        chat.call(&conn, "session.project.set", set)
+            .await
+            .unwrap_err()
+            .0,
+        4091
+    );
+    let refreshed = catalogue(&chat, &conn, json!({}), 0).await;
+    let other = &refreshed["sessions"][0];
+    assert_eq!(other["project"], "");
+    assert_ne!(other["session_instance"], *instance);
+    let resume = json!({"session_id":"one","session_instance":other["session_instance"]});
+    let snapshot = chat.call(&conn, "session.resume", resume).await.unwrap();
+    assert_eq!(
+        snapshot["messages"][0]["content"],
+        "Another chat using the same ID"
     );
 }
 
@@ -265,9 +308,13 @@ async fn retrying_a_branch_does_not_move_it_when_its_parent_changed_projects() {
     save(&store, "one", "Plans");
     let chat = gateway(home.path());
     let conn = client(|_| {});
-    chat.call(&conn, "session.project.set", change("one", "", "Drafts"))
-        .await
-        .unwrap();
+    chat.call(
+        &conn,
+        "session.project.set",
+        change(&store, "one", "", "Drafts"),
+    )
+    .await
+    .unwrap();
     let page = chat
         .call(&conn, "session.branch_points", json!({"session_id":"one"}))
         .await
@@ -282,7 +329,7 @@ async fn retrying_a_branch_does_not_move_it_when_its_parent_changed_projects() {
     chat.call(
         &conn,
         "session.project.set",
-        change("one", "Drafts", "Done"),
+        change(&store, "one", "Drafts", "Done"),
     )
     .await
     .unwrap();
@@ -313,7 +360,7 @@ async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
         client(|p| p.allowed_sessions = Some(["other".into()].into())),
     ] {
         assert_eq!(
-            chat.call(&forbidden, method, change("one", "", "Secret"))
+            chat.call(&forbidden, method, change(&store, "one", "", "Secret"))
                 .await
                 .unwrap_err()
                 .0,
@@ -322,10 +369,10 @@ async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
     }
     let conn = client(|_| {});
     for bad in [
-        change("one", "", "   "),
-        change("one", "", "a\u{202e}b"),
-        change("one", "", &"x".repeat(65)),
-        change("one", "\t", "Name"),
+        change(&store, "one", "", "   "),
+        change(&store, "one", "", "a\u{202e}b"),
+        change(&store, "one", "", &"x".repeat(65)),
+        change(&store, "one", "\t", "Name"),
         json!({"session_id":"one","project":"No comparison"}),
         json!({"session_id":"one","previous":"","project":"Name","cwd":"/test"}),
     ] {
@@ -345,8 +392,8 @@ async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
         );
     }
     let (a, b) = tokio::join!(
-        chat.call(&conn, method, change("one", "", "A")),
-        chat.call(&conn, method, change("one", "", "B"))
+        chat.call(&conn, method, change(&store, "one", "", "A")),
+        chat.call(&conn, method, change(&store, "one", "", "B"))
     );
     let winner = match (a, b) {
         (Ok(a), Err((4091, _))) => a,
@@ -358,7 +405,7 @@ async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
         catalogue(&chat, &conn, json!({}), 0).await["projects"],
         json!([name])
     );
-    chat.call(&conn, method, change("one", name, ""))
+    chat.call(&conn, method, change(&store, "one", name, ""))
         .await
         .unwrap();
     assert_eq!(

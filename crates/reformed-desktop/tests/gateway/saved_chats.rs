@@ -14,9 +14,13 @@ use reformed_desktop::{
 use serde_json::Value;
 
 fn window(addr: std::net::SocketAddr) -> Harness<'static, DesktopApp> {
+    window_and_client(addr).0
+}
+
+fn window_and_client(addr: std::net::SocketAddr) -> (Harness<'static, DesktopApp>, Client) {
     let (client, events) = Client::new(|| {});
     let bridge = Bridge::from_client(
-        client,
+        client.clone(),
         events,
         MAX_NOTIFICATIONS,
         Arc::new(|_| {}),
@@ -25,12 +29,13 @@ fn window(addr: std::net::SocketAddr) -> Harness<'static, DesktopApp> {
     bridge.select_run(1);
     bridge.connect(addr, Token::new(secret()).unwrap(), 1);
     let mut slot = Some(bridge);
-    Harness::builder()
+    let window = Harness::builder()
         .allow_missing_glyphs()
         .build_eframe(move |cc| {
             DesktopApp::build_from(&cc.egui_ctx, None, None, false)
                 .with_bridge(slot.take().unwrap())
-        })
+        });
+    (window, client)
 }
 
 #[track_caller]
@@ -218,6 +223,63 @@ fn a_saved_chat_reopens_in_a_fresh_window_and_continues_without_repeating_a_turn
     let context = requests[1]["messages"].to_string();
     assert_eq!(context.matches("Wexler McGill case notes").count(), 1);
     assert_eq!(context.matches("Add a date").count(), 1);
+}
+
+#[test]
+fn a_second_window_finishing_a_turn_during_open_requires_a_fresh_snapshot() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    // A private launch admits one window. The child listener supports two
+    // independent canonical clients against the same live sessions.
+    let (listener, gateway) = runtime.block_on(super::configured_gateway(&home, requests.clone()));
+    let addr = listener.local_addr().unwrap();
+    let _served = runtime.spawn(hermes_desktop_gateway::serve_child(
+        listener,
+        secret(),
+        gateway,
+    ));
+    let mut writer = window(addr);
+    let id = ready(&mut writer, 0);
+    submit(&mut writer, "Shared plans");
+    ready(&mut writer, 2);
+    let (mut reader, client) = window_and_client(addr);
+    let current = ready(&mut reader, 0);
+    assert_ne!(id, current);
+    click(&mut reader, "Chats");
+    click(&mut reader, "Open Shared plans");
+
+    // A second read on this connection follows the cursor request. Hold
+    // the reader's next frame until the other window has finished its turn.
+    let mut fence = client.request::<Value>(
+        "session.events.since",
+        serde_json::json!({"session_id":id,"last_seen":u64::MAX}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(reply) = fence.poll() {
+            assert!(reply.unwrap()["latest_seq"].as_u64().unwrap() > 0);
+            break;
+        }
+        assert!(Instant::now() < deadline, "no cursor reply");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    submit(&mut writer, "One more detail");
+    assert_eq!(ready(&mut writer, 4), id);
+    until(&mut reader, "crossed snapshot refused", |h| {
+        h.query_by_label("The saved chat changed whilst opening. Try opening it again.")
+            .is_some()
+    });
+    assert!(
+        matches!(chat(&mut reader).lifecycle, SessionLifecycle::Ready{session_id,..} if session_id==current)
+    );
+    assert!(chat(&mut reader).transcript.is_empty());
+    click(&mut reader, "Open Shared plans");
+    assert_eq!(ready(&mut reader, 4), id);
+    let rows = chat(&mut reader).transcript;
+    assert_eq!(rows[2].content, "One more detail");
+    assert_eq!(rows[3].content, "Hello wörld!");
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
 #[test]
