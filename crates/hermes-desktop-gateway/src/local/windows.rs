@@ -54,36 +54,33 @@ impl LocalRuntime {
 /// as lost.
 const ACCEPT_RETRIES: u32 = 50;
 
-/// Out of handles, say: pause and try again instead of spinning. Only a
-/// control channel that stays down ends the loop.
-async fn keep_serving(accepted: bool, failures: &mut u32) -> bool {
-    if accepted {
+/// Out of handles, say: pause and try again instead of spinning. `None` once
+/// the control channel stays down.
+async fn retried<T>(accepted: io::Result<T>, failures: &mut u32) -> Option<io::Result<T>> {
+    if accepted.is_ok() {
         *failures = 0;
-        return true;
+        return Some(accepted);
     }
     *failures += 1;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    *failures < ACCEPT_RETRIES
+    (*failures < ACCEPT_RETRIES).then_some(accepted)
 }
 
 pub(super) async fn serve_control(claim: Arc<Claim>, control: Arc<Control>) {
     let mut listener = claim.listener.lock().await;
     let mut failures = 0;
-    let mut accepted = listener.accept().await;
-    while keep_serving(accepted.is_ok(), &mut failures).await {
-        if let Ok(mut stream) = accepted {
-            let result =
-                tokio::time::timeout(CONTROL_TIMEOUT, answer(&mut stream, &claim, &control)).await;
-            if let Ok(Ok(stop)) = result {
-                // Disconnecting discards unread replies. Give the client time to
-                // consume its line and close, without letting it hold the listener.
-                let _ = tokio::time::timeout(CONTROL_TIMEOUT, stream.read_u8()).await;
-                if stop {
-                    break;
-                }
+    while let Some(accepted) = retried(listener.accept().await, &mut failures).await {
+        let Ok(mut stream) = accepted else { continue };
+        let result =
+            tokio::time::timeout(CONTROL_TIMEOUT, answer(&mut stream, &claim, &control)).await;
+        if let Ok(Ok(stop)) = result {
+            // Disconnecting discards unread replies. Give the client time to
+            // consume its line and close, without letting it hold the listener.
+            let _ = tokio::time::timeout(CONTROL_TIMEOUT, stream.read_u8()).await;
+            if stop {
+                break;
             }
         }
-        accepted = listener.accept().await;
     }
     // A gateway without a control channel cannot be discovered or stopped.
     claim.stop.notify_one();
@@ -221,15 +218,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_failed_accept_is_retried_until_the_channel_stays_down() {
+        let failed = || Err::<(), _>(io::Error::other("out of handles"));
         let mut failures = 0;
         for _ in 1..ACCEPT_RETRIES {
-            assert!(keep_serving(false, &mut failures).await);
+            assert!(retried(failed(), &mut failures).await.is_some());
         }
         // One served client clears the count.
-        assert!(keep_serving(true, &mut failures).await);
+        assert!(retried(Ok(()), &mut failures).await.is_some());
         assert_eq!(failures, 0);
         failures = ACCEPT_RETRIES - 1;
-        assert!(!keep_serving(false, &mut failures).await);
+        assert!(retried(failed(), &mut failures).await.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
