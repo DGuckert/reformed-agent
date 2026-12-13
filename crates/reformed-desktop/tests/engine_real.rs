@@ -445,12 +445,13 @@ fn while_closed(close: Close, model: &Model, db: &rusqlite::Connection, turn: &T
 }
 
 fn verify_reopened(
-    (bridge, restored, attached_epoch): (Bridge, String, String),
+    reopened: (Bridge, String, String),
     close: Close,
     model: &Model,
     db: &rusqlite::Connection,
     turn: &Turn,
 ) {
+    let (bridge, restored, attached_epoch) = reopened;
     assert_eq!(restored, turn.session);
     assert_eq!(attached_epoch, turn.epoch);
     let live = matches!(

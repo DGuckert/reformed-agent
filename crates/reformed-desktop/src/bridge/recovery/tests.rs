@@ -1,4 +1,6 @@
 use super::*;
+
+mod failures;
 use crate::chat::{ChatEffect, GatewayEvent, GatewayEventKind, SessionLifecycle};
 
 fn pending(input: &str, status: &str) -> Admission {
@@ -199,32 +201,6 @@ fn close_while_opening_preserves_the_pointer_for_the_next_window() {
     assert_eq!(saved.input_id, "ours");
 }
 
-#[test]
-fn explicit_exit_after_a_save_error_does_not_write_again_on_drop() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("pending");
-    std::fs::create_dir(&path).unwrap();
-    let bridge = crate::bridge::Bridge::stopped(String::new());
-    {
-        let mut state = bridge.state.lock().unwrap();
-        state.recovery_path = Some(path.clone());
-        let chat = &mut state.chat;
-        let Some(ChatEffect::CreateSession { request_id, .. }) = chat.on_connected(1, "ep".into())
-        else {
-            panic!()
-        };
-        assert!(chat.on_session_created(1, "ep", &request_id, Ok("original".into())));
-        chat.set_composer("draft");
-        chat.submit().unwrap();
-    }
-    assert!(bridge.prepare_close().is_err());
-    assert!(!bridge.state.lock().unwrap().shutting_down);
-    std::fs::remove_dir(&path).unwrap();
-    bridge.close_without_saving();
-    drop(bridge);
-    assert!(!path.exists());
-}
-
 fn shared_receipt(path: &Path, outcome: &str) -> (ChatState, String, Recovery) {
     let (chat, request, mut recovery) = prepare(path);
     std::fs::remove_file(path).unwrap();
@@ -281,6 +257,7 @@ fn only_a_matching_terminal_receipt_can_retire_a_detached_turn() {
         "completed",
         "failed",
         "unrecognised",
+        "incomplete",
         "missing",
         "wrong-input",
         "wrong-session",
@@ -290,6 +267,7 @@ fn only_a_matching_terminal_receipt_can_retire_a_detached_turn() {
         let (mut chat, request, mut recovery) = shared_receipt(&path, outcome);
         let receipt = recovery.snapshot.submission.as_mut().unwrap();
         match outcome {
+            "incomplete" => receipt.status = "started".into(),
             "wrong-input" => receipt.input_id = "other".into(),
             "wrong-session" => receipt.reference.session_id = "other".into(),
             "missing" => recovery.snapshot.submission = None,
@@ -479,6 +457,10 @@ fn a_missing_receipt_does_not_replay_history_already_in_the_snapshot() {
     let path = tmp.path().join("pending");
     let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
     recovery.snapshot.submission = None;
+    recovery.snapshot.messages.push(Message {
+        role: "tool".into(),
+        content: "internal".into(),
+    });
     recovery.snapshot.messages.push(Message {
         role: "assistant".into(),
         content: "earlier answer".into(),

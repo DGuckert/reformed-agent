@@ -1,8 +1,26 @@
 fn append_gateway_check(cli: &Cli, checks: &mut Vec<serde_json::Value>) {
     let pid_path = gateway_pid_path_for_cli(cli);
-    let pid = read_gateway_pid(&pid_path);
-    let live = pid.map_or(Ok(false), |pid| gateway_record_is_live(cli, pid));
+    let (pid, live) = match gateway_pid_record(&pid_path) {
+        Ok(Some((pid, _))) => (Some(pid), gateway_record_is_live(cli, pid)),
+        Ok(None) => (None, Ok(false)),
+        Err(err) => (None, Err(err)),
+    };
     checks.push(gateway_pid_diagnostic(&pid_path, pid, live));
+}
+
+// A missing record is different from one we cannot safely inspect. Read the
+// same regular file for diagnostics and for any later identity-checked repair.
+fn gateway_pid_record(path: &Path) -> std::io::Result<Option<(u32, hermes_config::NoFollowRead)>> {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+        Ok(_) => {}
+    }
+    let read = hermes_config::read_regular_file_no_follow(path).map_err(std::io::Error::other)?;
+    let pid = parse_gateway_pid(&read.content)
+        .filter(|pid| *pid > 0 && (!cfg!(unix) || *pid <= i32::MAX as u32))
+        .ok_or(std::io::ErrorKind::InvalidData)?;
+    Ok(Some((pid, read)))
 }
 
 fn gateway_pid_diagnostic(
@@ -29,35 +47,31 @@ fn gateway_pid_diagnostic(
 
 fn append_gateway_pid_debug(report: &mut String, cli: &Cli) {
     let pid_path = gateway_pid_path_for_cli(cli);
-    if let Some(pid) = read_gateway_pid(&pid_path) {
-        report.push_str(&format!(
+    match gateway_pid_record(&pid_path) {
+        Ok(Some((pid, _))) => report.push_str(&format!(
             "- gateway_pid: {} (alive={})\n",
             pid,
             gateway_record_is_live(cli, pid)
                 .map(|live| live.to_string())
                 .unwrap_or_else(|_| "unknown".to_string())
-        ));
-    } else {
-        report.push_str("- gateway_pid: none\n");
+        )),
+        Ok(None) => report.push_str("- gateway_pid: none\n"),
+        Err(_) => report.push_str("- gateway_pid: unreadable (alive=unknown)\n"),
     }
 }
 
 fn check_gateway_pid_file(cli: &Cli, actions: &mut Vec<serde_json::Value>) {
     let path = gateway_pid_path_for_cli(cli);
-    if !path.exists() {
-        return;
-    }
-    let record = hermes_config::read_regular_file_no_follow(&path)
-        .ok()
-        .and_then(|read| parse_gateway_pid(&read.content).map(|pid| (pid, read)));
-    let Some((pid, read)) = record else {
-        actions.push(serde_json::json!({
+    match gateway_pid_record(&path) {
+        Ok(None) => {}
+        Ok(Some((pid, read))) => {
+            repair_gateway_record(actions, &path, read, pid, gateway_record_is_live(cli, pid));
+        }
+        Err(_) => actions.push(serde_json::json!({
             "ok": true, "status": "noop",
             "detail": format!("pid file {} is unreadable; left unchanged", path.display()),
-        }));
-        return;
-    };
-    repair_gateway_record(actions, &path, read, pid, gateway_record_is_live(cli, pid));
+        })),
+    }
 }
 
 fn repair_gateway_record(
@@ -93,6 +107,65 @@ fn repair_gateway_record(
 #[cfg(test)]
 mod gateway_pid_repair_tests {
     use super::*;
+
+    #[test]
+    fn doctor_distinguishes_missing_invalid_and_stale_pid_records() {
+        use clap::Parser;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cli = Cli::parse_from([
+            "reformed",
+            "--config-dir",
+            dir.path().to_str().unwrap(),
+            "doctor",
+        ]);
+        let path = gateway_pid_path_for_cli(&cli);
+        let invalid = dir.path().join("invalid\0name");
+        assert!(gateway_pid_record(&invalid).is_err());
+        let inspect = || {
+            let mut checks = Vec::new();
+            let mut report = String::new();
+            append_gateway_check(&cli, &mut checks);
+            append_gateway_pid_debug(&mut report, &cli);
+            (checks.remove(0), report)
+        };
+        let mut actions = Vec::new();
+        check_gateway_pid_file(&cli, &mut actions);
+        assert!(actions.is_empty());
+        let (missing, report) = inspect();
+        assert_eq!(missing["verified"], true);
+        assert_eq!(report, "- gateway_pid: none\n");
+        for raw in ["not a pid", "0", "{\"pid\":0}"] {
+            std::fs::write(&path, raw).unwrap();
+            let (diagnostic, report) = inspect();
+            assert_eq!(diagnostic["verified"], false);
+            assert_eq!(diagnostic["ok"], false);
+            assert!(report.contains("alive=unknown"));
+            check_gateway_pid_file(&cli, &mut actions);
+            assert_eq!(actions.pop().unwrap()["status"], "noop");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        write_gateway_pid(&path, 2_000_000_000).unwrap();
+        let (stale, report) = inspect();
+        assert_eq!(stale["verified"], true);
+        assert_eq!(stale["ok"], false);
+        assert!(report.contains("alive=false"));
+        check_gateway_pid_file(&cli, &mut actions);
+        assert_eq!(actions[0]["status"], "fixed");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_verified_live_owner_keeps_its_pid_record() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("gateway.pid");
+        write_gateway_pid(&path, 41).unwrap();
+        let read = hermes_config::read_regular_file_no_follow(&path).unwrap();
+        let mut actions = Vec::new();
+        repair_gateway_record(&mut actions, &path, read, 41, Ok(true));
+        assert_eq!(actions[0]["status"], "noop");
+        assert_eq!(read_gateway_pid(&path), Some(41));
+    }
 
     #[test]
     fn leaves_an_unverified_or_replaced_gateway_record_alone() {

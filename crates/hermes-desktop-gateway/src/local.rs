@@ -38,7 +38,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use hermes_config::owner_only::local_pipe::canonical_home as resolve_home;
+use hermes_config::owner_only::local_pipe::{canonical_home as resolve_home, MAX_LINE};
 #[cfg(windows)]
 use windows::{discover, serve_control, spawn};
 #[cfg(windows)]
@@ -59,6 +59,7 @@ const STATE: &str = "gateway_state.json";
 #[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 103;
 /// Longest request or reply line on the control socket.
+#[cfg(unix)]
 const MAX_LINE: usize = 64 << 10;
 /// How long one control connection may take to send its line or read the reply.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);

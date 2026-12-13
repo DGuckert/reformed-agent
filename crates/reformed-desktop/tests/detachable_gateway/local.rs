@@ -54,6 +54,35 @@ async fn closing_during_a_stalled_ticket_reply_leaves_the_windows_owner_running(
     local_pipe::bind(&home).unwrap();
 }
 
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mismatched_process_cannot_issue_a_ticket_for_the_desktop() {
+    use hermes_config::owner_only::local_pipe;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = local_pipe::canonical_home(dir.path()).unwrap();
+    let mut owner = local_pipe::bind(&home).unwrap();
+    let provider = LocalSocketProvider::new(home);
+    let client = tokio::task::spawn_blocking(move || provider.resolve());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut pipe = BufReader::new(owner.accept().await.unwrap());
+        let mut line = String::new();
+        pipe.read_line(&mut line).await.unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["verb"], "identify");
+        pipe.write_all(b"{\"result\":{\"pid\":0}}\n").await.unwrap();
+        let error = client
+            .await
+            .unwrap()
+            .err()
+            .expect("accepted a mismatched PID");
+        assert_eq!(error, "permanent: gateway process identity mismatch");
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {

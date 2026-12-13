@@ -1487,15 +1487,16 @@ pub(crate) mod tests {
         let _global_env = hermes_config::managed_gateway::test_lock::lock();
         let _lock = lock_env();
         let home = tempfile::tempdir().expect("temp home");
-        let hermes_home = tempfile::tempdir().expect("temp hermes home");
+        // Other registries in this test process can read HERMES_HOME. Give the
+        // desktop its own unadvertised data directory, just as the gateway does.
+        let desktop = tempfile::tempdir().expect("desktop data");
         let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
-        let _hermes_home =
-            EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
-        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), false);
+        let _hermes_home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let names = registered_all_names_with_data_dir(desktop.path().to_path_buf(), false);
 
         assert!(names.contains(&"terminal".to_string()));
         assert!(!names.contains(&"session_search".to_string()));
-        assert!(!hermes_home.path().join("sessions.db").exists());
+        assert!(!desktop.path().join("sessions.db").exists());
     }
 
     #[test]

@@ -211,15 +211,37 @@ impl ChatState {
     }
 
     fn apply_event_kind(&mut self, kind: GatewayEventKind, seq: Option<u64>) {
+        let (admission, turn) = match &kind {
+            GatewayEventKind::MessageStart {
+                admission_id,
+                turn_id,
+            }
+            | GatewayEventKind::MessageDelta {
+                admission_id,
+                turn_id,
+                ..
+            }
+            | GatewayEventKind::MessageComplete {
+                admission_id,
+                turn_id,
+                ..
+            } => (admission_id.as_deref(), turn_id.as_deref()),
+            GatewayEventKind::Other => return,
+        };
+        // Replay can give a late frame a new sequence number. Still advance
+        // the cursor, but never let it reopen a visible or recently closed row.
+        if admission.or(turn).is_some_and(|id| self.reply_finished(id)) {
+            return;
+        }
+        self.promote_pending_submission(admission);
+        if let Some(id) = admission {
+            push_bounded(&mut self.seen_admissions, id.to_owned());
+        }
         match kind {
             GatewayEventKind::MessageStart {
                 turn_id,
                 admission_id,
             } => {
-                self.promote_pending_submission(admission_id.as_deref());
-                if let Some(aid) = admission_id.as_ref() {
-                    push_bounded(&mut self.seen_admissions, aid.clone());
-                }
                 let msg_id = admission_id
                     .or(turn_id)
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
@@ -231,10 +253,6 @@ impl ChatState {
                 admission_id,
                 text,
             } => {
-                self.promote_pending_submission(admission_id.as_deref());
-                if let Some(aid) = admission_id.as_ref() {
-                    push_bounded(&mut self.seen_admissions, aid.clone());
-                }
                 let msg_id = admission_id
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
@@ -248,24 +266,16 @@ impl ChatState {
                 status,
                 error,
             } => {
-                let _ = self.promote_pending_submission(admission_id.as_deref());
-                let already_closed = admission_id.as_deref().is_some_and(|aid| {
-                    self.completed_admissions.iter().any(|c| c == aid)
-                        || self.dismissed_admissions.iter().any(|c| c == aid)
-                });
+                let dismissed = admission_id
+                    .as_deref()
+                    .is_some_and(|aid| self.dismissed_admissions.iter().any(|c| c == aid));
                 let settles_active =
-                    !already_closed && self.completion_owns_active(admission_id.as_deref());
-                if let Some(aid) = admission_id.as_ref() {
-                    push_bounded(&mut self.seen_admissions, aid.clone());
-                }
+                    !dismissed && self.completion_owns_active(admission_id.as_deref());
                 let msg_id = admission_id
-                    .clone()
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
-                if let Some(aid) = admission_id {
-                    push_bounded(&mut self.completed_admissions, aid);
-                }
+                push_bounded(&mut self.completed_admissions, msg_id.clone());
                 if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
                     self.active_assistant_id = None;
                 }
@@ -273,8 +283,8 @@ impl ChatState {
                     self.complete_reply(&msg_id, &text, error.as_deref(), settles_active);
                 } else {
                     let reason = error.unwrap_or_else(|| format!("Turn ended with {status}."));
-                    let show_failure = settles_active
-                        || (!already_closed && matches!(self.submit, SubmitState::Idle));
+                    let show_failure =
+                        settles_active || (!dismissed && matches!(self.submit, SubmitState::Idle));
                     self.fail_reply(&msg_id, &text, reason, show_failure);
                 }
             }
@@ -299,10 +309,17 @@ impl ChatState {
     }
 
     fn fail_reply(&mut self, id: &str, text: &str, reason: String, show_failure: bool) {
-        if let Some(message) = self.transcript.iter_mut().find(|m| m.id == id) {
-            if !text.is_empty() {
-                message.content = bound_text(text, self.max_message_bytes);
-            }
+        let limit = self.max_message_bytes;
+        let message = if text.is_empty() {
+            self.transcript
+                .iter_mut()
+                .find(|m| m.role == Role::Assistant && m.id == id)
+        } else {
+            let message = self.ensure_assistant_message(id);
+            message.content = bound_text(text, limit);
+            Some(message)
+        };
+        if let Some(message) = message {
             message.status = MessageStatus::Failed;
         }
         let err_id = self.alloc_id("err");
@@ -316,6 +333,15 @@ impl ChatState {
             self.last_error = Some(reason.clone());
             self.submit = SubmitState::Failed { reason };
         }
+    }
+
+    fn reply_finished(&self, id: &str) -> bool {
+        self.completed_admissions.iter().any(|done| done == id)
+            || self.transcript.iter().rev().any(|row| {
+                row.role == Role::Assistant
+                    && row.id == id
+                    && row.status != MessageStatus::Streaming
+            })
     }
 
     fn is_non_promotable(&self, aid: &str) -> bool {
@@ -403,7 +429,11 @@ impl ChatState {
     }
 
     fn ensure_assistant_message(&mut self, id: &str) -> &mut ChatMessage {
-        if let Some(pos) = self.transcript.iter().position(|m| m.id == id) {
+        if let Some(pos) = self
+            .transcript
+            .iter()
+            .position(|m| m.role == Role::Assistant && m.id == id)
+        {
             return &mut self.transcript[pos];
         }
         self.push_message(ChatMessage {

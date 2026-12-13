@@ -62,3 +62,41 @@ impl Dispatcher {
         self.connect_and_wake(target);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_and_stop_reach_the_window_but_late_callbacks_do_not() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let state = BridgeState::new(Status::Starting, MAX_NOTIFICATIONS);
+        let (tx, rx) = mpsc::channel();
+        let bridge = Bridge::new(state, None, Arc::new(move || tx.send(()).unwrap()));
+        let retry_in = Duration::from_millis(80);
+        let reason = String::from("temporary failure");
+        bridge.dispatcher.on_engine_state(&EngineState::Restarting {
+            retry_in,
+            reason: reason.clone(),
+        });
+        rx.try_recv().unwrap();
+        assert_eq!(bridge.status(), Status::Restarting { retry_in, reason });
+        let reason = String::from("failed to restart");
+        bridge.dispatcher.on_engine_state(&EngineState::Stopped {
+            reason: reason.clone(),
+        });
+        rx.try_recv().unwrap();
+        assert_eq!(
+            bridge.status(),
+            Status::Stopped {
+                reason: reason.clone()
+            }
+        );
+        bridge.prepare_close().unwrap();
+        bridge.dispatcher.on_engine_state(&EngineState::Starting);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(bridge.status(), Status::Stopped { reason });
+    }
+}
