@@ -69,22 +69,21 @@ async fn keep_serving(accepted: bool, failures: &mut u32) -> bool {
 pub(super) async fn serve_control(claim: Arc<Claim>, control: Arc<Control>) {
     let mut listener = claim.listener.lock().await;
     let mut failures = 0;
-    loop {
-        let accepted = listener.accept().await;
-        if !keep_serving(accepted.is_ok(), &mut failures).await {
-            break;
-        }
-        let Ok(mut stream) = accepted else { continue };
-        let result =
-            tokio::time::timeout(CONTROL_TIMEOUT, answer(&mut stream, &claim, &control)).await;
-        if let Ok(Ok(stop)) = result {
-            // Disconnecting discards unread replies. Give the client time to
-            // consume its line and close, without letting it hold the listener.
-            let _ = tokio::time::timeout(CONTROL_TIMEOUT, stream.read_u8()).await;
-            if stop {
-                break;
+    let mut accepted = listener.accept().await;
+    while keep_serving(accepted.is_ok(), &mut failures).await {
+        if let Ok(mut stream) = accepted {
+            let result =
+                tokio::time::timeout(CONTROL_TIMEOUT, answer(&mut stream, &claim, &control)).await;
+            if let Ok(Ok(stop)) = result {
+                // Disconnecting discards unread replies. Give the client time to
+                // consume its line and close, without letting it hold the listener.
+                let _ = tokio::time::timeout(CONTROL_TIMEOUT, stream.read_u8()).await;
+                if stop {
+                    break;
+                }
             }
         }
+        accepted = listener.accept().await;
     }
     // A gateway without a control channel cannot be discovered or stopped.
     claim.stop.notify_one();
