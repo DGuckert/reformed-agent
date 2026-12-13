@@ -13,6 +13,9 @@ use reformed_desktop::{
 };
 use serde_json::Value;
 
+#[path = "saved_chat_guards.rs"]
+mod guards;
+
 fn window(addr: std::net::SocketAddr) -> Harness<'static, DesktopApp> {
     window_and_client(addr).0
 }

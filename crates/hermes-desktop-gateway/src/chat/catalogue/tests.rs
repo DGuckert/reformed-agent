@@ -344,6 +344,52 @@ async fn retrying_a_branch_does_not_move_it_when_its_parent_changed_projects() {
 }
 
 #[tokio::test]
+async fn a_damaged_row_does_not_hide_a_valid_chat_or_expose_a_bad_project() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    save(&store, "good", "Still readable");
+    save(&store, "bad", "No date");
+    let db = connection(&store).unwrap();
+    db.execute_batch(
+        "UPDATE sessions SET desktop_project=' bad ' WHERE id='good';
+         UPDATE sessions SET updated_at='invalid', desktop_project=x'ff' WHERE id='bad';",
+    )
+    .unwrap();
+    let page = catalogue(&gateway(home.path()), &client(|_| {}), json!({}), 0).await;
+    assert_eq!(page["projects"], json!([]));
+    assert_eq!(page["sessions"][0]["id"], "good");
+    assert_eq!(page["sessions"][0]["project"], "");
+    assert!(page["next_offset"].is_null());
+}
+
+#[tokio::test]
+async fn a_refused_project_write_does_not_report_success_or_leak_database_details() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    save(&store, "one", "Draft");
+    connection(&store)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_move BEFORE UPDATE OF desktop_project ON sessions
+         BEGIN SELECT RAISE(ABORT, 'private diagnostic'); END;",
+        )
+        .unwrap();
+    let chat = gateway(home.path());
+    let conn = client(|_| {});
+    let req = change(&store, "one", "", "Moved");
+    assert_eq!(
+        chat.call(&conn, "session.project.set", req)
+            .await
+            .unwrap_err(),
+        failed(())
+    );
+    assert_eq!(
+        catalogue(&chat, &conn, json!({}), 0).await["projects"],
+        json!([])
+    );
+}
+
+#[tokio::test]
 async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
     let home = tempfile::tempdir().unwrap();
     let store = SessionPersistence::new(home.path());
@@ -368,13 +414,15 @@ async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
         );
     }
     let conn = client(|_| {});
+    let instance = &change(&store, "one", "", "Name")["session_instance"];
     for bad in [
         change(&store, "one", "", "   "),
         change(&store, "one", "", "a\u{202e}b"),
         change(&store, "one", "", &"x".repeat(65)),
         change(&store, "one", "\t", "Name"),
-        json!({"session_id":"one","project":"No comparison"}),
-        json!({"session_id":"one","previous":"","project":"Name","cwd":"/test"}),
+        json!({"session_id":"one","previous":"","project":"Name"}),
+        json!({"session_id":"one","session_instance":instance,"project":"No comparison"}),
+        json!({"session_id":"one","session_instance":instance,"previous":"","project":"Name","cwd":"/test"}),
     ] {
         assert_eq!(chat.call(&conn, method, bad).await.unwrap_err(), invalid());
     }

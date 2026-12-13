@@ -12,6 +12,12 @@ use reformed_desktop::client::{Client, Error, Event, Events, Token};
 use serde::Deserialize;
 use serde_json::json;
 
+#[allow(dead_code)]
+#[path = "support/chat_helpers.rs"]
+mod chat_helpers;
+#[allow(dead_code)]
+#[path = "support/fake.rs"]
+mod fake;
 #[path = "gateway/saved_chats.rs"]
 mod saved_chats;
 

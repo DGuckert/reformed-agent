@@ -178,6 +178,7 @@ async fn stale_rows_prefix_changes_and_rewind_never_select_another_reply() {
         "UPDATE messages SET content='changed' WHERE role='user'",
         "UPDATE messages SET active=0 WHERE role='assistant'",
         "UPDATE messages SET content='changed' WHERE role='tool'",
+        "UPDATE sessions SET desktop_instance=lower(hex(randomblob(16)))",
         "UPDATE sessions SET end_reason='compression'",
         "UPDATE sessions SET platform='tool'",
         "DELETE FROM messages WHERE role='tool'",
@@ -207,6 +208,31 @@ async fn stale_rows_prefix_changes_and_rewind_never_select_another_reply() {
         stale()
     );
     assert_eq!(before.list_session_page(2, 0).unwrap().sessions.len(), 1);
+}
+
+#[tokio::test]
+async fn a_recovered_turn_with_unknown_outcome_blocks_a_new_branch() {
+    let home = tempfile::tempdir().unwrap();
+    let store = save(home.path(), &history());
+    let chat = gateway(home.path());
+    let req = selection(&answers(&chat).await["points"][0]);
+    let live = chat.restore_session(PARENT);
+    let prompt = crate::chat::canonical::Admission::new(
+        &chat,
+        "interrupted".into(),
+        None,
+        "More detail".into(),
+    );
+    live.recover(1, 1, vec![prompt], VecDeque::new());
+    chat.lock_sessions().insert(PARENT.into(), live);
+    assert_eq!(
+        chat.call(&caller(|_| {}), "session.branch", req)
+            .await
+            .unwrap_err()
+            .0,
+        SESSION_BUSY
+    );
+    assert_eq!(store.list_session_page(2, 0).unwrap().sessions.len(), 1);
 }
 
 #[tokio::test]
@@ -486,7 +512,27 @@ async fn answer_pages_are_bounded_and_exclude_broken_tool_exchanges() {
         save(home.path(), &damaged);
         assert_eq!(answers(&chat).await["points"], json!([]));
     }
-    let input = selection(&page["points"][0]);
+    let store = save(home.path(), &history());
+    let db = connection(&store).unwrap();
+    for raw in ["broken", r#"[{"id":"","name":"fixture","arguments":"{}"}]"#] {
+        db.execute(
+            "UPDATE messages SET tool_calls=?1 WHERE tool_calls IS NOT NULL",
+            [raw],
+        )
+        .unwrap();
+        assert_eq!(answers(&chat).await["points"], json!([]));
+    }
+    save(home.path(), &[Message::assistant("No user prompt")]);
+    assert_eq!(answers(&chat).await["points"], json!([]));
+}
+
+#[tokio::test]
+async fn invalid_branch_fields_and_cursors_are_rejected_before_lookup() {
+    let home = tempfile::tempdir().unwrap();
+    save(home.path(), &history());
+    let chat = gateway(home.path());
+    let conn = caller(|_| {});
+    let input = selection(&answers(&chat).await["points"][0]);
     for (field, bad) in [
         ("session_id", json!("bad/path")),
         ("through_message_id", json!(0)),
@@ -496,16 +542,30 @@ async fn answer_pages_are_bounded_and_exclude_broken_tool_exchanges() {
     ] {
         let mut request = input.clone();
         request[field] = bad;
-        assert!(chat.call(&conn, "session.branch", request).await.is_err());
+        assert_eq!(
+            chat.call(&conn, "session.branch", request)
+                .await
+                .unwrap_err(),
+            invalid(),
+            "{field}"
+        );
     }
-    for value in [json!(0), json!(-1), json!("1")] {
-        assert!(chat
-            .call(
+    for value in [
+        json!(0),
+        json!(-1),
+        json!("1"),
+        json!([0, input["prefix_sha256"]]),
+        json!([input["through_message_id"], "?"]),
+    ] {
+        assert_eq!(
+            chat.call(
                 &conn,
                 "session.branch_points",
                 json!({"session_id": PARENT, "before": value})
             )
             .await
-            .is_err());
+            .unwrap_err(),
+            invalid()
+        );
     }
 }
