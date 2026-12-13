@@ -8,6 +8,7 @@ fn pending(input: &str, status: &str) -> Admission {
         status: status.into(),
         text: "same request".into(),
         streamed_text: None,
+        streamed_truncated: false,
     }
 }
 
@@ -429,6 +430,46 @@ fn only_the_matching_live_admission_restores_a_prefix_at_the_snapshot_cursor() {
             }
             assert_eq!(chat.transcript().back().unwrap().content, "prefix suffix");
         }
+    }
+}
+
+#[test]
+fn a_clipped_live_prefix_never_skips_a_character_to_fit_a_later_delta() {
+    for clipped_at_source in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut chat, request, mut recovery) =
+            shared_receipt(&tmp.path().join("turn"), "completed");
+        recovery.snapshot.submission = None;
+        let prefix = "a".repeat(crate::chat::MAX_MESSAGE_BYTES - 1);
+        recovery.snapshot.pending = vec![serde_json::from_value(json!({
+            "admission_id": "admission-ours", "input_id": "ours", "status": "started",
+            "text": "same request", "streamed_text": prefix, "streamed_truncated": clipped_at_source,
+        })).unwrap()];
+        recovery.apply(&mut chat, 1, "new", &request).unwrap();
+        for (i, text) in [if clipped_at_source { "" } else { "💡" }, "x"]
+            .into_iter()
+            .enumerate()
+        {
+            chat.on_event(GatewayEvent {
+                run: 1,
+                session_id: Some("original".into()),
+                replay_epoch: Some("new".into()),
+                seq: Some(15 + i as u64),
+                kind: GatewayEventKind::MessageDelta {
+                    admission_id: Some("admission-ours".into()),
+                    turn_id: None,
+                    text: text.into(),
+                },
+            });
+        }
+        let shown = &chat.transcript().back().unwrap().content;
+        assert_eq!(
+            shown.len(),
+            prefix.len(),
+            "clipped at source: {clipped_at_source}"
+        );
+        assert!(shown == &prefix);
+        assert_eq!(chat.last_seq(), 16);
     }
 }
 

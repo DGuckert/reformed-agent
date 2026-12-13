@@ -239,10 +239,7 @@ impl ChatState {
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
-                let limit = self.max_message_bytes;
-                let msg = self.ensure_assistant_message(&msg_id);
-                append_bounded(&mut msg.content, &text, limit);
-                self.active_assistant_id = Some(msg_id);
+                self.append_assistant(msg_id, &text, false);
             }
             GatewayEventKind::MessageComplete {
                 turn_id,
@@ -456,13 +453,31 @@ impl ChatState {
         });
     }
 
-    pub(crate) fn resume_running_turn(&mut self, admission: &str, prefix: Option<&str>) {
+    pub(crate) fn resume_running_turn(
+        &mut self,
+        admission: &str,
+        prefix: Option<&str>,
+        clipped: bool,
+    ) {
         self.promote_pending_submission(Some(admission));
         if let Some(text) = prefix.filter(|text| !text.is_empty()) {
-            let content = bound_text(text, self.max_message_bytes);
-            self.ensure_assistant_message(admission).content = content;
-            self.active_assistant_id = Some(admission.to_owned());
+            self.append_assistant(admission.to_owned(), text, clipped);
         }
+    }
+
+    fn append_assistant(&mut self, id: String, text: &str, clipped: bool) {
+        // Once a character does not fit, later text cannot fill the spare
+        // bytes without making a gap in the displayed prefix.
+        if self.clipped_assistant_id.as_deref() != Some(&id) {
+            let limit = self.max_message_bytes;
+            let content = &mut self.ensure_assistant_message(&id).content;
+            let end = text.floor_char_boundary(limit.saturating_sub(content.len()));
+            content.push_str(&text[..end]);
+            if clipped || end < text.len() {
+                self.clipped_assistant_id = Some(id.clone());
+            }
+        }
+        self.active_assistant_id = Some(id);
     }
 
     pub(crate) fn restore_interruption(
@@ -506,15 +521,6 @@ fn push_bounded(queue: &mut std::collections::VecDeque<String>, value: String) {
         queue.pop_front();
     }
     queue.push_back(value);
-}
-
-fn append_bounded(dst: &mut String, chunk: &str, max_bytes: usize) {
-    let remaining = max_bytes.saturating_sub(dst.len());
-    if remaining == 0 || chunk.is_empty() {
-        return;
-    }
-    let end = chunk.floor_char_boundary(remaining.min(chunk.len()));
-    dst.push_str(&chunk[..end]);
 }
 
 fn bound_text(text: &str, max_bytes: usize) -> String {

@@ -183,6 +183,8 @@ struct Admission {
     status: String,
     text: String,
     streamed_text: Option<String>,
+    #[serde(default)]
+    streamed_truncated: bool,
 }
 
 /// A response to the existing session.resume RPC. Keep the file handle until
@@ -311,7 +313,7 @@ impl Snapshot {
                 );
                 if active {
                     let prefix = a.streamed_text.as_deref().filter(|_| a.status == "started");
-                    chat.resume_running_turn(&a.admission_id, prefix);
+                    chat.resume_running_turn(&a.admission_id, prefix, a.streamed_truncated);
                 }
             }
             _ => chat.restore_interruption(

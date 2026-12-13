@@ -26,6 +26,7 @@ pub struct ChatState {
     max_messages: usize,
     max_message_bytes: usize,
     active_assistant_id: Option<String>,
+    clipped_assistant_id: Option<String>,
     completed_admissions: VecDeque<String>,
     seen_admissions: VecDeque<String>,
     prior_admissions: VecDeque<String>,
@@ -69,6 +70,7 @@ impl ChatState {
             max_messages: max_messages.max(1),
             max_message_bytes: max_message_bytes.max(1),
             active_assistant_id: None,
+            clipped_assistant_id: None,
             completed_admissions: VecDeque::new(),
             seen_admissions: VecDeque::new(),
             prior_admissions: VecDeque::new(),
@@ -265,6 +267,7 @@ impl ChatState {
         self.replay_zero_progress_retried = false;
         self.transcript.clear();
         self.active_assistant_id = None;
+        self.clipped_assistant_id = None;
         self.completed_admissions.clear();
         self.seen_admissions.clear();
         self.prior_admissions.clear();

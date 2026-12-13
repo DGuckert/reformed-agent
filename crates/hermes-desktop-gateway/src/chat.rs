@@ -1120,7 +1120,7 @@ impl Chat {
                         let payload =
                             not_run("the prompt was not run: its start was not recorded".into());
                         chat.turn(&id, &prompt, None)
-                            .finish(&session, payload)
+                            .finish(&session, payload, None)
                             .await;
                     }
                 }
@@ -1165,7 +1165,7 @@ impl Chat {
         let task = tokio::spawn(turn.run(prompt.text, prompt.images, Arc::clone(session)));
         if task.await.is_err() {
             let payload = not_run("the turn stopped unexpectedly".into());
-            report.finish(session, payload).await;
+            report.finish(session, payload, None).await;
         }
     }
 
@@ -1484,12 +1484,22 @@ impl Turn {
                 })
             }
         };
-        self.finish(session, payload).await;
-        drop(publication);
+        self.finish(session, payload, publication).await;
     }
 
     /// Ends the turn with `payload`: records its outcome, then sends `message.complete`.
-    async fn finish(mut self, session: &LiveSession, mut payload: Value) {
+    async fn finish<'a>(
+        mut self,
+        session: &'a LiveSession,
+        mut payload: Value,
+        publication: Option<tokio::sync::MutexGuard<'a, ()>>,
+    ) {
+        // An early failure, rejected queued start or panic never reached the
+        // transcript write. Its receipt and final events still share a cursor.
+        let _publication = match publication {
+            Some(guard) => guard,
+            None => session.publication.lock().await,
+        };
         let outcome = if payload["status"] == "complete" {
             "completed"
         } else {
@@ -2051,6 +2061,45 @@ mod tests {
         assert!(!valid_session_id(&"a".repeat(MAX_SESSION_ID + 1)));
     }
 
+    fn test_turn(chat: &Arc<Chat>, id: &str) -> Turn {
+        Turn {
+            chat: Arc::clone(chat),
+            id: id.to_owned(),
+            turn_id: "t1".into(),
+            slot: None,
+            owner: 1,
+            allow_workspace_instructions: false,
+            admission: None,
+            receipt: String::new(),
+            turn_config: defaults::TurnModelConfig::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn early_failure_cannot_publish_inside_a_resume_snapshot() {
+        use futures::FutureExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let chat = Arc::new(Chat::new(GatewayConfig {
+            home_dir: Some(home.path().to_string_lossy().into_owned()),
+            model: None,
+            ..GatewayConfig::default()
+        }));
+        let session = chat.new_session();
+        let reading = session.publication.lock().await;
+        let turn = test_turn(&chat, "early");
+        let mut run = Box::pin(turn.run("hello".into(), Vec::new(), Arc::clone(&session)));
+        assert!(run.as_mut().now_or_never().is_none());
+        let before = session.events_since(0);
+        assert_eq!(before.events.len(), 1);
+        assert_eq!(before.events[0]["type"], "message.start");
+        drop(reading);
+        run.await;
+        let after = session.events_since(before.latest_seq);
+        assert_eq!(after.events.len(), 1);
+        assert_eq!(after.events[0]["type"], "message.complete");
+        assert_eq!(after.events[0]["payload"]["status"], "error");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attach_events_since_and_partial_error_edge_cases() {
         let home = tempfile::tempdir().unwrap();
@@ -2202,17 +2251,7 @@ mod tests {
             json!({"type":"message.delta", "payload":{"text":"partial"}}),
             None,
         );
-        let turn = Turn {
-            chat: Arc::clone(&chat),
-            id: id.clone(),
-            turn_id: "t1".into(),
-            slot: None,
-            owner: 1,
-            allow_workspace_instructions: false,
-            admission: None,
-            receipt: String::new(),
-            turn_config: defaults::TurnModelConfig::default(),
-        };
+        let turn = test_turn(&chat, &id);
         let mut publication = None;
         assert!(turn
             .ask("hello".into(), Vec::new(), &session, &mut publication)
@@ -2244,9 +2283,12 @@ mod tests {
             json!({"session_id": other_id}),
         );
         assert!(other.now_or_never().unwrap().is_ok());
-        turn.finish(&session, json!({"text":"partial", "status":"error"}))
-            .await;
-        drop(publication);
+        turn.finish(
+            &session,
+            json!({"text":"partial", "status":"error"}),
+            publication,
+        )
+        .await;
         let snapshot = resume.await.unwrap();
         assert_eq!(snapshot["messages"], json!(saved));
         assert_eq!(snapshot["last_sequence"], session.status(&id).0 .1);
@@ -2314,17 +2356,7 @@ mod tests {
                 )
                 .unwrap();
             drop(db_conn);
-            let turn = Turn {
-                chat: Arc::clone(&broken_chat),
-                id: bid,
-                turn_id: "t-unsaved".into(),
-                slot: None,
-                owner: 1,
-                allow_workspace_instructions: false,
-                admission: None,
-                receipt: String::new(),
-                turn_config: defaults::TurnModelConfig::default(),
-            };
+            let turn = test_turn(&broken_chat, &bid);
             let err = turn
                 .ask("hello".into(), Vec::new(), &bsession, &mut None)
                 .await

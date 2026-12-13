@@ -720,6 +720,9 @@ impl Hub {
                 // Match the native desktop's MAX_MESSAGE_BYTES.
                 let end = self.streamed.floor_char_boundary(512 * 1024);
                 row["streamed_text"] = self.streamed[..end].into();
+                if end < self.streamed.len() {
+                    row["streamed_truncated"] = true.into();
+                }
             }
             row
         });
@@ -1136,6 +1139,7 @@ mod tests {
             pending[0]["streamed_text"].as_str().unwrap().len(),
             512 * 1024 - 1
         );
+        assert_eq!(pending[0]["streamed_truncated"], true);
         live.end_turn();
         live.publish(json!({"type": "message.complete"}), None);
         let mut slot = slots.try_acquire_owned().ok();
