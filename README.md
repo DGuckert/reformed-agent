@@ -126,7 +126,7 @@ chmod +x reformed-desktop-linux-x86_64.AppImage
 
 #### Keep a turn running after closing the window
 
-In a build from this branch, the desktop normally starts a private engine.
+The desktop normally starts a private engine.
 Closing the window stops that engine. When you reopen the same profile, the
 app warns you about an interrupted turn. Check whether any tools ran before
 choosing **Dismiss**. The app does not resend the prompt.
