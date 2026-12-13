@@ -130,6 +130,60 @@ pub(super) fn settled(home: &Path) -> bool {
         .all(|(_, status, _)| status != "queued" && status != "started")
 }
 
+#[tokio::test]
+async fn a_failure_before_dispatch_publishes_its_receipt_with_the_final_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = Arc::new(Chat::new(GatewayConfig {
+        home_dir: Some(home.path().display().to_string()),
+        model: None,
+        ..GatewayConfig::default()
+    }));
+    chat.claim_admissions();
+    let (conn, mut events) = canonical(1);
+    let id = create(&chat, &conn).await;
+    let session = chat.lock_sessions()[&id].clone();
+    let reading = session.publication.lock().await;
+
+    let first = submit(&chat, &conn, &id, "U1", "s-1").await.unwrap();
+    let started = next_event(&mut events, "message.start").await;
+    assert_eq!(started["admission_id"], first["admission_id"]);
+    assert_eq!(
+        rows(home.path()),
+        [("s-1".into(), "started".into(), Some(1))]
+    );
+    let before = session.events_since(0);
+    assert!(before
+        .events
+        .iter()
+        .all(|e| e["type"] != "message.complete"));
+    drop(reading);
+
+    let complete = next_event(&mut events, "message.complete").await;
+    assert_eq!(complete["admission_id"], first["admission_id"]);
+    assert_eq!(complete["payload"]["status"], "error");
+    let snapshot = chat
+        .call(
+            &conn,
+            "session.resume",
+            json!({"session_id": id, "submission_id": "s-1"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["submission"]["admission_id"],
+        first["admission_id"]
+    );
+    assert_eq!(snapshot["submission"]["outcome"], "failed");
+    assert_eq!(snapshot["pending"], json!([]));
+    assert_eq!(
+        rows(home.path()),
+        [("s-1".into(), "failed".into(), Some(1))]
+    );
+    let after = session.events_since(before.latest_seq);
+    assert_eq!(snapshot["last_sequence"], after.latest_seq);
+    assert_eq!(after.events[0], complete);
+}
+
 /// The stock desktop resends a prompt with the same `submission_id` after a transport failure:
 /// it gets the first receipt back, as the admission now stands, and the prompt runs once.
 #[tokio::test]
