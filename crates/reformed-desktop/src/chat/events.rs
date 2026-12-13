@@ -445,6 +445,10 @@ impl ChatState {
         });
     }
 
+    pub(crate) fn resume_running_turn(&mut self, admission: &str) {
+        self.promote_pending_submission(Some(admission));
+    }
+
     pub(crate) fn restore_interruption(
         &mut self,
         op_id: String,

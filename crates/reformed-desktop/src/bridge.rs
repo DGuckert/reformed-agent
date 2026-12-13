@@ -83,6 +83,7 @@ struct BridgeState {
     shutting_down: bool,
     chat: ChatState,
     recovery_path: Option<std::path::PathBuf>,
+    record: Option<recovery::Record>,
     last_endpoint: Option<(SocketAddr, engine::Token)>,
     last_replay_epoch: Option<String>,
 }
@@ -107,6 +108,7 @@ impl BridgeState {
             shutting_down: false,
             chat: ChatState::new().with_id_prefix(random_prefix()),
             recovery_path: None,
+            record: None,
             last_endpoint: None,
             last_replay_epoch: None,
         }
@@ -159,9 +161,11 @@ impl BridgeState {
             Event::Gateway { run, notification } if run == self.active_run => {
                 let chat_event = to_chat_event(run, &notification);
                 self.push_notification(notification);
+                let effect = self.chat.on_event(chat_event);
+                self.retire_if_settled();
                 EventOutcome {
                     lost_run: None,
-                    effect: self.chat.on_event(chat_event),
+                    effect,
                     wake: true,
                 }
             }
@@ -463,8 +467,20 @@ impl Bridge {
     pub fn submit_prompt(&self, text: &str) -> Result<(), SubmitRejected> {
         let effect = {
             let mut guard = self.state.lock().unwrap();
+            if guard.shutting_down {
+                return Err(SubmitRejected::NotReady);
+            }
             guard.chat.set_composer(text);
-            guard.chat.submit()?
+            let effect = guard.chat.submit()?;
+            if guard.ownership == GatewayOwnership::SharedPersistent {
+                if let Err(reason) = guard.save_turn() {
+                    guard.chat.fail_before_send(reason);
+                    drop(guard);
+                    (self.dispatcher.wake)();
+                    return Err(SubmitRejected::NotReady);
+                }
+            }
+            effect
         };
         self.dispatcher.dispatch(effect);
         (self.dispatcher.wake)();
@@ -479,11 +495,7 @@ impl Bridge {
         }
         // Exclude a late session.resume reply until the close is committed.
         // On failure the window still owns a live, usable bridge.
-        if let Some(path) = &guard.recovery_path {
-            if let Some(turn) = recovery::Interrupted::capture(guard.chat.submit_state()) {
-                turn.save(path)?;
-            }
-        }
+        guard.save_turn()?;
         guard.shutting_down = true;
         Ok(())
     }
@@ -494,7 +506,15 @@ impl Bridge {
 
     /// Explicitly resolves an uncertain submission outcome back to idle.
     pub fn resolve_uncertainty(&self) {
-        self.state.lock().unwrap().chat.resolve_uncertainty();
+        let mut guard = self.state.lock().unwrap();
+        if matches!(
+            guard.chat.submit_state(),
+            crate::chat::SubmitState::Uncertain { .. }
+        ) && guard.retire_record()
+        {
+            guard.chat.resolve_uncertainty();
+        }
+        drop(guard);
         (self.dispatcher.wake)();
     }
 

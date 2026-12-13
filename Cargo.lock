@@ -5770,6 +5770,7 @@ dependencies = [
  "hermes-config",
  "hermes-desktop-gateway",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "skrifa",

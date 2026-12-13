@@ -38,6 +38,11 @@ pub struct SharedTarget {
 /// attaching or reattaching to a shared persistent gateway.
 pub trait SharedProvider: Send + Sync + 'static {
     fn resolve(&self) -> Result<SharedTarget, String>;
+
+    /// Only a provider tied to a local profile can retain a detached session.
+    fn profile_home(&self) -> Option<&std::path::Path> {
+        None
+    }
 }
 
 /// Observable state of an [`AttachLoop`].
@@ -309,6 +314,10 @@ impl LocalSocketProvider {
 }
 
 impl SharedProvider for LocalSocketProvider {
+    fn profile_home(&self) -> Option<&std::path::Path> {
+        Some(&self.home)
+    }
+
     #[cfg(unix)]
     fn resolve(&self) -> Result<SharedTarget, String> {
         use std::io::{BufRead, BufReader, Read, Write};

@@ -253,6 +253,20 @@ impl Chat {
                 "invalid_params: session_id must be a string".into(),
             ));
         };
+        // Read a specific receipt before history. A completed admission must
+        // never be paired with a transcript read before that turn finished.
+        // Looking it up is read-only, even when submission was never received.
+        let submission = match params.get("submission_id") {
+            None => None,
+            Some(Value::String(input)) if !input.is_empty() && input.len() <= MAX_CLIENT_ID => {
+                self.recorded(id, Some(input))?.map(|row| {
+                    let mut receipt = self.receipt(&row);
+                    receipt["input_id"] = input.clone().into();
+                    receipt
+                })
+            }
+            Some(_) => return Err((REFUSED, "invalid_params: invalid submission_id".into())),
+        };
         let not_found = || (REFUSED, "session_not_found".to_string());
         let rows = match self.history(id) {
             None => return Err(not_found()),
@@ -273,7 +287,11 @@ impl Chat {
         };
         session.subscribe(conn.id, &conn.outbox);
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
-        Ok(self.snapshot(id, &session, rows, omit))
+        let mut snapshot = self.snapshot(id, &session, rows, omit);
+        if let Some(submission) = submission {
+            snapshot["submission"] = submission;
+        }
+        Ok(snapshot)
     }
 
     fn canonical_submit(

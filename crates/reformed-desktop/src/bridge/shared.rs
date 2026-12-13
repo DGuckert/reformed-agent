@@ -13,11 +13,15 @@ pub(super) fn attach_shared_bridge(
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Bridge {
     let (client, events) = Client::with_options(Options::default(), || {});
-    let state = Arc::new(Mutex::new(BridgeState::new_with_ownership(
+    let mut shared = BridgeState::new_with_ownership(
         Status::Starting,
         MAX_NOTIFICATIONS,
         GatewayOwnership::SharedPersistent,
-    )));
+    );
+    shared.recovery_path = provider
+        .profile_home()
+        .map(|home| home.join("desktop-detached.json"));
+    let state = Arc::new(Mutex::new(shared));
     let client_slot = Arc::new(Mutex::new(Some(client)));
     let waiters = Arc::new(Mutex::new(Vec::new()));
     let dispatcher = Dispatcher {

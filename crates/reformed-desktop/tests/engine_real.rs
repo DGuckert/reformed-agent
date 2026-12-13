@@ -71,6 +71,38 @@ fn the_real_engine_runs_under_the_supervisor_and_ends_with_it() {
 /// change and the model has received that result, but before the final answer.
 #[test]
 fn closing_during_a_tool_turn_recovers_the_same_session_without_resending() {
+    tool_turn(Close::Interrupt);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn the_shared_gateway_finishes_a_turn_whilst_the_window_is_closed() {
+    tool_turn(Close::FinishClosed);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn the_shared_gateway_streams_the_same_turn_to_a_reopened_window() {
+    tool_turn(Close::Reattach);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Close {
+    Interrupt,
+    FinishClosed,
+    Reattach,
+}
+
+struct SharedGateway(std::process::Child);
+
+impl Drop for SharedGateway {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+fn tool_turn(close: Close) {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::{routing::post, Json, Router};
@@ -154,7 +186,7 @@ fn closing_during_a_tool_turn_recovers_the_same_session_without_resending() {
         ),
     )
     .unwrap();
-    let open = || {
+    let engine_config = || {
         let mut config = Config::new(engine.clone(), home.path().to_owned());
         config.ready_deadline = Duration::from_secs(120);
         config.probe_deadline = Duration::from_secs(120);
@@ -171,7 +203,37 @@ fn closing_during_a_tool_turn_recovers_the_same_session_without_resending() {
         config
             .extra_env
             .push(("NO_PROXY".into(), "127.0.0.1,localhost".into()));
-        let b = Bridge::start(config, Arc::new(|| {}));
+        config
+    };
+    let mut gateway = (close != Close::Interrupt).then(|| {
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(&engine);
+        command
+            .args(["gateway", "run", "--quiet"])
+            .env_clear()
+            .envs(reformed_desktop::engine::child_env(
+                std::env::vars_os(),
+                home.path(),
+            ))
+            .envs(engine_config().extra_env)
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        SharedGateway(command.spawn().unwrap())
+    });
+    let open = || {
+        let b = if close == Close::Interrupt {
+            Bridge::start(engine_config(), Arc::new(|| {}))
+        } else {
+            let provider =
+                reformed_desktop::engine::LocalSocketProvider::new(home.path().to_owned());
+            Bridge::attach_shared(Arc::new(provider), Arc::new(|| {}))
+        };
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             let chat = b.chat_snapshot();
@@ -231,20 +293,102 @@ fn closing_during_a_tool_turn_recovers_the_same_session_without_resending() {
     assert!(home.path().join("desktop_admissions.db").is_file());
     eprintln!("latched session {session}, counts {:?}", counts());
     assert_eq!(counts(), (1, 1, 1));
-    let marker = home.path().join("desktop-interrupted.json");
-    std::fs::create_dir(&marker).unwrap();
-    assert!(
-        request_close(&mut window),
-        "must veto a close that cannot record the turn"
-    );
-    window.run();
-    window.get_by_label("Keep open").click();
-    window.run();
-    std::fs::remove_dir(&marker).unwrap();
+    let marker = home.path().join(if close == Close::Interrupt {
+        "desktop-interrupted.json"
+    } else {
+        "desktop-detached.json"
+    });
+    if close == Close::Interrupt {
+        std::fs::create_dir(&marker).unwrap();
+        assert!(
+            request_close(&mut window),
+            "must veto a close that cannot record the turn"
+        );
+        window.run();
+        window.get_by_label("Keep open").click();
+        window.run();
+        std::fs::remove_dir(&marker).unwrap();
+    } else {
+        assert!(
+            marker.is_file(),
+            "persist before sending to the shared gateway"
+        );
+    }
     assert!(!request_close(&mut window));
     let recorded: Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
-    assert_eq!(recorded, json!({"session_id":session, "input_id":input_id}));
+    let mut expected = json!({"session_id": session, "input_id": input_id});
+    if close != Close::Interrupt {
+        expected["gateway_epoch"] = json!(epoch);
+    }
+    assert_eq!(recorded, expected);
     drop(window);
+    if let Some(gateway) = gateway.as_mut() {
+        use rusqlite::{Connection, OpenFlags};
+
+        let db = Connection::open_with_flags(
+            home.path().join("desktop_admissions.db"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let status = || {
+            db.query_row(
+                "SELECT status FROM desktop_admissions WHERE session_id = ?1 AND input_id = ?2 AND admission_id = ?3",
+                [&session, &input_id, &admission],
+                |row| row.get::<_, String>(0),
+            ).unwrap()
+        };
+        assert_eq!(status(), "started");
+        assert!(gateway.0.try_wait().unwrap().is_none());
+        if close == Close::FinishClosed {
+            release.notify_one();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while status() != "completed" {
+                assert!(Instant::now() < deadline, "no completion whilst closed");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let (bridge, restored, attached_epoch) = open();
+        assert_eq!(restored, session);
+        assert_eq!(attached_epoch, epoch);
+        let mut window = desktop_window(bridge);
+        if close == Close::Reattach {
+            let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
+            assert!(!chat.can_submit());
+            assert_eq!(status(), "started");
+            release.notify_one();
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            window.step();
+            let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
+            if chat.can_submit() && matches!(chat.submit, SubmitState::Idle) {
+                for (role, text) in [
+                    (Role::User, "Cedar lantern 8129"),
+                    (Role::Assistant, "Fictional lighthouse complete"),
+                ] {
+                    assert_eq!(
+                        chat.transcript
+                            .iter()
+                            .filter(|m| m.role == role && m.content.contains(text))
+                            .count(),
+                        1,
+                        "{chat:?}"
+                    );
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "did not settle: {chat:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(status(), "completed");
+        assert!(!request_close(&mut window));
+        drop(window);
+        assert!(!marker.exists());
+        assert!(gateway.0.try_wait().unwrap().is_none());
+        assert_eq!(counts(), (1, 1, 1));
+        eprintln!("same session {session} completed, counts {:?}", counts());
+        return;
+    }
     for i in 1..=2 {
         let (bridge, restored, new_epoch) = open();
         if i == 1 {

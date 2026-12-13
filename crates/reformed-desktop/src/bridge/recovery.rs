@@ -1,9 +1,9 @@
-//! Only the desktop that owns its child records an interrupted submission.
+//! Resume a recorded submission without ever sending its prompt a second time.
 //! The gateway is authoritative for its transcript and admission status.
 use std::path::{Path, PathBuf};
 
 use hermes_config::loader::{
-    atomic_write_bytes_no_follow, read_regular_file_no_follow, remove_file_no_follow, NoFollowRead,
+    create_new_owner_only_text, read_regular_file_no_follow, remove_file_no_follow, NoFollowRead,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,10 +19,12 @@ mod tests;
 pub(super) struct Interrupted {
     session_id: String,
     input_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gateway_epoch: Option<String>,
 }
 
-const READ_ERROR: &str = "Could not open the previous turn. A tool may already have run. Check desktop-interrupted.json in this profile before reconnecting.";
-const RESUME_ERROR: &str = "Could not confirm the previous session. A tool may already have run. Reconnect to check again. To start fresh, move desktop-interrupted.json out of this profile.";
+const READ_ERROR: &str = "Could not verify the previous turn. A tool may already have run. Check the saved turn in this profile before reconnecting.";
+const RESUME_ERROR: &str = "Could not confirm the previous session. A tool may already have run. Reconnect to check again.";
 
 impl Interrupted {
     pub(super) fn capture(state: &SubmitState) -> Option<Self> {
@@ -38,6 +40,7 @@ impl Interrupted {
             } => Some(Self {
                 session_id: session_id.clone(),
                 input_id: op_id.clone(),
+                gateway_epoch: None,
             }),
             _ => None,
         }
@@ -51,7 +54,10 @@ impl Interrupted {
         }
         let file = read_regular_file_no_follow(path).map_err(|_| READ_ERROR)?;
         let saved: Self = serde_json::from_str(&file.content).map_err(|_| READ_ERROR)?;
-        for id in [&saved.session_id, &saved.input_id] {
+        for id in [&saved.session_id, &saved.input_id]
+            .into_iter()
+            .chain(saved.gateway_epoch.as_ref())
+        {
             if id.is_empty()
                 || id.len() > 128
                 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -62,10 +68,72 @@ impl Interrupted {
         Ok(Some((saved, file)))
     }
 
-    pub(super) fn save(&self, path: &Path) -> Result<(), &'static str> {
-        let data = serde_json::to_vec(self).map_err(|_| READ_ERROR)?;
-        atomic_write_bytes_no_follow(path, &data, None)
-            .map_err(|_| "Could not save the interrupted session identifiers.")
+    pub(super) fn save(self, path: &Path) -> Result<Record, &'static str> {
+        let data = serde_json::to_string(&self).map_err(|_| READ_ERROR)?;
+        let file = create_new_owner_only_text(path, data)
+            .map_err(|_| "Could not record the turn. Check the profile folder before sending.")?;
+        Ok(Record { saved: self, file })
+    }
+}
+
+/// Retain the handle whilst the outcome is unknown. A second exit, even
+/// without Drop, must leave the same turn available to the next window.
+pub(super) struct Record {
+    saved: Interrupted,
+    file: NoFollowRead,
+}
+
+impl Record {
+    fn verify(&self, path: &Path) -> Result<NoFollowRead, &'static str> {
+        let (saved, file) = Interrupted::read(path)?.ok_or(READ_ERROR)?;
+        if self.saved != saved || !self.file.same_record(&file) {
+            return Err(READ_ERROR);
+        }
+        Ok(file)
+    }
+}
+
+impl super::BridgeState {
+    pub(super) fn save_turn(&mut self) -> Result<(), &'static str> {
+        let Some(path) = &self.recovery_path else {
+            return Ok(());
+        };
+        if let Some(record) = &self.record {
+            record.verify(path)?;
+        } else if let Some(mut turn) = Interrupted::capture(self.chat.submit_state()) {
+            if self.ownership == crate::engine::GatewayOwnership::SharedPersistent {
+                turn.gateway_epoch = Some(self.last_replay_epoch.clone().ok_or(READ_ERROR)?);
+            }
+            self.record = Some(turn.save(path)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn retire_record(&mut self) -> bool {
+        let (Some(record), Some(path)) = (&self.record, &self.recovery_path) else {
+            return true;
+        };
+        let removed = record
+            .verify(path)
+            .and_then(|file| remove_file_no_follow(path, file).map_err(|_| READ_ERROR));
+        if removed.is_err() {
+            self.chat.restore_interruption(record.saved.input_id.clone(), None, String::new(),
+                "The saved turn changed or could not be cleared. Check the profile before sending again.");
+            return false;
+        }
+        self.record = None;
+        true
+    }
+
+    pub(super) fn retire_if_settled(&mut self) {
+        if self.record.is_some()
+            && matches!(
+                self.chat.submit_state(),
+                SubmitState::Idle | SubmitState::Failed { .. }
+            )
+        {
+            self.retire_record();
+        }
     }
 }
 
@@ -75,6 +143,24 @@ struct Snapshot {
     replay_epoch: String,
     messages: Vec<Message>,
     pending: Vec<Admission>,
+    #[serde(default)]
+    last_sequence: u64,
+    submission: Option<Receipt>,
+}
+
+#[derive(Deserialize)]
+struct Receipt {
+    input_id: String,
+    admission_id: String,
+    #[serde(rename = "ref")]
+    reference: SessionRef,
+    status: String,
+    outcome: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SessionRef {
+    session_id: String,
 }
 
 #[derive(Deserialize)]
@@ -106,7 +192,13 @@ impl Recovery {
             return Ok(None);
         };
         let snapshot = client
-            .request::<Snapshot>("session.resume", json!({"session_id": saved.session_id}))
+            .request::<Snapshot>(
+                "session.resume",
+                json!({
+                    "session_id": saved.session_id,
+                    "submission_id": saved.input_id,
+                }),
+            )
             .wait()
             .map_err(|_| RESUME_ERROR)?;
         Ok(Some(Self {
@@ -117,33 +209,48 @@ impl Recovery {
         }))
     }
 
-    pub(super) fn apply(self, chat: &mut ChatState, run: u64, epoch: &str, request: &str) {
+    pub(super) fn apply(
+        self,
+        chat: &mut ChatState,
+        run: u64,
+        epoch: &str,
+        request: &str,
+    ) -> Option<Record> {
+        if !chat.owns_open(run, epoch, request) {
+            return None;
+        }
         let Self {
             path,
             saved,
             file,
             snapshot,
         } = self;
-        if !chat.owns_open(run, epoch, request) {
-            return;
-        }
+        let record = Record { saved, file };
+        let saved = &record.saved;
         let mut matching = snapshot
             .pending
             .into_iter()
             .filter(|a| a.input_id.as_ref() == Some(&saved.input_id));
         let admission = matching.next();
+        let receipt = snapshot.submission.as_ref();
         if snapshot.session_id != saved.session_id
             || snapshot.replay_epoch != epoch
             || matching.next().is_some()
+            || receipt.is_some_and(|r| {
+                r.input_id != saved.input_id
+                    || r.reference.session_id != saved.session_id
+                    || r.admission_id.is_empty()
+                    || admission
+                        .as_ref()
+                        .is_some_and(|a| a.admission_id != r.admission_id)
+            })
         {
             chat.on_session_created(run, epoch, request, Err(RESUME_ERROR.into()));
-            return;
+            return None;
         }
-        // A concurrent close either leaves the old file in place or records
-        // the restored pair. A failed removal must not admit the next turn.
-        if remove_file_no_follow(&path, file).is_err() {
+        if record.verify(&path).is_err() {
             chat.on_session_created(run, epoch, request, Err(READ_ERROR.into()));
-            return;
+            return None;
         }
         chat.on_session_created(run, epoch, request, Ok(saved.session_id.clone()));
         for message in snapshot.messages {
@@ -154,19 +261,42 @@ impl Recovery {
             };
             chat.restore_message(role, message.content);
         }
-        let warning = "Check the saved result before retrying. A tool may already have run.";
+        let same_gateway = saved.gateway_epoch.as_deref() == Some(epoch);
+        if same_gateway
+            && admission.is_none()
+            && receipt.is_some_and(|r| {
+                r.status == "terminal" && r.outcome.as_deref() == Some("completed")
+            })
+        {
+            chat.restore_sequence(snapshot.last_sequence);
+            return Some(record);
+        }
+        let active = same_gateway
+            && admission.as_ref().is_some_and(|a| {
+                matches!(a.status.as_str(), "queued" | "started") && !a.admission_id.is_empty()
+            });
+        let warning = "Delivery unknown. A tool may already have run.";
         let (prompt, admission_id, reason) = match admission {
             Some(a) if a.status == "unknown" => {
                 let warning = "The window closed during this turn. A tool may already have run.";
                 (a.text, Some(a.admission_id), warning)
             }
             Some(a) if matches!(a.status.as_str(), "queued" | "started") => {
-                let warning =
-                    "This turn is queued or running. Wait for the result before retrying.";
-                (a.text, Some(a.admission_id), warning)
+                if same_gateway {
+                    chat.restore_sequence(snapshot.last_sequence);
+                }
+                (
+                    a.text,
+                    Some(a.admission_id),
+                    "This turn is queued or running. Wait for the result before retrying.",
+                )
             }
             _ => (String::new(), None, warning),
         };
-        chat.restore_interruption(saved.input_id, admission_id, prompt, reason);
+        chat.restore_interruption(saved.input_id.clone(), admission_id.clone(), prompt, reason);
+        if let Some(id) = admission_id.filter(|_| active) {
+            chat.resume_running_turn(&id);
+        }
+        Some(record)
     }
 }

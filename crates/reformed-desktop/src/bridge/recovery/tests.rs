@@ -19,6 +19,7 @@ fn prepare(path: &Path) -> (ChatState, String, Recovery) {
     Interrupted {
         session_id: "original".into(),
         input_id: "ours".into(),
+        gateway_epoch: None,
     }
     .save(path)
     .unwrap();
@@ -28,6 +29,8 @@ fn prepare(path: &Path) -> (ChatState, String, Recovery) {
         replay_epoch: "new".into(),
         messages: vec![],
         pending: vec![pending("ours", "unknown")],
+        last_sequence: 0,
+        submission: None,
     };
     (
         chat,
@@ -95,7 +98,7 @@ fn only_the_matched_admission_can_resolve_an_uncertain_request() {
             },
         ];
         recovered.apply(&mut chat, 1, "new", &request);
-        assert!(!path.exists());
+        assert!(path.exists());
         assert_eq!(chat.session_id(), Some("original"));
         assert!(chat
             .transcript()

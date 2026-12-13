@@ -104,7 +104,7 @@ impl Dispatcher {
                         .map_err(|e| e.to_string()),
                     Err(reason) => Err(reason.to_owned()),
                 };
-                let ready_session = {
+                let next = {
                     let mut guard = dispatcher.state.lock().unwrap();
                     if guard.shutting_down
                         || guard.active_run != run
@@ -114,7 +114,8 @@ impl Dispatcher {
                     }
                     match opened {
                         Ok(Open::Resumed(saved)) => {
-                            saved.apply(&mut guard.chat, run, &epoch, &request_id)
+                            guard.record = saved.apply(&mut guard.chat, run, &epoch, &request_id);
+                            guard.retire_if_settled();
                         }
                         Ok(Open::Created(id)) => {
                             guard
@@ -128,12 +129,24 @@ impl Dispatcher {
                         }
                     }
                     match guard.chat.lifecycle() {
-                        SessionLifecycle::Ready { session_id, .. } => Some(session_id.clone()),
+                        SessionLifecycle::Ready { session_id, .. } => {
+                            let session_id = session_id.clone();
+                            // Catch a completion delivered after the gateway took the
+                            // snapshot but before we could apply it under the lock.
+                            if matches!(
+                                guard.chat.submit_state(),
+                                crate::chat::SubmitState::Streaming { .. }
+                            ) {
+                                Some(guard.chat.begin_replay(run, session_id, epoch))
+                            } else {
+                                Some(ChatEffect::LoadSessionDefaults { run, session_id })
+                            }
+                        }
                         _ => None,
                     }
                 };
-                if let Some(session_id) = ready_session {
-                    dispatcher.dispatch(ChatEffect::LoadSessionDefaults { run, session_id });
+                if let Some(effect) = next {
+                    dispatcher.dispatch(effect);
                 }
                 (dispatcher.wake)();
             })
@@ -175,6 +188,7 @@ impl Dispatcher {
                         guard
                             .chat
                             .on_replay_result(run, &session_id, &epoch, &request_id, res);
+                    guard.retire_if_settled();
                     let ready = match guard.chat.lifecycle() {
                         SessionLifecycle::Ready { session_id, .. } => Some(session_id.clone()),
                         _ => None,
@@ -232,6 +246,7 @@ impl Dispatcher {
                 guard
                     .chat
                     .on_submit_result(run, &session_id, &epoch, &op_id, res);
+                guard.retire_if_settled();
                 drop(guard);
                 (dispatcher.wake)();
             })

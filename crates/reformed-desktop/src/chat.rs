@@ -150,6 +150,39 @@ impl ChatState {
         format!("{}-{tag}-{:016x}", self.id_prefix, self.next_id)
     }
 
+    pub(crate) fn restore_sequence(&mut self, sequence: u64) {
+        self.last_seq = sequence;
+    }
+
+    pub(crate) fn fail_before_send(&mut self, reason: &str) {
+        self.last_error = Some(reason.into());
+        self.submit = SubmitState::Failed {
+            reason: reason.into(),
+        };
+    }
+
+    pub(crate) fn begin_replay(
+        &mut self,
+        run: u64,
+        session_id: String,
+        epoch: String,
+    ) -> ChatEffect {
+        let request_id = self.alloc_id("rpl");
+        self.lifecycle = SessionLifecycle::Replaying {
+            run,
+            session_id: session_id.clone(),
+            epoch: epoch.clone(),
+            request_id: request_id.clone(),
+        };
+        ChatEffect::ReplayEvents {
+            run,
+            session_id,
+            epoch,
+            last_seen: self.last_seq,
+            request_id,
+        }
+    }
+
     /// Handles a gateway connection for `run` with `epoch`.
     ///
     /// Enforces Invariants A (one active create), B (reconnect != create) and epoch invalidation.
@@ -185,20 +218,7 @@ impl ChatState {
                     run,
                     "Connection changed before reply was confirmed.".to_owned(),
                 );
-                let request_id = self.alloc_id("rpl");
-                self.lifecycle = SessionLifecycle::Replaying {
-                    run,
-                    session_id: session_id.clone(),
-                    epoch: epoch.clone(),
-                    request_id: request_id.clone(),
-                };
-                return Some(ChatEffect::ReplayEvents {
-                    run,
-                    session_id,
-                    epoch,
-                    last_seen: self.last_seq,
-                    request_id,
-                });
+                return Some(self.begin_replay(run, session_id, epoch));
             }
             self.invalidate_for_new_epoch();
         }
