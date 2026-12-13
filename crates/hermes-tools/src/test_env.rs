@@ -1,5 +1,12 @@
 //! Environment helper shared by this crate's tests.
 
+/// Take this after the managed gateway lock and before creating any environment guards.
+pub(crate) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Runs `check` with `vars` set (None removes one), under the shared
 /// environment lock, then restores them.
 pub(crate) fn with_env<T>(
@@ -7,9 +14,7 @@ pub(crate) fn with_env<T>(
     check: impl FnOnce() -> T,
 ) -> T {
     let _lock = hermes_config::managed_gateway::test_lock::lock();
-    let _terminal = crate::approval::TEST_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _terminal = lock_env();
     let saved: Vec<_> = vars
         .iter()
         .map(|(key, _)| (*key, std::env::var_os(key)))
@@ -214,6 +219,26 @@ pub(crate) fn run_isolated_test(module: &str, test: &str) -> bool {
 
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_recovers_after_a_panic() {
+        if run_isolated_test(module_path!(), "environment_recovers_after_a_panic") {
+            return;
+        }
+        let key = "HERMES_TEST_LOCK_RECOVERY";
+        std::env::set_var(key, "original");
+        let panic = std::panic::catch_unwind(|| {
+            with_env(&[(key, None)], || {
+                assert!(std::env::var_os(key).is_none());
+                panic!("fixture panic");
+            });
+        })
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"fixture panic"));
+        assert_eq!(std::env::var(key).unwrap(), "original");
+        with_env(&[(key, None)], || assert!(std::env::var_os(key).is_none()));
+        assert_eq!(std::env::var(key).unwrap(), "original");
+    }
 
     #[test]
     fn run_command_bounded_kills_timed_out_child_and_captures_output() {

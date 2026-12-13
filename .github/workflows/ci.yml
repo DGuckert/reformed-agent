@@ -88,13 +88,21 @@ jobs:
         run: cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture
       - name: Placeholder gate
         run: bash scripts/check-runtime-placeholders.sh
+      - name: Build workspace tests
+        id: workspace_tests
+        run: |
+          metadata="$RUNNER_TEMP/fork-carry"
+          mkdir -p "$metadata"
+          cargo metadata --locked --format-version 1 > "$metadata/cargo.json"
+          cargo nextest list --locked --workspace --list-type binaries-only --message-format json > "$metadata/binaries.json"
       - name: Tests
         run: |
-          cargo nextest run --locked --workspace --no-fail-fast
+          cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast
           cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
-        run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
+        if: ${{ !cancelled() && steps.workspace_tests.outcome == 'success' }}
+        run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry --nextest-metadata "$RUNNER_TEMP/fork-carry"
       - name: Verify the SQLite webhook queue contract
         run: |
           set -o pipefail
@@ -179,9 +187,20 @@ jobs:
       # The desktop app's start-up test draws one frame under Xvfb with Mesa's
       # software drivers; every other test ignores the display.
       - name: Install a virtual display
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+        run: &install_xvfb |
+          retry_apt() {
+            local attempt
+            for attempt in 1 2 3; do
+              if sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "$@"; then
+                return 0
+              fi
+              echo "::warning::apt-get $1 failed (attempt $attempt/3)" >&2
+              if (( attempt < 3 )); then sleep "$((attempt * 5))"; fi
+            done
+            return 1
+          }
+          retry_apt update -qq
+          retry_apt install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Run the tests with line coverage
         id: measure_coverage
         shell: bash
@@ -353,9 +372,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install a virtual display
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+        run: *install_xvfb
       - name: Desktop app tests
         env:
           REFORMED_TEST_REQUIRE_DISPLAY: '1'

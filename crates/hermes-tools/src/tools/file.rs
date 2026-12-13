@@ -1582,9 +1582,7 @@ mod tests {
     /// terminal gets a backend that only answers `contents of <path>`, so a local
     /// read that reaches the backend shows; another reads the disk.
     fn read_on(terminal: Option<&str>, params: Value) -> Result<String, ToolError> {
-        let _lock = crate::approval::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _lock = crate::test_env::lock_env();
         match terminal {
             Some(name) => std::env::set_var("TERMINAL_ENV", name),
             None => std::env::remove_var("TERMINAL_ENV"),
@@ -1663,9 +1661,7 @@ mod tests {
         crate::file_state::delivered("read_file", &params, true, &content, false);
 
         // The lock is released before the assertions, so a failure does not poison it.
-        let lock = crate::approval::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let lock = crate::test_env::lock_env();
         let handler = WriteFileHandler::new(Arc::new(DiskBackend));
         let write = handler.execute(json!({ "path": path, "content": "c\n" }));
         let written = tokio::runtime::Builder::new_current_thread()

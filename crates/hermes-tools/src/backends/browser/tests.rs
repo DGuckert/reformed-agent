@@ -16,9 +16,7 @@ impl EnvScope {
         // The terminal and registration tests set TERMINAL_ENV under this
         // lock alone; clearing it without the lock let a concurrent test see
         // the local backend instead of the one it set.
-        let terminal = crate::approval::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let terminal = crate::test_env::lock_env();
         let keys = [
             "HERMES_BROWSER_BACKEND",
             "BROWSER_CLOUD_PROVIDER",

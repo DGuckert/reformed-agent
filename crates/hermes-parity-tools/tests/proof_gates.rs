@@ -155,6 +155,8 @@ exit "$FIXTURE_CARGO_EXIT"
 #[cfg(unix)]
 #[test]
 fn fork_carry_reports_tests_that_run_and_keeps_declared_gaps_visible() {
+    use std::os::unix::fs::PermissionsExt;
+
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
     let root = fixture.path();
     fs::create_dir_all(root.join("src")).unwrap();
@@ -195,7 +197,33 @@ mod tests {
     fs::create_dir_all(root.join("docs/parity")).unwrap();
     let registry = root.join("docs/parity/fork-carry-contracts.v1.json");
     let cargo = Path::new(env!("CARGO"));
+    let nextest = root.join("fixture-cargo");
+    fs::write(
+        &nextest,
+        r#"#!/bin/sh
+[ "$1" = nextest ] && [ "$2" = run ] && [ "$NEXTEST_EXPERIMENTAL_LIBTEST_JSON" = 1 ] || exit 91
+case "$*" in
+    *"--message-format libtest-json -E package(=carry-fixture) & kind(lib) & test(="*) ;;
+    *) exit 92 ;;
+esac
+printf '%s\n' '{"type":"test","event":"ok","name":"carry-fixture::custom$tests::keeps_draft"}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&nextest, fs::Permissions::from_mode(0o700)).unwrap();
     for (test, cargo_path, code, expected) in [
+        (
+            "tests::keeps_draft",
+            nextest.clone(),
+            0,
+            "- PASS carry-draft",
+        ),
+        (
+            "tests::other",
+            nextest.clone(),
+            1,
+            "unexpected nextest pass",
+        ),
         (
             "tests::keeps_draft",
             cargo.to_path_buf(),
@@ -230,6 +258,9 @@ mod tests {
         fs::write(&registry, document.to_string()).unwrap();
         let mut command = parity_tool(root, "check-fork-carry");
         isolate_git(&mut command, root);
+        if cargo_path == nextest {
+            command.args(["--nextest-metadata", "build metadata"]);
+        }
         let output = command
             .env("CARGO", cargo_path)
             .env("CARGO_HOME", root.join("cargo-home"))

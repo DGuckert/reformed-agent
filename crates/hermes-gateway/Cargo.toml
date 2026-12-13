@@ -71,4 +71,5 @@ libc = "0.2"
 aws-lc-rs = "1"
 jsonwebtoken = { workspace = true }
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"

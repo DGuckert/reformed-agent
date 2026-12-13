@@ -18,10 +18,6 @@ pub const HEREDOC_MARKER: &str = "HERMES_PERSIST_EOF";
 pub const DEFAULT_PREVIEW_SIZE_CHARS: usize = 2_000;
 const BUDGET_ENFORCEMENT_TOOL: &str = "__budget_enforcement__";
 
-#[cfg(test)]
-pub(crate) static STORAGE_ENV_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     pub content: String,
@@ -387,7 +383,7 @@ mod tests {
 
     #[test]
     fn maybe_persist_writes_full_output_or_falls_back_to_inline_preview() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -421,7 +417,7 @@ mod tests {
 
     #[test]
     fn threshold_none_never_persists_and_zero_forces_persist() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -444,7 +440,7 @@ mod tests {
 
     #[test]
     fn enforce_turn_budget_spills_largest_first_and_skips_existing() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -489,7 +485,7 @@ mod tests {
         assert_eq!(safe_file_stem("..."), "tool_result");
 
         {
-            let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = crate::test_env::lock_env();
             let tmp = tempfile::tempdir().expect("tempdir");
             let blocker = tmp.path().join("not_a_dir");
             fs::write(&blocker, "file").unwrap();

@@ -168,7 +168,7 @@ mod tests {
     use hermes_core::{tool_schema, FunctionCall, JsonSchema, ToolError, ToolHandler, ToolSchema};
     use serde_json::Value;
 
-    use crate::tools::tool_result_storage::{PERSISTED_OUTPUT_TAG, STORAGE_ENV_LOCK};
+    use crate::tools::tool_result_storage::PERSISTED_OUTPUT_TAG;
 
     struct LargeHandler;
 
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn dispatch_single_persists_oversized_result() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
