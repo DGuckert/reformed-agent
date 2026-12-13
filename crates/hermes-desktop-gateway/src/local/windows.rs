@@ -202,6 +202,44 @@ pub async fn request_shutdown(home: &Path) -> io::Result<Option<u32>> {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn control_binds_tickets_and_shutdown_to_the_current_profile_and_instance() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let cfg = hermes_config::load_config(home.path().to_str()).unwrap();
+        let runtime = start(home.path(), Chat::new(cfg)).unwrap();
+        let query = |verb: &str, params: Value| {
+            let request = json!({"protocol": 1, "id": 1, "verb": verb, "params": params});
+            let reply = local_pipe::exchange(
+                home.path(),
+                format!("{request}\n").as_bytes(),
+                CONTROL_TIMEOUT,
+            )
+            .unwrap();
+            serde_json::from_slice::<Value>(&reply.line).unwrap()
+        };
+        for (profile, instance) in [
+            (other.path(), runtime.instance_id()),
+            (runtime.home.as_path(), "stale"),
+        ] {
+            let mut params = json!({"profile_id": profile, "instance_id": instance});
+            assert_eq!(query("stop", params.clone())["ok"], false);
+            params["purpose"] = json!("interactive");
+            assert_eq!(query("session-ticket", params)["ok"], false);
+        }
+        let identity = json!({"profile_id": runtime.home, "instance_id": runtime.instance_id()});
+        let mut params = identity.clone();
+        params["purpose"] = json!("interactive");
+        let reply = query("session-ticket", params);
+        let ticket = reply["result"]["ticket"].as_str().unwrap();
+        assert!(runtime.tickets.consume(ticket, Purpose::Interactive));
+        assert!(!runtime.tickets.consume(ticket, Purpose::Interactive));
+        assert_eq!(query("stop", identity)["ok"], true);
+        tokio::time::timeout(CONTROL_TIMEOUT, runtime.stop_requested())
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn a_missing_home_has_no_owner_to_stop() {
         let root = tempfile::tempdir().unwrap();

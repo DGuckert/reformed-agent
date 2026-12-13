@@ -66,7 +66,7 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DETAIL: usize = 500;
 
 /// A local runtime: from [`claim`], a held home; after [`LocalRuntime::serve`], a served one.
-/// Dropping it stops serving, removes its files and empties `gateway.lock`.
+/// Dropping it stops the server and releases the profile's lock or pipe.
 pub struct LocalRuntime {
     home: PathBuf,
     api_origin: String,
@@ -860,9 +860,9 @@ enum Discovery {
 }
 
 /// Finds the runtime for `home`, starts `command` once when there is none, and waits for it to
-/// answer until `timeout` passes (upstream `ensure_gateway_runtime`). `command`'s output is
-/// appended to `<home>/logs/gateway-stdio.log`; it runs in its own process group with no stdin,
-/// so it outlives this call.
+/// answer until `timeout` passes (upstream `ensure_gateway_runtime`). The command runs
+/// in its own process group with no stdin. Unix appends the output to the profile's
+/// `logs/gateway-stdio.log`. Windows detaches all 3 standard streams.
 pub fn ensure(home: &Path, timeout: Duration, mut command: Command) -> Verdict {
     // A timeout past what an Instant holds waits a year instead.
     let deadline = Instant::now()

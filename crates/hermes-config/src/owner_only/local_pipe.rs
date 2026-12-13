@@ -343,6 +343,27 @@ pub fn exchange(home: &Path, request: &[u8], timeout: Duration) -> io::Result<Re
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_without_the_owner_only_descriptor_receives_no_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = pipe_name(&canonical_home(dir.path()).unwrap()).unwrap();
+        let mut server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(name)
+            .unwrap();
+        let home = dir.path().to_owned();
+        let request = tokio::task::spawn_blocking(move || {
+            exchange(&home, b"identify\n", Duration::from_secs(3))
+        });
+        let mut first = [0; 1];
+        if server.connect().await.is_ok() {
+            assert!(!matches!(server.read(&mut first).await, Ok(1)));
+        }
+        assert!(
+            matches!(request.await.unwrap(), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+        );
+    }
+
     #[test]
     fn local_names_are_profile_specific_and_match_the_upstream_normalisation() {
         let plain = pipe_name(Path::new(r"C:\Users\Example\Agent")).unwrap();
