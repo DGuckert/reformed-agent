@@ -16,11 +16,26 @@ fn request_id() -> Option<String> {
 
 pub(super) struct Pending {
     action: UiAction,
-    child: Option<String>,
+    phase: Phase,
     source: SessionLifecycle,
     last_seq: u64,
     started: Instant,
     reply: Reply<Value>,
+}
+
+enum Phase {
+    Action,
+    Cursor(String),
+    Resume { id: String, seq: u64 },
+}
+
+// A turn in a second window can finish between the server's transcript read
+// and its status snapshot. Measure the cursor first, without fetching events.
+fn cursor(id: &str) -> (&'static str, Value) {
+    (
+        "session.events.since",
+        json!({"session_id": id, "last_seen": u64::MAX}),
+    )
 }
 
 impl DesktopApp {
@@ -45,7 +60,7 @@ impl DesktopApp {
         }
         let (method, params) = match &action {
             UiAction::ListChats(offset) => ("session.list", json!({"offset": offset, "limit": 30})),
-            UiAction::OpenChat(id) => ("session.resume", json!({"session_id": id})),
+            UiAction::OpenChat(id) => cursor(id),
             UiAction::NewChat => {
                 let Some(id) = browser.new_chat.clone().or_else(request_id) else {
                     browser.error = Some("Could not create a request ID. Try again.");
@@ -97,8 +112,11 @@ impl DesktopApp {
         browser.busy = true;
         browser.error = None;
         self.chat_request = Some(Pending {
+            phase: match &action {
+                UiAction::OpenChat(id) => Phase::Cursor(id.clone()),
+                _ => Phase::Action,
+            },
             action,
-            child: None,
             source: chat.lifecycle.clone(),
             last_seq: chat.last_seq,
             started: Instant::now(),
@@ -149,7 +167,7 @@ impl DesktopApp {
 
     fn apply_chat_reply(&mut self, request: Pending, value: Value) -> Result<(), &'static str> {
         let bridge = self.bridge.as_ref().ok_or("The engine disconnected.")?;
-        if bridge.chat_snapshot().lifecycle != request.source {
+        if !bridge.is_current_chat(&request.source) {
             return Err("The current chat changed. Refresh the list.");
         }
         if let UiAction::ListChats(offset) = request.action {
@@ -162,17 +180,35 @@ impl DesktopApp {
                 serde_json::from_value(value).map_err(|_| "Could not read the saved replies.")?;
             return self.state.chats.load_replies(&id, before, page);
         }
-        if let (UiAction::BranchChat { id, .. }, None) = (&request.action, &request.child) {
-            let child = value["branched_session_id"]
-                .as_str()
-                .filter(|child| !child.is_empty() && *child != id)
-                .ok_or("The engine did not confirm the new chat. Check All chats.")?;
+        let next = match (&request.action, &request.phase) {
+            (UiAction::BranchChat { id, .. }, Phase::Action) => {
+                let child = value["branched_session_id"]
+                    .as_str()
+                    .filter(|child| !child.is_empty() && *child != id)
+                    .ok_or("The engine did not confirm the new chat. Check All chats.")?;
+                Some((Phase::Cursor(child.to_owned()), cursor(child)))
+            }
+            (_, Phase::Cursor(id)) => {
+                let seq = value["latest_seq"].as_u64()
+                    .filter(|_| matches!(&request.source, SessionLifecycle::Ready { epoch, .. } if value["epoch"].as_str() == Some(epoch)))
+                    .ok_or("The chat connection changed. Refresh and try again.")?;
+                Some((
+                    Phase::Resume {
+                        id: id.clone(),
+                        seq,
+                    },
+                    ("session.resume", json!({"session_id": id})),
+                ))
+            }
+            _ => None,
+        };
+        if let Some((phase, (method, params))) = next {
             let reply = bridge
-                .request("session.resume", json!({"session_id": child}))
-                .ok_or("Branch saved. Reconnect to open it from Chats.")?;
+                .request(method, params)
+                .ok_or("Reconnect to open the saved chat.")?;
             self.state.chats.busy = true;
             self.chat_request = Some(Pending {
-                child: Some(child.to_owned()),
+                phase,
                 started: Instant::now(),
                 reply,
                 ..request
@@ -181,13 +217,10 @@ impl DesktopApp {
         }
         let target: SavedChat =
             serde_json::from_value(value).map_err(|_| "Could not read the saved conversation.")?;
-        if !self.state.composer.is_empty()
-            || request
-                .child
-                .as_ref()
-                .is_some_and(|id| id != &target.session_id)
-            || matches!(request.action, UiAction::OpenChat(ref id) if id != &target.session_id)
-        {
+        if let Phase::Resume { id, seq } = request.phase {
+            target.check_cursor(&id, seq)?;
+        }
+        if !self.state.composer.is_empty() {
             return Err("The selected chat changed. Refresh and try again.");
         }
         bridge.open_chat(&request.source, request.last_seq, target)?;

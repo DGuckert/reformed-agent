@@ -30,12 +30,21 @@ enum Speaker {
     Assistant,
 }
 
+impl SavedChat {
+    pub(crate) fn check_cursor(&self, id: &str, seq: u64) -> Result<(), &'static str> {
+        if self.session_id != id || self.last_sequence != seq {
+            return Err("The saved chat changed whilst opening. Try opening it again.");
+        }
+        Ok(())
+    }
+}
+
 impl ChatState {
     pub(crate) fn open_chat(
         &mut self,
         source: &SessionLifecycle,
         last_seq: u64,
-        target: SavedChat,
+        mut target: SavedChat,
     ) -> Result<ChatEffect, &'static str> {
         let SessionLifecycle::Ready { run, epoch, .. } = source else {
             return Err("Connect to the engine before opening a chat.");
@@ -68,6 +77,11 @@ impl ChatState {
         self.invalidate_for_new_epoch();
         self.confirmed_prompt = None;
         self.composer.clear();
+        // Tool-only assistant rows carry history on the engine. They have no
+        // text to render and must not displace a visible message at the limit.
+        target
+            .messages
+            .retain(|m| !matches!(m.role, Speaker::Assistant) || !m.content.trim().is_empty());
         self.known_session = Some((target.session_id, epoch.clone()));
         self.last_seq = target.last_sequence;
         let skip = target.messages.len().saturating_sub(self.max_messages);
@@ -117,6 +131,29 @@ mod tests {
                 {"session_id": "second", "role": "assistant", "content": "done"}
             ]
         })
+    }
+
+    #[test]
+    fn a_turn_finishing_during_resume_cannot_advance_past_an_unseen_reply() {
+        let snapshot: SavedChat = serde_json::from_value(saved()).unwrap();
+        assert!(snapshot.check_cursor("second", 7).is_err());
+        assert!(snapshot.check_cursor("second", 9).is_err());
+        assert!(snapshot.check_cursor("first", 8).is_err());
+        assert!(snapshot.check_cursor("second", 8).is_ok());
+    }
+
+    #[test]
+    fn a_tool_only_row_does_not_leave_an_empty_bubble_or_displace_a_prompt() {
+        let mut state = ready();
+        let source = state.lifecycle().clone();
+        let mut value = saved();
+        value["messages"][1] = json!({"session_id":"second","role":"assistant","content":" "});
+        state
+            .open_chat(&source, 0, serde_json::from_value(value).unwrap())
+            .unwrap();
+        assert_eq!(state.transcript().len(), 2);
+        assert_eq!(state.transcript()[0].content, "old");
+        assert_eq!(state.transcript()[1].content, "done");
     }
 
     #[test]

@@ -455,6 +455,10 @@ impl Bridge {
         client.map(|c| c.request(method, params))
     }
 
+    pub(crate) fn is_current_chat(&self, source: &SessionLifecycle) -> bool {
+        self.state.lock().unwrap().chat.lifecycle() == source
+    }
+
     /// Commit a user-selected chat only while its originating view is still current.
     pub(crate) fn open_chat(
         &self,
