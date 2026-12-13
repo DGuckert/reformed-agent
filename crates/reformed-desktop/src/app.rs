@@ -396,6 +396,7 @@ impl DesktopApp {
                 action @ (UiAction::ListChats(_)
                 | UiAction::MoreProjects(_)
                 | UiAction::SetProject { .. }
+                | UiAction::OrganizeChat { .. }
                 | UiAction::OpenChat(_)
                 | UiAction::NewChat
                 | UiAction::ListReplies { .. }

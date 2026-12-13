@@ -73,6 +73,41 @@ fn stale_or_crossed_pages_do_not_replace_the_visible_entries() {
 }
 
 #[test]
+fn only_acknowledged_views_accept_their_own_rows_and_pages() {
+    let mut chats = Chats {
+        view: View::Archived,
+        ..Default::default()
+    };
+    let mut one = row("one", "Plan");
+    one["organisation"] = json!({"pinned":true,"archived":true,"revision":2});
+    let mut archive = json!({"chat_view":"archived", "projects":[], "sessions":[one],
+        "next_cursor":["2026","one"],"next_offset":1});
+    chats.load(0, page(archive.clone())).unwrap();
+    // An older gateway cannot confirm the next page belongs in this view.
+    assert!(chats
+        .load(1, page(json!({"sessions":[row("old","Other")]})))
+        .is_err());
+    archive["chat_view"] = json!("active");
+    assert!(chats.load(0, page(archive.clone())).is_err());
+    archive["chat_view"] = json!("archived");
+    archive["sessions"][0]["organisation"]["archived"] = json!(false);
+    assert!(chats.load(0, page(archive.clone())).is_err());
+    archive["sessions"][0]["organisation"] = Value::Null;
+    assert!(chats.load(0, page(archive)).is_err());
+    assert_eq!(chats.page.sessions[0].id, "one");
+    assert_eq!(chats.page.chat_view, Some(View::Archived));
+    // A full reload against an older gateway drops the controls and their filter.
+    chats
+        .load(
+            0,
+            page(json!({"projects":[], "sessions":[row("old","Other")]})),
+        )
+        .unwrap();
+    assert_eq!(chats.page.chat_view, None);
+    assert_eq!(chats.view, View::Active);
+}
+
+#[test]
 fn older_replies_require_the_same_chat_and_a_decreasing_cursor() {
     let mut chats = Chats::default();
     let cursor = |id| (id, "f".repeat(64));

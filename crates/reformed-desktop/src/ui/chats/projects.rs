@@ -80,6 +80,21 @@ fn reload(state: &mut AppState) {
 }
 
 pub(super) fn filter(ui: &mut Ui, state: &mut AppState) {
+    use super::View;
+    if state.chats.page.chat_view.is_some() {
+        let previous = state.chats.view;
+        ui.add_enabled_ui(!state.chats.busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let view = &mut state.chats.view;
+                ui.selectable_value(view, View::Active, "Active");
+                ui.selectable_value(view, View::Pinned, "Pinned");
+                ui.selectable_value(view, View::Archived, "Archived");
+            });
+        });
+        if previous != state.chats.view {
+            reload(state);
+        }
+    }
     let chats = &state.chats;
     let Some(names) = chats.page.projects.as_ref() else {
         return;

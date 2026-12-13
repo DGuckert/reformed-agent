@@ -4,6 +4,8 @@ use hermes_agent::SessionPersistence;
 use hermes_core::Message;
 use std::sync::Arc;
 
+mod organisation;
+
 fn client(edit: impl FnOnce(&mut RpcCallerPolicy)) -> Conn {
     let mut policy = RpcCallerPolicy::for_gateway_connection(false, 0);
     edit(&mut policy);

@@ -11,7 +11,10 @@ use super::{
 };
 use crate::rpc_authorize::RpcAuthGate;
 
-pub(super) const METHODS: &[(&str, Handler)] = &[("session.project.set", |r| Box::pin(assign(r)))];
+pub(super) const METHODS: &[(&str, Handler)] = &[
+    ("session.project.set", |r| Box::pin(assign(r))),
+    ("session.organize", |r| Box::pin(organize(r))),
+];
 
 const NAME_PAGE: usize = 30;
 // Original timestamp text and ID, exactly as SQLite sorts them. A project
@@ -38,11 +41,17 @@ struct Assignment {
     project: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    session_id: String,
+    session_instance: String,
+    revision: i64,
+    action: String,
+}
+
 fn invalid() -> RpcError {
-    (
-        INVALID_PARAMS,
-        "Invalid project name or chat search.".into(),
-    )
+    (INVALID_PARAMS, "Invalid saved chat request.".into())
 }
 
 fn failed<T>(_: T) -> RpcError {
@@ -67,10 +76,22 @@ pub(super) async fn list(
     chat: &Chat,
     gate: &RpcAuthGate,
     options: Value,
+    view: Option<&Value>,
     limit: usize,
     offset: usize,
 ) -> Result<Value, RpcError> {
     let browse: Browse = serde_json::from_value(options).map_err(|_| invalid())?;
+    // Older engines ignore this top-level option. Echo it even for an empty
+    // store so the desktop never labels an unfiltered list as the archive.
+    let view = match view {
+        None => None,
+        Some(value) => match value.as_str() {
+            Some("active") => Some("active"),
+            Some("pinned") => Some("pinned"),
+            Some("archived") => Some("archived"),
+            _ => return Err(invalid()),
+        },
+    };
     if browse.query.chars().count() > 128
         || browse.before.is_some() != (offset != 0)
         || offset.checked_add(limit).is_none()
@@ -99,14 +120,19 @@ pub(super) async fn list(
         .transpose()
         .map_err(failed)?;
     chat.with_store(move |store| {
+        let mut out = json!({});
+        if let Some(name) = view {
+            out["chat_view"] = name.into();
+        }
         if !store.db_path().try_exists().map_err(failed)? {
-            return Ok(
-                json!({"sessions":[], "next_offset":null, "projects":[], "next_project":null}),
-            );
+            out["sessions"] = json!([]);
+            out["next_offset"] = Value::Null;
+            out["projects"] = json!([]);
+            out["next_project"] = Value::Null;
+            return Ok(out);
         }
         let mut db = connection(&store)?;
         let tx = db.transaction().map_err(failed)?;
-        let mut out = json!({});
         if offset == 0 {
             let (names, more) = names(
                 &tx,
@@ -119,7 +145,7 @@ pub(super) async fn list(
         }
         if browse.after_project.is_none() {
             let (sessions, next) =
-                matches(&tx, allowed.as_deref(), browse, limit).map_err(failed)?;
+                matches(&tx, allowed.as_deref(), browse, view, limit).map_err(failed)?;
             out["sessions"] = Value::Array(sessions);
             out["next_offset"] = json!(next.as_ref().map(|_| offset + limit));
             out["next_cursor"] = json!(next);
@@ -162,15 +188,20 @@ fn matches(
     db: &Connection,
     allowed: Option<&str>,
     browse: Browse,
+    view: Option<&str>,
     limit: usize,
 ) -> rusqlite::Result<(Vec<Value>, Option<Cursor>)> {
     let mut stmt = db.prepare(&format!(
         "SELECT s.id, s.title, s.platform, s.created_at, s.updated_at, s.message_count,
                 (SELECT substr(ltrim(m.content, ' ' || char(9,10,13)),1,?3)
                    FROM messages m WHERE m.session_id=s.id AND m.active=1 AND m.role='user'
-                   ORDER BY m.id LIMIT 1), s.desktop_project, s.desktop_instance
+                   ORDER BY m.id LIMIT 1), s.desktop_project, s.desktop_instance,
+                s.desktop_pinned, s.desktop_archived, s.desktop_revision
          {VISIBLE} AND (?4 IS NULL OR COALESCE(s.desktop_project,'') = ?4)
          AND (?5 IS NULL OR (s.created_at,s.id) < (?5,?6))
+         AND (?7 IS NULL OR (?7='active' AND s.desktop_archived=0)
+              OR (?7='pinned' AND s.desktop_archived=0 AND s.desktop_pinned=1)
+              OR (?7='archived' AND s.desktop_archived=1))
          ORDER BY s.created_at DESC, s.id DESC"
     ))?;
     let query = browse.query.trim().to_lowercase();
@@ -180,7 +211,8 @@ fn matches(
         PREVIEW_CHARS,
         browse.project,
         browse.before.as_ref().map(|v| &v.0),
-        browse.before.as_ref().map(|v| &v.1)
+        browse.before.as_ref().map(|v| &v.1),
+        view
     ])?;
     let mut sessions = Vec::new();
     let mut next = None;
@@ -207,6 +239,13 @@ fn matches(
         if sessions.len() == limit {
             return Ok((sessions, next));
         }
+        if view.is_some() {
+            item["organisation"] = json!({
+                "pinned":row.get::<_, bool>(9)?,
+                "archived":row.get::<_, bool>(10)?,
+                "revision":row.get::<_, i64>(11)?,
+            });
+        }
         sessions.push(item);
         if sessions.len() == limit {
             next = Some((row.get(3)?, row.get(0)?));
@@ -214,6 +253,10 @@ fn matches(
     }
     Ok((sessions, None))
 }
+
+const EDITABLE: &str = "WHERE id=?1 AND desktop_instance=?2
+    AND platform IN ('cli','tui','desktop') AND COALESCE(end_reason,'') <> 'compression'
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=?1 AND m.active=1 AND m.role='user')";
 
 async fn assign(req: Request) -> Result<Value, RpcError> {
     req.conn.authorize("session.resume", &req.params)?;
@@ -226,20 +269,83 @@ async fn assign(req: Request) -> Result<Value, RpcError> {
         return Err(invalid());
     }
     tokio::task::yield_now().await;
-    req.chat.write_store(move |store| {
-        let db = connection(&store)?;
-        let count = db.execute(
-            "UPDATE sessions SET desktop_project=NULLIF(?1,'')
-             WHERE id=?2 AND COALESCE(desktop_project,'') IN (?3,?1) AND desktop_instance=?4
-               AND platform IN ('cli','tui','desktop') AND COALESCE(end_reason,'') <> 'compression'
-               AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=?2 AND m.active=1 AND m.role='user')",
-            params![input.project, input.session_id, input.previous, input.session_instance],
-        ).map_err(failed)?;
-        if count != 1 {
-            return Err((4091, "The chat or project changed. Refresh and try again.".into()));
-        }
-        Ok(json!({"session_id":input.session_id, "project":input.project}))
-    }).await.map_err(failed)?
+    req.chat
+        .write_store(move |store| {
+            let db = connection(&store)?;
+            let count = db
+                .execute(
+                    &format!(
+                        "UPDATE sessions SET desktop_project=NULLIF(?3,'')
+             {EDITABLE} AND COALESCE(desktop_project,'') IN (?4,?3)"
+                    ),
+                    params![
+                        input.session_id,
+                        input.session_instance,
+                        input.project,
+                        input.previous
+                    ],
+                )
+                .map_err(failed)?;
+            if count != 1 {
+                return Err((
+                    4091,
+                    "The chat or project changed. Refresh and try again.".into(),
+                ));
+            }
+            Ok(json!({"session_id":input.session_id, "project":input.project}))
+        })
+        .await
+        .map_err(failed)?
+}
+
+async fn organize(req: Request) -> Result<Value, RpcError> {
+    req.conn.authorize("session.resume", &req.params)?;
+    let input: Change = serde_json::from_value(Value::Object(req.params)).map_err(|_| invalid())?;
+    if !valid_session_id(&input.session_id) || !(0..i64::MAX).contains(&input.revision) {
+        return Err(invalid());
+    }
+    let (pin, archive) = match input.action.as_str() {
+        "pin" => (Some(true), None),
+        "unpin" => (Some(false), None),
+        "archive" => (None, Some(true)),
+        "restore" => (None, Some(false)),
+        _ => return Err(invalid()),
+    };
+    tokio::task::yield_now().await;
+    req.chat
+        .write_store(move |store| {
+            // Compare the version as well as the instance. A second window may
+            // have restored the original flags since this row was displayed.
+            let count = connection(&store)?
+                .execute(
+                    &format!(
+                        "UPDATE sessions SET desktop_pinned=COALESCE(?3,desktop_pinned),
+                 desktop_archived=COALESCE(?4,desktop_archived), desktop_revision=desktop_revision+1
+             {EDITABLE} AND desktop_revision=?5
+               AND ((desktop_archived=0 AND desktop_pinned<>?3) OR desktop_archived<>?4)"
+                    ),
+                    params![
+                        input.session_id,
+                        input.session_instance,
+                        pin,
+                        archive,
+                        input.revision
+                    ],
+                )
+                .map_err(failed)?;
+            if count != 1 {
+                return Err((
+                    4090,
+                    "The saved chat changed. Refresh and try again.".into(),
+                ));
+            }
+            Ok(
+                json!({"session_id":input.session_id,"session_instance":input.session_instance,
+            "revision":input.revision+1,"action":input.action}),
+            )
+        })
+        .await
+        .map_err(failed)?
 }
 
 #[cfg(test)]

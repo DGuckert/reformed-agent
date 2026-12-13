@@ -100,7 +100,15 @@ async fn list(req: Request) -> Result<Value, RpcError> {
     let limit = count(&params, "limit", DEFAULT_LIMIT, 1, "a positive integer")?.min(MAX_LIMIT);
     let offset = count(&params, "offset", 0, 0, "a non-negative integer")?;
     if let Some(options) = params.get("catalogue") {
-        return super::catalogue::list(&chat, &gate, options.clone(), limit, offset).await;
+        return super::catalogue::list(
+            &chat,
+            &gate,
+            options.clone(),
+            params.get("chat_view"),
+            limit,
+            offset,
+        )
+        .await;
     }
     read_sessions("session.list", move || {
         page(

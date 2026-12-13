@@ -43,6 +43,11 @@ pub enum UiAction {
         previous: String,
         project: String,
     },
+    OrganizeChat {
+        id: String,
+        revision: i64,
+        action: &'static str,
+    },
     OpenChat(String),
     NewChat,
     ListReplies {

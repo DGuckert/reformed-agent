@@ -7,6 +7,22 @@ use super::{button, focus_once, go, styled_button, AppState, Screen, SessionLife
 
 mod projects;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum View {
+    #[default]
+    Active,
+    Pinned,
+    Archived,
+}
+
+#[derive(Debug, Deserialize)]
+struct Organisation {
+    revision: i64,
+    pinned: bool,
+    archived: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct Entry {
     pub id: String,
@@ -17,9 +33,23 @@ pub(crate) struct Entry {
     updated_at: i64,
     #[serde(default)]
     project: String,
+    organisation: Option<Organisation>,
 }
 
 impl Entry {
+    fn in_view(&self, view: Option<View>) -> bool {
+        let Some(flags) = &self.organisation else {
+            return view.is_none();
+        };
+        (0..i64::MAX).contains(&flags.revision)
+            && match view {
+                Some(View::Active) => !flags.archived,
+                Some(View::Pinned) => !flags.archived && flags.pinned,
+                Some(View::Archived) => flags.archived,
+                None => false,
+            }
+    }
+
     fn name(&self) -> &str {
         [&self.title, &self.preview]
             .into_iter()
@@ -37,6 +67,7 @@ impl Entry {
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct Page {
+    chat_view: Option<View>,
     pub sessions: Vec<Entry>,
     pub next_offset: Option<usize>,
     pub next_cursor: Option<(String, String)>,
@@ -63,6 +94,7 @@ struct Point {
 
 #[derive(Debug, Default)]
 pub(crate) struct Chats {
+    pub view: View,
     pub page: Page,
     pub replies: Option<Replies>,
     pub retries: BTreeMap<String, (UiAction, String)>,
@@ -135,6 +167,10 @@ impl Chats {
             self.page.projects.is_some()
         };
         if page.next_offset.is_some_and(|next| next <= offset)
+            || page
+                .chat_view
+                .is_some_and(|view| !catalogue || view != self.view)
+            || (offset != 0 && self.page.chat_view != page.chat_view)
             || (offset != 0 && self.page.next_offset != Some(offset))
             || (catalogue && page.next_cursor.is_some() != page.next_offset.is_some())
             || page.next_cursor.as_ref().is_some_and(|cursor| {
@@ -148,6 +184,7 @@ impl Chats {
             })
             || page.sessions.iter().any(|entry| {
                 entry.id.is_empty()
+                    || !entry.in_view(page.chat_view)
                     || (catalogue && entry.session_instance.as_ref().is_none_or(|s| s.is_empty()))
             })
         {
@@ -160,6 +197,8 @@ impl Chats {
                 self.project = None;
             }
             self.page.projects = page.projects;
+            self.page.chat_view = page.chat_view;
+            self.view = page.chat_view.unwrap_or_default();
             self.page.next_project = page.next_project;
             self.page.sessions.clear();
         }
@@ -323,6 +362,32 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                                 editing = Some(projects::Editor::new(entry, name));
                             }
                         }
+                        if let Some(flags) = &entry.organisation {
+                            let mut change = |label, action| {
+                                let control =
+                                    ui.add_enabled(!state.chats.busy, egui::Button::new(label));
+                                ui.ctx().accesskit_node_builder(control.id, |node| {
+                                    node.set_label(format!("{label} {name}"));
+                                });
+                                if control.clicked() {
+                                    state.actions.push(UiAction::OrganizeChat {
+                                        id: entry.id.clone(),
+                                        revision: flags.revision,
+                                        action,
+                                    });
+                                }
+                            };
+                            if flags.archived {
+                                change("Restore", "restore");
+                            } else {
+                                if flags.pinned {
+                                    change("Unpin", "unpin");
+                                } else {
+                                    change("Pin", "pin");
+                                }
+                                change("Archive", "archive");
+                            }
+                        }
                         ui.strong(name).on_hover_text(&entry.id);
                     });
                     if !entry.title.is_empty() && !entry.preview.is_empty() {
@@ -338,9 +403,24 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                 ui.separator();
             }
             if !found && !state.chats.busy && state.chats.error.is_none() {
+                // The shell starts a queued reload after painting this frame.
+                if state
+                    .actions
+                    .iter()
+                    .any(|a| matches!(a, UiAction::ListChats(_)))
+                {
+                    ui.spinner();
+                    return;
+                }
                 ui.label(
                     if !state.chats.query.is_empty() || state.chats.project.is_some() {
                         "No chats match. Clear the search or choose another project."
+                    } else if state.chats.page.chat_view == Some(View::Pinned) {
+                        "No pinned chats. Choose Pin beside an active chat."
+                    } else if state.chats.page.chat_view == Some(View::Archived) {
+                        "No archived chats."
+                    } else if state.chats.page.chat_view.is_some() {
+                        "No active chats. Check Archived or start a new chat."
                     } else if needle.is_empty() {
                         "No saved chats here. Your first reply saves a conversation."
                     } else {

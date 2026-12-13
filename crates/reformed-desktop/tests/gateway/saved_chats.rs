@@ -15,6 +15,8 @@ use serde_json::Value;
 
 #[path = "saved_chat_guards.rs"]
 mod guards;
+#[path = "saved_chat_organisation.rs"]
+mod organisation;
 
 fn window(addr: std::net::SocketAddr) -> Harness<'static, DesktopApp> {
     window_and_client(addr).0

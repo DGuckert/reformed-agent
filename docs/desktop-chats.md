@@ -17,6 +17,23 @@ built from this revision.
 If the gateway only supports the older chat list, search filters the loaded
 page. Select **Load more chats** to include older conversations.
 
+## Pin or archive a chat
+
+Select **Pin** to add a chat to **Pinned**. It stays in **Active** too.
+**Unpin** removes it from **Pinned**. Each view shows the newest chats first.
+Search and project filters apply within the selected view.
+
+Select **Archive** to move a chat out of both lists. Open **Archived** to
+read it or select **Restore** to return it to **Active**. Restoring a pinned
+chat also returns it to **Pinned**. A branch starts active and unpinned.
+
+These controls organise the desktop list only. Archiving keeps the messages
+and project, leaves the current chat open and does not stop a running turn.
+Other clients can still find the chat. If another window changes the list,
+select **Refresh** and check the current state before trying again.
+
+Older gateways may show a single list without these controls.
+
 ## Try another answer from an earlier reply
 
 Select **Branch** beside the original chat. Choose **Branch at reply** under

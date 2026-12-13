@@ -55,7 +55,10 @@ impl DesktopApp {
         }
         if !matches!(
             action,
-            UiAction::ListChats(_) | UiAction::MoreProjects(_) | UiAction::SetProject { .. }
+            UiAction::ListChats(_)
+                | UiAction::MoreProjects(_)
+                | UiAction::SetProject { .. }
+                | UiAction::OrganizeChat { .. }
         ) && (!chat.can_submit() || chat.defaults.updating || !self.state.composer.is_empty())
         {
             browser.error = Some("Finish the current turn and clear your draft first.");
@@ -64,6 +67,7 @@ impl DesktopApp {
         let instance = match &action {
             UiAction::OpenChat(id)
             | UiAction::ListReplies { id, .. }
+            | UiAction::OrganizeChat { id, .. }
             | UiAction::SetProject { id, .. } => {
                 let Some(entry) = browser.page.sessions.iter().find(|row| row.id == *id) else {
                     browser.error = Some("That chat changed. Refresh the list.");
@@ -77,7 +81,7 @@ impl DesktopApp {
             UiAction::ListChats(offset) => (
                 "session.list",
                 json!({
-                    "offset": offset, "limit": 30,
+                    "offset": offset, "limit": 30, "chat_view":browser.view,
                     "catalogue":{"query":browser.query, "project":browser.project,
                         "before": if *offset == 0 { None } else { browser.page.next_cursor.as_ref() }}
                 }),
@@ -92,6 +96,14 @@ impl DesktopApp {
             } => (
                 "session.project.set",
                 json!({"session_id":id, "session_instance":instance, "previous":previous, "project":project}),
+            ),
+            UiAction::OrganizeChat {
+                id,
+                revision,
+                action,
+            } => (
+                "session.organize",
+                json!({"session_id":id, "session_instance":instance, "revision":revision, "action":action}),
             ),
             UiAction::OpenChat(id) => cursor(id),
             UiAction::NewChat => {
@@ -200,6 +212,9 @@ impl DesktopApp {
                 _ if matches!(request.action, UiAction::SetProject { .. }) => {
                     "The project change was not confirmed. Retry or cancel and refresh."
                 }
+                _ if matches!(request.action, UiAction::OrganizeChat { .. }) => {
+                    "The change was not confirmed. Refresh to check the saved chat."
+                }
                 _ => "Could not load the chat. Refresh and try again.",
             })
             .and_then(|value| self.apply_chat_reply(request, value));
@@ -220,10 +235,30 @@ impl DesktopApp {
             let page = serde_json::from_value(value).map_err(|_| "Could not read the projects.")?;
             return self.state.chats.load_projects(&after, page);
         }
-        if let UiAction::SetProject { id, project, .. } = request.action {
-            if value["session_id"] != id || value["project"] != project {
-                return Err("The saved project changed. Refresh and try again.");
+        let changed = match &request.action {
+            UiAction::SetProject { id, project, .. } => {
+                if value["session_id"] != *id || value["project"] != *project {
+                    return Err("The saved project changed. Refresh and try again.");
+                }
+                true
             }
+            UiAction::OrganizeChat {
+                id,
+                revision,
+                action,
+            } => {
+                if value["session_id"] != *id
+                    || value["action"] != *action
+                    || value["session_instance"].as_str() != request.instance.as_deref()
+                    || value["revision"].as_i64() != Some(revision + 1)
+                {
+                    return Err("The saved chat changed. Refresh and try again.");
+                }
+                true
+            }
+            _ => false,
+        };
+        if changed {
             // Drop the previous options too. A filter clicked in the frame
             // before the refreshed list arrives would otherwise be ignored.
             self.state.chats.forget_page();
