@@ -102,17 +102,22 @@ async fn two_schedulers_observe_pauses_removals_edits_and_one_shot_completion() 
         assert_eq!(b.tick_due_jobs().await, 0);
         assert_eq!(executor.started.load(Ordering::SeqCst), 1);
 
+        // The executor returns its permit on completion. Block each new run independently.
+        executor.release.try_acquire().unwrap().forget();
         let id = a.create_job(due_test_job("will be removed")).await.unwrap();
         assert_eq!(a.tick_due_jobs().await, 1);
         wait_for_count(&executor.started, 2).await;
+        assert_eq!(executor.completed.load(Ordering::SeqCst), 1);
         b.remove_job(&id).await.unwrap();
         executor.release.add_permits(1);
         wait_for_idle(&a, &id).await;
         assert!(b.get_job(&id).await.is_none());
 
+        executor.release.try_acquire().unwrap().forget();
         let id = a.create_job(due_test_job("before")).await.unwrap();
         assert_eq!(a.tick_due_jobs().await, 1);
         wait_for_count(&executor.started, 3).await;
+        assert_eq!(executor.completed.load(Ordering::SeqCst), 2);
         let mut edited = b.get_job(&id).await.unwrap();
         let old = edited.next_run;
         edited.schedule = "30 * * * *".into();

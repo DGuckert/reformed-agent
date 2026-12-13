@@ -468,9 +468,6 @@ pub struct DangerousCommandFinding {
 // Patterns that are always denied.
 include!("approval/patterns.rs");
 
-#[cfg(test)]
-pub(crate) static TEST_ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
 fn collapse_command(command: &str) -> String {
     command
         .replace("\\\n", " ")

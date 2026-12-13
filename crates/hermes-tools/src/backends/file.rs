@@ -1406,6 +1406,13 @@ mod tests {
             .await;
         assert!(at_depth.matches.is_empty());
 
+        // Visit the dangling link before the search can stop at its result limit.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            tmp.path().join("nonexistent-target"),
+            tmp.path().join("dangling.rs"),
+        )
+        .unwrap();
         let mut all_rs = ContentMatches::default();
         LocalSearchBackend::search_dir_content_depth(
             &re,
@@ -1418,6 +1425,7 @@ mod tests {
         )
         .await;
         assert_eq!(all_rs.matches.len(), 3);
+        assert_eq!(all_rs.files.len(), 2);
 
         let mut limited = ContentMatches::default();
         LocalSearchBackend::search_dir_content_depth(
@@ -1435,12 +1443,6 @@ mod tests {
         // Deterministic single-file directory with 2 matches guarantees hitting fetch_limit break.
         let single_dir = tempfile::tempdir().unwrap();
         std::fs::write(single_dir.path().join("only.rs"), "needle1\nneedle2\n").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(
-            single_dir.path().join("nonexistent-target"),
-            single_dir.path().join("dangling.rs"),
-        )
-        .unwrap();
         let mut single_limited = ContentMatches::default();
         LocalSearchBackend::search_dir_content_depth(
             &re,

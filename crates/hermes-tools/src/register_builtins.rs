@@ -935,16 +935,10 @@ fn hermes_data_dir() -> PathBuf {
 pub(crate) mod tests {
     use super::*;
 
-    use crate::approval::TEST_ENV_LOCK;
+    use crate::test_env::lock_env;
     use async_trait::async_trait;
     use hermes_core::{AgentError, CommandOutput, Skill, SkillMeta};
     use serde_json::Value;
-
-    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
-        TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 
     struct EnvGuard {
         key: &'static str,

@@ -373,14 +373,18 @@ async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resum
         "pause_job must wait for provider_sync_lock before cancelling"
     );
 
+    let mut cleared = std::pin::pin!(wait_for("managed run cleared", || async {
+        !scheduler.running_job_ids.lock().unwrap().contains(&id)
+    }));
+    assert!(
+        futures::poll!(cleared.as_mut()).is_pending(),
+        "the run must stay reserved until reconciliation finishes"
+    );
     provider.release_reconcile.notify_one();
     join_with_timeout(pause_task, "join pause during finish")
         .await
         .expect("pause job");
-    wait_for("managed run cleared", || async {
-        !scheduler.running_job_ids.lock().unwrap().contains(&id)
-    })
-    .await;
+    cleared.await;
 
     assert!(
         !provider.armed_jobs.lock().expect("armed").contains_key(&id),
@@ -399,26 +403,20 @@ async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resum
         let id = id.clone();
         tokio::spawn(async move { scheduler.pause_job(&id).await })
     };
-    tokio::time::timeout(StdDuration::from_secs(2), async {
-        while scheduler.get_job(&id).await.map(|j| j.status) != Some(JobStatus::Paused) {
-            sleep(StdDuration::from_millis(5)).await;
-        }
+    wait_for("stale pause persisted paused status", || async {
+        scheduler.get_job(&id).await.map(|j| j.status) == Some(JobStatus::Paused)
     })
-    .await
-    .expect("stale pause persisted paused status");
+    .await;
 
     let resume_after_pause = {
         let scheduler = scheduler.clone();
         let id = id.clone();
         tokio::spawn(async move { scheduler.resume_job(&id).await })
     };
-    tokio::time::timeout(StdDuration::from_secs(2), async {
-        while scheduler.get_job(&id).await.map(|j| j.status) != Some(JobStatus::Active) {
-            sleep(StdDuration::from_millis(5)).await;
-        }
+    wait_for("resume persisted active status", || async {
+        scheduler.get_job(&id).await.map(|j| j.status) == Some(JobStatus::Active)
     })
-    .await
-    .expect("resume persisted active status");
+    .await;
 
     drop(hold_sync);
     join_with_timeout(stale_pause, "join stale pause")
@@ -521,13 +519,7 @@ async fn cron_completion_reports_failures_and_persists_manual_recovery() {
     assert_eq!(scheduled_error.job_id, id);
     assert!(!scheduled_error.ok);
     assert_eq!(scheduled_error.error.as_deref(), Some(execution_error));
-    tokio::time::timeout(StdDuration::from_secs(5), async {
-        while scheduler.running_job_ids.lock().unwrap().contains(&id) {
-            sleep(StdDuration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("scheduled failure finishes and clears the running marker");
+    wait_for_idle(&scheduler, &id).await;
     assert_eq!(
         scheduler.get_job(&id).await.unwrap().status,
         JobStatus::Failed

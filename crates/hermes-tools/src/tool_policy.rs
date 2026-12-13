@@ -698,10 +698,9 @@ pub fn annotate_policy_simulation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use std::time::Instant;
 
-    static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    use crate::test_env::lock_env;
 
     #[derive(Clone, Copy)]
     struct XorShift64(u64);
@@ -1140,7 +1139,7 @@ mod tests {
 
     #[test]
     fn policy_from_env_uses_preset_defaults() {
-        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _env_lock = lock_env();
         let mode_orig = std::env::var("HERMES_TOOL_POLICY_MODE").ok();
         let preset_orig = std::env::var("HERMES_TOOL_POLICY_PRESET").ok();
         let patterns_orig = std::env::var("HERMES_TOOL_POLICY_DENY_PARAM_PATTERNS").ok();
@@ -1174,7 +1173,7 @@ mod tests {
 
     #[test]
     fn policy_from_env_defaults_to_relaxed_when_unset() {
-        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _env_lock = lock_env();
         let mode_orig = std::env::var("HERMES_TOOL_POLICY_MODE").ok();
         let preset_orig = std::env::var("HERMES_TOOL_POLICY_PRESET").ok();
         let patterns_orig = std::env::var("HERMES_TOOL_POLICY_DENY_PARAM_PATTERNS").ok();
@@ -1206,7 +1205,7 @@ mod tests {
 
     #[test]
     fn strict_sandbox_profile_blocks_remote_command_channels() {
-        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _env_lock = lock_env();
         let profile_orig = std::env::var("HERMES_EXECUTION_SANDBOX_PROFILE").ok();
         let preset_orig = std::env::var("HERMES_TOOL_POLICY_PRESET").ok();
         std::env::set_var("HERMES_TOOL_POLICY_PRESET", "strict");
@@ -1299,7 +1298,7 @@ mod tests {
         );
         assert_eq!(XorShift64::new(1).next_usize(1), 0);
 
-        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _env_lock = lock_env();
         let orig = std::env::var("HERMES_TOOL_POLICY_COUNTERS_PATH").ok();
         std::env::set_var("HERMES_TOOL_POLICY_COUNTERS_PATH", "   ");
         assert!(default_tool_policy_counters_path().ends_with("tool-policy-counters.json"));

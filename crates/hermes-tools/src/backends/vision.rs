@@ -490,8 +490,6 @@ mod tests {
         assert!(!error.contains(key), "{error}");
     }
 
-    pub(super) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     pub(super) struct EnvGuard {
         previous: Vec<(&'static str, Option<String>)>,
     }
@@ -608,7 +606,7 @@ mod tests {
 
     #[test]
     fn vision_endpoint_defaults_to_legacy_openai_env() {
-        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _lock = crate::test_env::lock_env();
         let keys = [
             "AUXILIARY_VISION_PROVIDER",
             "AUXILIARY_VISION_BASE_URL",
@@ -637,7 +635,7 @@ mod tests {
 
     #[test]
     fn vision_endpoint_accepts_any_openai_compatible_provider_model() {
-        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _lock = crate::test_env::lock_env();
         let keys = [
             "AUXILIARY_VISION_PROVIDER",
             "AUXILIARY_VISION_BASE_URL",
@@ -661,7 +659,7 @@ mod tests {
 
     #[test]
     fn vision_endpoint_base_url_promotes_custom_provider() {
-        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _lock = crate::test_env::lock_env();
         let keys = [
             "AUXILIARY_VISION_PROVIDER",
             "AUXILIARY_VISION_BASE_URL",
