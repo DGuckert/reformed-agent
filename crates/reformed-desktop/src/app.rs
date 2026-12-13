@@ -293,7 +293,6 @@ impl DesktopApp {
     }
 
     fn sync_from_bridge(&mut self) {
-        self.poll_chat_request();
         while let Ok((request_id, outcome)) = self.verify_rx.try_recv() {
             self.state
                 .onboarding
@@ -302,11 +301,18 @@ impl DesktopApp {
         while let Ok(outcome) = self.proposal_rx.try_recv() {
             apply_proposal_outcome(&mut self.state.proposals, self.proposal_req_seq, outcome);
         }
+        self.poll_chat_request();
         let Some(bridge) = &self.bridge else {
             return;
         };
         self.state.engine_status = Some(bridge.status());
         let snap = bridge.chat_snapshot();
+        if snap.confirmed_seq > self.last_confirmed_seq {
+            self.last_confirmed_seq = snap.confirmed_seq;
+            if snap.confirmed_prompt.as_deref() == Some(self.state.composer.as_str()) {
+                self.state.composer.clear();
+            }
+        }
         if self.state.screen == ui::Screen::Chats
             && self
                 .state
@@ -317,12 +323,6 @@ impl DesktopApp {
             self.chat_request = None;
             self.state.chats.forget_page();
             self.state.chats.error = Some("The engine connection changed. Refresh the list.");
-        }
-        if snap.confirmed_seq > self.last_confirmed_seq {
-            self.last_confirmed_seq = snap.confirmed_seq;
-            if snap.confirmed_prompt.as_deref() == Some(self.state.composer.as_str()) {
-                self.state.composer.clear();
-            }
         }
         self.state.chat = Some(snap);
     }
