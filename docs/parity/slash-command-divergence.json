@@ -8,8 +8,7 @@
     "/palette",
     "/pause",
     "/refine",
-    "/wake",
-    "/worktree"
+    "/wake"
   ],
   "reasons": {
     "/approvals": "Not ported at the v0.23.5 re-pin. Upstream: 'Show or set the persistent dangerous-command approval mode'.",
@@ -20,7 +19,6 @@
     "/palette": "Not ported at the v0.23.5 re-pin. Upstream: 'Open the fuzzy command palette (also Ctrl+P)'.",
     "/pause": "Not ported at the v0.23.5 re-pin. Upstream: 'Pause new work globally (emergency stop); '/pause off' resumes'.",
     "/refine": "Not ported at the v0.23.5 re-pin. Upstream: 'Review this conversation now and save lessons to memory/skills'.",
-    "/wake": "Not ported at the v0.23.5 re-pin. Upstream: 'Toggle the 'Hey Hermes' wake word listener'.",
-    "/worktree": "Not ported at the v0.23.5 re-pin. Upstream: 'Show, list, create, or prune isolated git worktrees'."
+    "/wake": "Not ported at the v0.23.5 re-pin. Upstream: 'Toggle the 'Hey Hermes' wake word listener'."
   }
 }

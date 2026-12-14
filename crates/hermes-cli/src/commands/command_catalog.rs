@@ -86,6 +86,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Show git changes in the working directory (`/diff [staged|all] [--stat] [path...]`)",
     ),
     (
+        "/worktree",
+        "Show, list, create, or prune isolated git worktrees (`/worktree [new [name]|list|prune [--dry-run]]`)",
+    ),
+    (
         "/model",
         "Show/switch models, run capability diagnostics (`/model explain`, `why-not`, `harness`, `backend`), or configure failover (`/model failover`)",
     ),
