@@ -148,6 +148,56 @@ fn a_completion_without_a_start_is_listed_finished() {
 }
 
 #[test]
+fn a_start_after_its_completion_fills_the_name_and_context_and_keeps_the_result() {
+    let (mut chat, sid) = streaming_reply();
+    let unnamed = GatewayEventKind::ToolComplete {
+        admission_id: Some("adm-1".into()),
+        tool_id: "t-1".into(),
+        name: String::new(),
+        result: Err("stopped before it finished".into()),
+    };
+    let events = vec![unnamed, start(Some("adm-1"), "t-1")];
+    apply(&mut chat, &sid, 2, events);
+    let failed = ToolOutcome::Failed("stopped before it finished".into());
+    assert_eq!(calls(&chat, "adm-1"), [listed("t-1", failed)]);
+}
+
+#[test]
+fn a_tool_event_for_another_chat_connection_or_replay_epoch_is_ignored() {
+    let (mut chat, sid) = streaming_reply();
+    let before = chat.snapshot();
+    // Another chat's session, an earlier connection, and an earlier gateway's replay epoch.
+    let other_chat = ev(1, "sess-2", 2, start(Some("adm-1"), "t-1"));
+    let old_run = ev(2, &sid, 2, start(Some("adm-1"), "t-2"));
+    let mut old_epoch = ev(1, &sid, 2, start(Some("adm-1"), "t-3"));
+    old_epoch.replay_epoch = Some("ep-0".into());
+    for event in [other_chat, old_run, old_epoch] {
+        assert_eq!(chat.on_event(event), None);
+    }
+    assert_eq!(chat.snapshot(), before);
+}
+
+#[test]
+fn a_late_call_of_a_reply_no_longer_tracked_as_completed_is_still_not_listed() {
+    let (mut chat, sid) = ready_chat();
+    // More finished replies than the completed admissions the chat remembers.
+    let finished = (0..40).flat_map(|i| {
+        let id = format!("adm-{i}");
+        [reply_start(&id), reply_complete(&id)]
+    });
+    apply(&mut chat, &sid, 1, finished.collect());
+    apply(&mut chat, &sid, 81, vec![reply_start("adm-new")]);
+    let late = vec![start(Some("adm-0"), "t-1"), start(Some("adm-39"), "t-2")];
+    apply(&mut chat, &sid, 82, late);
+    apply(&mut chat, &sid, 84, vec![start(Some("adm-new"), "t-3")]);
+    assert!(calls(&chat, "adm-0").is_empty());
+    assert!(calls(&chat, "adm-39").is_empty());
+    let running = listed("t-3", ToolOutcome::Running);
+    assert_eq!(calls(&chat, "adm-new"), [running]);
+    assert_eq!(chat.transcript().len(), 41);
+}
+
+#[test]
 fn an_event_for_a_finished_reply_changes_nothing() {
     let (mut chat, sid) = streaming_reply();
     let events = vec![start(Some("adm-1"), "t-1"), reply_complete("adm-1")];
@@ -166,13 +216,72 @@ fn an_event_for_a_finished_reply_changes_nothing() {
     assert_eq!(chat.transcript()[0].status, MessageStatus::Complete);
 }
 
+/// The start of turn `turn_id`'s reply where the turn has no admission (the gateway's own wire).
+fn turn_start(turn_id: &str) -> GatewayEventKind {
+    GatewayEventKind::MessageStart {
+        turn_id: Some(turn_id.into()),
+        admission_id: None,
+    }
+}
+
+/// The completion of a turn without an admission, which names neither turn nor admission.
+fn turn_complete() -> GatewayEventKind {
+    GatewayEventKind::MessageComplete {
+        turn_id: None,
+        admission_id: None,
+        text: "Done.".into(),
+        status: "complete".into(),
+        error: None,
+    }
+}
+
 #[test]
-fn an_event_without_an_admission_joins_the_active_reply() {
-    let (mut chat, sid) = streaming_reply();
-    let events = vec![start(None, "t-1"), complete(None, "t-1", Ok("ok"))];
-    apply(&mut chat, &sid, 2, events);
+fn a_call_without_an_admission_joins_the_active_reply_of_its_turn() {
+    let (mut chat, sid) = ready_chat();
+    let events = vec![
+        turn_start("turn-a"),
+        start(None, "turn-a-1"),
+        complete(None, "turn-a-1", Ok("ok")),
+    ];
+    apply(&mut chat, &sid, 1, events);
     let done = ToolOutcome::Done("ok".into());
-    assert_eq!(calls(&chat, "adm-1"), [listed("t-1", done)]);
+    assert_eq!(calls(&chat, "turn-a"), [listed("turn-a-1", done)]);
+}
+
+#[test]
+fn a_call_without_an_admission_is_not_listed_under_another_turns_reply() {
+    let (mut chat, sid) = streaming_reply();
+    let events = vec![
+        start(None, "t-1"),
+        start(None, "turn-x-1"),
+        start(None, "adm-1"),
+        start(None, "adm-1-x"),
+    ];
+    apply(&mut chat, &sid, 2, events);
+    assert!(calls(&chat, "adm-1").is_empty());
+    assert_eq!(chat.transcript().len(), 1);
+}
+
+#[test]
+fn a_late_call_of_a_finished_turn_is_not_listed_under_the_next_reply() {
+    let (mut chat, sid) = ready_chat();
+    let events = vec![
+        turn_start("turn-a"),
+        start(None, "turn-a-1"),
+        turn_complete(),
+        turn_start("turn-b"),
+        start(None, "turn-b-1"),
+    ];
+    apply(&mut chat, &sid, 1, events);
+    let late = vec![
+        complete(None, "turn-a-1", Ok("late")),
+        start(None, "turn-a-2"),
+    ];
+    apply(&mut chat, &sid, 6, late);
+    let (a, b) = ("turn-a-1", "turn-b-1");
+    assert_eq!(calls(&chat, "turn-b"), [listed(b, ToolOutcome::Running)]);
+    assert_eq!(calls(&chat, "turn-a"), [listed(a, ToolOutcome::Running)]);
+    assert_eq!(chat.last_seq(), 7);
 }
 
 #[test]

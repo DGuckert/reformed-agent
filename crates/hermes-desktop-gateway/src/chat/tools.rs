@@ -39,7 +39,9 @@
 //!
 //! The agent reports a call by name and arguments only, starting each batch's calls before they
 //! run and finishing them afterwards in call order; a call's `tool_id` pairs its 2 events by name
-//! in that order. No `duration_s` is sent: a finish is reported only when the whole batch ends.
+//! in that order. A `tool_id` is the turn's `turn_id` (as `message.start` sends it), a hyphen and
+//! the call's number: the desktop places the calls of a turn without an admission by it.
+//! No `duration_s` is sent: a finish is reported only when the whole batch ends.
 //! A call the turn started and never finished (stopped before it ran, or dropped whilst it ran)
 //! gets a `tool.complete` with an `error` when the turn ends ([`Unfinished`]).
 

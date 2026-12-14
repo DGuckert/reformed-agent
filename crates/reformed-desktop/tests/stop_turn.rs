@@ -9,6 +9,8 @@ mod chat_helpers;
 mod fake;
 #[path = "stop_turn/gateway.rs"]
 mod gateway;
+#[path = "stop_turn/races.rs"]
+mod races;
 
 use std::future::Future;
 use std::pin::Pin;
