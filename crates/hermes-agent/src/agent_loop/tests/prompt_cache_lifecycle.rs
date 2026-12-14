@@ -175,6 +175,72 @@ fn the_one_hour_tier_applies_only_on_the_anthropic_provider() {
 }
 
 #[tokio::test]
+async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
+    use hermes_config::PromptCacheTtl::{Auto, FiveMinutes, OneHour};
+    let auto = hermes_config::PromptCachingConfig::default();
+    assert_eq!(auto.cache_ttl, Auto, "upstream's default");
+    let paused = Instant::now()
+        .checked_sub(Duration::from_secs(301))
+        .expect("five minutes ago");
+
+    // A chat a person types into starts on 5m; a run after its 5m entry expired upgrades it.
+    let (agent, _provider, _home) = lifecycle_agent("auto-paused", auto);
+    assert_eq!(agent.prompt_cache_ttl(), FiveMinutes);
+    crate::context::tool_result_prune::record_cache_touch_at("auto-paused", paused);
+    agent
+        .run(vec![Message::user("back")], Some(Vec::new()))
+        .await
+        .expect("run");
+    assert_eq!(agent.prompt_cache_ttl(), OneHour);
+    let body = agent
+        .extra_body_for_api_mode(&agent.config.api_mode)
+        .unwrap_or_default();
+    assert_eq!(body[crate::provider::PROMPT_CACHE_TTL_KEY], "1h", "{body}");
+
+    // A chat that never paused stays on 5m.
+    let (warm, _provider, _home) = lifecycle_agent("auto-warm", auto);
+    crate::context::tool_result_prune::record_cache_touch("auto-warm");
+    warm.upgrade_auto_cache_tier();
+    assert_eq!(warm.prompt_cache_ttl(), FiveMinutes);
+
+    // Machine-paced: sub-agents and API/cron platforms never upgrade, even once the session did.
+    for (platform, depth) in [(Some("http"), 0), (Some(" Cron "), 0), (None, 1)] {
+        let (mut machine, _provider, _home) = lifecycle_agent("auto-paused", auto);
+        machine.config.platform = platform.map(str::to_string);
+        machine.delegate_depth = depth;
+        assert_eq!(machine.prompt_cache_ttl(), FiveMinutes, "{platform:?} {depth}");
+        crate::context::tool_result_prune::record_cache_touch_at("auto-machine", paused);
+        machine.config.session_id = Some("auto-machine".into());
+        machine.upgrade_auto_cache_tier();
+        assert!(!crate::context::tool_result_prune::auto_tier_upgraded("auto-machine"));
+    }
+
+    // A messaging platform is human-paced; a session without an id never upgrades.
+    let (mut chat, _provider, _home) = lifecycle_agent("auto-paused", auto);
+    chat.config.platform = Some("telegram".into());
+    assert_eq!(chat.prompt_cache_ttl(), OneHour);
+    chat.config.session_id = None;
+    chat.upgrade_auto_cache_tier();
+    assert_eq!(chat.prompt_cache_ttl(), FiveMinutes);
+
+    // Other providers keep 5m; explicit pins behave as before.
+    let (mut routed, _provider, _home) = lifecycle_agent("auto-paused", auto);
+    routed.config.model = "openrouter:anthropic/claude-test".into();
+    assert_eq!(routed.prompt_cache_ttl(), FiveMinutes);
+    for pin in [FiveMinutes, OneHour] {
+        let pinned = hermes_config::PromptCachingConfig {
+            cache_ttl: pin,
+            ..Default::default()
+        };
+        let (agent, _provider, _home) = lifecycle_agent("auto-pinned", pinned);
+        crate::context::tool_result_prune::record_cache_touch_at("auto-pinned", paused);
+        agent.upgrade_auto_cache_tier();
+        assert_eq!(agent.prompt_cache_ttl(), pin);
+    }
+    assert!(!crate::context::tool_result_prune::auto_tier_upgraded("auto-pinned"));
+}
+
+#[tokio::test]
 async fn a_cold_return_compacts_a_half_full_history_before_the_first_request_when_opted_in() {
     let history = || {
         let mut messages = Vec::new();

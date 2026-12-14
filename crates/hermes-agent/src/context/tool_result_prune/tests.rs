@@ -479,3 +479,20 @@ fn archive_edge_cases_cover_shallow_path_and_exhausted_attempts() {
     let dir = tempfile::tempdir().unwrap();
     assert!(write_archive_attempts(dir.path(), "s", "tool", "call", "body", 0).is_none());
 }
+
+#[test]
+fn auto_tier_upgrades_are_remembered_for_the_newest_sessions() {
+    let mut ids = VecDeque::new();
+    remember_newest(&mut ids, "oldest");
+    remember_newest(&mut ids, "kept");
+    for i in 0..CLOCK_SESSIONS_MAX - 1 {
+        remember_newest(&mut ids, &format!("fill-{i}"));
+    }
+    // Marking again moves a session to the newest end instead of adding it twice.
+    remember_newest(&mut ids, "kept");
+    assert_eq!(ids.len(), CLOCK_SESSIONS_MAX);
+    assert!(!ids.contains(&"oldest".to_string()));
+    assert_eq!(ids.back().map(String::as_str), Some("kept"));
+    mark_auto_tier_upgraded("auto-marked");
+    assert!(auto_tier_upgraded("auto-marked"));
+}

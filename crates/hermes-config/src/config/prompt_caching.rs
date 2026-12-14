@@ -7,19 +7,24 @@
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PromptCacheTtl {
     /// The provider's default lifetime; requests carry no `ttl`.
-    #[default]
     #[serde(rename = "5m")]
     FiveMinutes,
     /// The 1-hour tier: cache writes cost 2x base input instead of 1.25x.
     #[serde(rename = "1h")]
     OneHour,
+    /// `1h` for a chat a person types into, from its first request after its
+    /// 5-minute entry expired; `5m` before that and for sub-agents and
+    /// machine-paced platforms. The default, as upstream.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
 }
 
 impl PromptCacheTtl {
-    /// The lifetime in seconds.
+    /// The lifetime in seconds; `Auto` starts on 5 minutes.
     pub fn seconds(self) -> u64 {
         match self {
-            Self::FiveMinutes => 300,
+            Self::FiveMinutes | Self::Auto => 300,
             Self::OneHour => 3_600,
         }
     }
