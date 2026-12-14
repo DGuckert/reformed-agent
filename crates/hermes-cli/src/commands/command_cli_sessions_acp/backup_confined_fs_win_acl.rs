@@ -159,10 +159,10 @@ fn copy_explicit_aces(src_dacl: *mut ACL, dst_acl: *mut ACL, count: u32) -> Resu
         let mut ace_ptr = std::ptr::null_mut::<c_void>();
         // SAFETY: `idx < count` for valid `src_dacl`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { GetAce(src_dacl, idx, &mut ace_ptr) } == 0 {
+        if unsafe { GetAce(src_dacl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
             return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
         }
-        // SAFETY: `GetAce` succeeded and returned a pointer starting with `ACE_HEADER`.
+        // SAFETY: `GetAce` succeeded with a non-null pointer to a 4-byte aligned `ACE_HEADER`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let header = unsafe { *ace_ptr.cast::<ACE_HEADER>() };
         if (header.AceFlags & (INHERITED_ACE as u8)) == 0 {
