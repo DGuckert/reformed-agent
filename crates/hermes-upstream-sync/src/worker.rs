@@ -536,8 +536,9 @@ fn report_since(report_dir: &Path, since: SystemTime) -> io::Result<Option<Strin
 /// the claim's attempt taken back, unless its sync wrote a report: that row
 /// stays `processing` for [`recover`] and the worker fails. As in the
 /// script, the row stays `processing` if the worker is killed (`SIGKILL`)
-/// before the outcome is written, and a kill after it loses the hook. A
-/// failed outcome write is an error naming the row.
+/// before the outcome is written, and a kill after it loses the hook. An
+/// outcome write the queue's lock holds past its busy budget is tried again
+/// until the worker is stopped; a failed one is an error naming the row.
 pub fn process(
     tools: &Tools,
     config: &WorkerConfig,
@@ -554,21 +555,21 @@ pub fn process(
             event.delivery_id
         );
         log(Level::Error, &error);
-        return queue
-            .mark_done(item.id, "dead", Some(&error))
+        return until_written(tools, || queue.mark_done(item.id, "dead", Some(&error)))
             .map(drop)
             .map_err(unwritten);
     }
     let claimed = hermes_py::utc_isoformat();
     // A record that fails leaves the row with no group, which recovery reads
-    // as an outcome it cannot know.
+    // as an outcome it cannot know. The sync's timeout starts once it is written.
     let record = |pid| {
-        let _ = leader_start(pid).and_then(|start| queue.record_sync(item.id, pid, &start));
+        let _ = leader_start(pid)
+            .and_then(|start| until_written(tools, || queue.record_sync(item.id, pid, &start)));
     };
     let mut report = String::new();
     match attempt(tools, config, event, &mut report, &record) {
         Ok((status, note)) => {
-            let written = queue.mark_done(item.id, &status, Some(&note));
+            let written = until_written(tools, || queue.mark_done(item.id, &status, Some(&note)));
             if written.map_err(unwritten)? && status != "done" {
                 run_assist_hook(tools, config, event, &report, &status);
             }
@@ -598,14 +599,43 @@ pub fn process(
                     item.attempts, event.delivery_id
                 ),
             );
-            let written =
-                queue.mark_retry_or_dead(item.id, item.attempts, config.max_attempts, &error);
+            let written = until_written(tools, || {
+                queue.mark_retry_or_dead(item.id, item.attempts, config.max_attempts, &error)
+            });
             if written.map_err(unwritten)? && item.attempts >= config.max_attempts {
                 run_assist_hook(tools, config, event, &report, "dead");
             }
         }
     }
     Ok(())
+}
+
+/// Maximum consecutive busy-timeout retries for a single outcome or sync-record
+/// write before giving up and returning the busy error. Each attempt already
+/// waits SQLite's `busy_timeout` (5 s), bounding total wait to ~5 minutes.
+pub(crate) const MAX_BUSY_WRITE_ATTEMPTS: usize = 60;
+
+/// Writes an outcome, or the sync's record, again while the queue stays locked past each
+/// call's busy budget, up to [`MAX_BUSY_WRITE_ATTEMPTS`] or until the worker is stopped:
+/// the write changes the row only while it is `processing`, and no other worker takes a
+/// `processing` row, so a second try cannot give it a second outcome. A stop is seen
+/// between calls, within one busy budget.
+pub(crate) fn until_written(
+    tools: &Tools,
+    mut write: impl FnMut() -> Result<bool, QueueError>,
+) -> Result<bool, String> {
+    let mut last = write();
+    for _ in 1..MAX_BUSY_WRITE_ATTEMPTS {
+        let Err(QueueError::Busy(error)) = last else {
+            return last.map_err(String::from);
+        };
+        if tools.stop.load(Ordering::SeqCst) {
+            return Err(String::from(QueueError::Busy(error)));
+        }
+        log(Level::Warning, &format!("{error}; writing it again"));
+        last = write();
+    }
+    last.map_err(String::from)
 }
 
 /// `worker --recover`: settles each row a worker left `processing`. The
