@@ -159,17 +159,18 @@ fn copy_explicit_aces(src_dacl: *mut ACL, dst_acl: *mut ACL, count: u32) -> Resu
         let mut ace_ptr = std::ptr::null_mut::<c_void>();
         // SAFETY: `idx < count` for valid `src_dacl`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { GetAce(src_dacl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+        if unsafe { GetAce(src_dacl, idx, &mut ace_ptr) } == 0 {
             return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
         }
+        let ace = std::ptr::NonNull::new(ace_ptr).ok_or_else(|| ConfinedFsError::Extract(io::Error::last_os_error()))?;
         // SAFETY: `GetAce` succeeded with a non-null pointer to a 4-byte aligned `ACE_HEADER`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let header = unsafe { *ace_ptr.cast::<ACE_HEADER>() };
+        let header = unsafe { ace.cast::<ACE_HEADER>().read() };
         if (header.AceFlags & (INHERITED_ACE as u8)) == 0 {
             // SAFETY: `dst_acl` has sufficient capacity for a subset of `src_dacl`'s ACEs.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let added = unsafe {
-                AddAce(dst_acl, ACL_REVISION, u32::MAX, ace_ptr, u32::from(header.AceSize))
+                AddAce(dst_acl, ACL_REVISION, u32::MAX, ace.as_ptr(), u32::from(header.AceSize))
             };
             if added == 0 {
                 return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
