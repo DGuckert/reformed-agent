@@ -512,7 +512,7 @@ fn resolve_path(cwd: &Path, target: &str, allowed_root: Option<&Path>) -> Result
 }
 
 fn expand_user_path(input: &str) -> PathBuf {
-    expand_user_path_with_home(input, home_dir())
+    expand_user_path_with_home(input, hermes_config::paths::account_home_dir())
 }
 
 fn expand_user_path_with_home(input: &str, home: Option<PathBuf>) -> PathBuf {
@@ -554,12 +554,6 @@ fn expand_user_path_with_home(input: &str, home: Option<PathBuf>) -> PathBuf {
     PathBuf::from(input)
 }
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-}
-
 fn current_username() -> Option<String> {
     ["USER", "LOGNAME", "USERNAME"]
         .into_iter()
@@ -596,7 +590,7 @@ fn lookup_home_in_passwd(passwd: &str, username: &str) -> Option<PathBuf> {
 #[cfg(unix)]
 fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
     if current_username().as_deref() == Some(username) {
-        return home_dir();
+        return hermes_config::paths::account_home_dir();
     }
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
     lookup_home_in_passwd(&passwd, username)
@@ -605,14 +599,15 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
 #[cfg(not(unix))]
 fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
     if current_username().as_deref() == Some(username) {
-        return home_dir();
+        return hermes_config::paths::account_home_dir();
     }
     None
 }
 
 fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
     let home = canonicalize_or_normalize(
-        &home_dir().ok_or_else(|| "home directory is unavailable".to_string())?,
+        &hermes_config::paths::account_home_dir()
+            .ok_or_else(|| "home directory is unavailable".to_string())?,
     );
     let hermes_home = canonicalize_or_normalize(
         &std::env::var("HERMES_HOME")
@@ -794,6 +789,30 @@ fn build_folder_listing(path: &Path, cwd: &Path, limit: usize) -> String {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn an_empty_home_falls_back_to_userprofile_for_tilde_and_the_credential_block() {
+        let _lock = crate::memory_plugins::config_io::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sandbox = tempdir().unwrap();
+        let saved = ["HOME", "USERPROFILE"].map(|key| (key, std::env::var_os(key)));
+        std::env::set_var("HOME", "");
+        std::env::set_var("USERPROFILE", sandbox.path());
+        let expanded = expand_user_path("~/docs");
+        let key = canonicalize_or_normalize(sandbox.path())
+            .join(".ssh")
+            .join("id_ed25519");
+        let blocked = ensure_reference_path_allowed(&key);
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        assert_eq!(expanded, sandbox.path().join("docs"));
+        assert!(blocked.is_err(), "{blocked:?}");
+    }
 
     #[tokio::test]
     async fn defaults_allowed_root_to_cwd() {
@@ -1009,7 +1028,10 @@ mod tests {
         #[cfg(not(unix))]
         {
             let user = current_username().expect("current username");
-            assert_eq!(lookup_home_for_username(&user), home_dir());
+            assert_eq!(
+                lookup_home_for_username(&user),
+                hermes_config::paths::account_home_dir()
+            );
             assert_eq!(
                 lookup_home_for_username("__hermes_nonexistent_user__"),
                 None

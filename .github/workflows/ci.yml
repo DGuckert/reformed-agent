@@ -479,7 +479,11 @@ jobs:
                 'backends::file::tests::concurrent_patches_on_one_file_all_apply',
                 'backends::file::v4a_apply::tests::',
                 'backends::browser::coverage_gen::browser_environment_cases',
-                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply',
+                'tools::ultra_features::coverage_gen::home_resources_follow_userprofile_when_home_is_unset',
+                'tools::auth_snapshot::tests::discovery_follows_userprofile_when_home_is_empty',
+                'backends::spotify::tests::auth_stores_follow_userprofile_when_home_is_empty',
+                'backends::video_gen::coverage_gen::the_home_follows_userprofile_when_home_is_empty'
               )
             },
             @{
@@ -488,7 +492,8 @@ jobs:
                 'tool_script_reference_rejects_windows_rooted_drive_unc_and_verbatim_paths',
                 'test_script_path_is_the_checked_path_without_the_verbatim_prefix',
                 'catalog_seed_lists_pending_and_is_idempotent',
-                'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion'
+                'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion',
+                'tilde_workdir_skips_an_empty_home_and_follows_userprofile'
               )
             },
             @{

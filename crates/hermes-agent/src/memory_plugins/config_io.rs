@@ -180,7 +180,7 @@ pub(crate) fn default_hermes_home() -> PathBuf {
     if let Some(home) = env_var_path("REFORMED_AGENT_HOME") {
         return home;
     }
-    user_home_dir().join(DEFAULT_HOME_DIR)
+    hermes_config::paths::user_home_dir().join(DEFAULT_HOME_DIR)
 }
 
 fn env_var_path(var: &str) -> Option<PathBuf> {
@@ -189,14 +189,6 @@ fn env_var_path(var: &str) -> Option<PathBuf> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-}
-
-fn user_home_dir() -> PathBuf {
-    ["HOME", "USERPROFILE"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .find(|home| !home.is_empty())
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
 pub(crate) fn read_json_object(path: &Path) -> Map<String, Value> {

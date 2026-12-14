@@ -658,7 +658,7 @@ fn read_skill_resource(name: &str) -> Result<String, ToolError> {
 
 fn skill_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("skills")];
-    if let Some(home) = home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".codex/skills"));
         roots.push(home.join(".agents/skills"));
     }
@@ -687,8 +687,8 @@ fn find_named_skill(root: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn read_session_resource(id: &str) -> Result<String, ToolError> {
-    let root = home_dir()
-        .ok_or_else(|| ToolError::NotFound("HOME not set".into()))?
+    let root = hermes_config::paths::account_home_dir()
+        .ok_or_else(|| ToolError::NotFound("home directory not found".into()))?
         .join(".codex/sessions");
     let mut matches = Vec::new();
     collect_matching_files(&root, id, &mut matches, 20);
@@ -699,8 +699,8 @@ fn read_session_resource(id: &str) -> Result<String, ToolError> {
 }
 
 fn read_memory_resource(query: &str) -> Result<String, ToolError> {
-    let path = home_dir()
-        .ok_or_else(|| ToolError::NotFound("HOME not set".into()))?
+    let path = hermes_config::paths::account_home_dir()
+        .ok_or_else(|| ToolError::NotFound("home directory not found".into()))?
         .join(".codex/memories/MEMORY.md");
     let content = fs::read_to_string(path).map_err(io_err("read memory"))?;
     let terms = query
@@ -2113,10 +2113,6 @@ fn io_err(context: &'static str) -> impl FnOnce(std::io::Error) -> ToolError {
 
 fn to_tool_err<E: std::fmt::Display>(e: E) -> ToolError {
     ToolError::ExecutionFailed(e.to_string())
-}
-
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 fn collect_matching_files(root: &Path, needle: &str, out: &mut Vec<PathBuf>, max: usize) {

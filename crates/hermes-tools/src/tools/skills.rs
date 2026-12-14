@@ -216,25 +216,12 @@ impl ToolHandler for SkillViewHandler {
 
 fn default_skill_roots() -> Vec<PathBuf> {
     let mut roots = vec![hermes_config::skills_dir()];
-    if let Some(home) = user_home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".hermes").join("skills"));
     }
     roots.sort();
     roots.dedup();
     roots
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("USERPROFILE")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(PathBuf::from)
-        })
 }
 
 fn has_traversal_component(path: &str) -> bool {
@@ -631,6 +618,19 @@ mod tests {
         fs::create_dir_all(&live).unwrap();
         fs::write(live.join("SKILL.md"), "# Trail").unwrap();
         assert_eq!(find_skill_dir_by_name(tmp.path(), "trail"), Some(live));
+    }
+
+    #[test]
+    fn default_roots_follow_userprofile_when_home_is_empty() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let roots = crate::test_env::with_env(
+            &[
+                ("HOME", Some(Path::new(""))),
+                ("USERPROFILE", Some(sandbox.path())),
+            ],
+            default_skill_roots,
+        );
+        assert!(roots.contains(&sandbox.path().join(".hermes").join("skills")));
     }
 
     struct MockSkillProvider;

@@ -310,6 +310,33 @@ async fn agent_and_special_resources() {
 }
 
 #[test]
+fn home_resources_follow_userprofile_when_home_is_unset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    write(
+        &home.join(".codex/memories/MEMORY.md"),
+        "first line\nRust_only policy\n",
+    );
+    write(
+        &home.join(".codex/sessions/2026/07/rollout-ufcg-profile-7.jsonl"),
+        "{\"session\":7}",
+    );
+    let (memory, session, roots) = with_env(
+        &[("HOME", None), ("USERPROFILE", Some(home.as_path()))],
+        || {
+            (
+                read_memory_resource("rust_only"),
+                read_session_resource("ufcg-profile-7"),
+                skill_roots(),
+            )
+        },
+    );
+    assert!(memory.unwrap().contains("Rust_only policy"));
+    assert_eq!(session.unwrap(), "{\"session\":7}");
+    assert!(roots.contains(&home.join(".codex/skills")), "{roots:?}");
+}
+
+#[test]
 fn home_resources_read_skills_sessions_and_memory() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");

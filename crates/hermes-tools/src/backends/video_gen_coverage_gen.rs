@@ -811,3 +811,21 @@ fn xai_auth_store_tokens_are_registered_for_masking() {
         );
     }
 }
+
+#[test]
+fn the_home_follows_userprofile_when_home_is_empty() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let store = sandbox.path().join(".hermes").join("auth.json");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    std::fs::write(&store, "{}").unwrap();
+    let (expanded, candidates) = crate::test_env::with_env(
+        &[
+            ("HOME", Some(Path::new(""))),
+            ("USERPROFILE", Some(sandbox.path())),
+            ("HERMES_AUTH_FILE", None),
+        ],
+        || (expand_user_path("~/clip.png"), auth_store_candidates()),
+    );
+    assert_eq!(expanded, sandbox.path().join("clip.png"));
+    assert!(candidates.contains(&store), "{candidates:?}");
+}

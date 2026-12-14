@@ -274,18 +274,11 @@ fn auth_store_discovery_paths() -> Vec<PathBuf> {
         candidates.push(PathBuf::from(path));
     }
     candidates.push(hermes_config::paths::auth_json_path());
-    if let Some(home) = user_home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         candidates.push(home.join(".hermes").join("auth.json"));
         candidates.push(home.join(".reformed-agent").join("auth.json"));
     }
     candidates
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .map(PathBuf::from)
-        .or_else(|| std::env::var("USERPROFILE").ok().map(PathBuf::from))
 }
 
 fn read_provider_auth_state_from_store_path(path: &Path, provider: &str) -> bool {
@@ -436,6 +429,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn discovery_follows_userprofile_when_home_is_empty() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let paths = crate::test_env::with_env(
+            &[
+                ("HOME", Some(Path::new(""))),
+                ("USERPROFILE", Some(sandbox.path())),
+                ("HERMES_AUTH_FILE", None),
+            ],
+            auth_store_discovery_paths,
+        );
+        assert!(paths.contains(&sandbox.path().join(".hermes").join("auth.json")));
+        assert!(paths.contains(&sandbox.path().join(".reformed-agent").join("auth.json")));
     }
 
     #[test]
