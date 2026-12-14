@@ -4,7 +4,7 @@ use serde_json::json;
 use sha2::Digest;
 
 use super::*;
-use crate::multiplex::{PlanStatus, PARKED_MARKER};
+use crate::multiplex::{PlanStatus, NOT_READ, PARKED_MARKER};
 
 fn assert_no_piece_of(token: &str, out: &str) {
     for start in 0..=token.len() - 6 {
