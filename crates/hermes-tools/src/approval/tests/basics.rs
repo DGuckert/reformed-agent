@@ -346,6 +346,7 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         "clang-format -i main.c",
         "printf 'format: %s' ok",
         "echo 'not a fork bomb'",
+        "echo ':(){ :|:& };:'",
     ] {
         assert_eq!(
             check_approval(allowed),
@@ -358,6 +359,7 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         ":(){ :|:& };:",
         ":() { : | : & }; :",
         ":(){\n  :|:\n};:",
+        "echo ok; :(){ :|:& };:",
         "mkfs.ext4 /dev/sda1",
     ] {
         assert_eq!(

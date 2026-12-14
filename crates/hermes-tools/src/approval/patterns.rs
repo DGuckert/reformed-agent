@@ -1,3 +1,6 @@
+static FORK_BOMB_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[;&|\n]\s*):\(\)\s*\{[^}]*:\s*\|\s*:[^}]*\}").unwrap());
+
 static DENIED_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
         Regex::new(r"(?i)\brm\s+--no-preserve-root\s").unwrap(),
@@ -6,7 +9,7 @@ static DENIED_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         )
         .unwrap(),
         Regex::new(r"(?i)\b(shred|wipefs)\b").unwrap(),
-        Regex::new(r":\(\)\s*\{[^}]*:\s*\|\s*:[^}]*\}").unwrap(),
+        FORK_BOMB_PATTERN.clone(),
         Regex::new(r"(?i)>\s*/dev/sd[a-z]").unwrap(),
     ]
 });

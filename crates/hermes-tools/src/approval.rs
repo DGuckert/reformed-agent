@@ -906,8 +906,7 @@ fn delete_without_where(command: &str) -> bool {
 }
 
 fn is_fork_bomb(command: &str) -> bool {
-    let compact: String = command.chars().filter(|ch| !ch.is_whitespace()).collect();
-    compact.contains(":(){:|:&};:")
+    FORK_BOMB_PATTERN.is_match(command)
 }
 
 /// Checks the raw command, then each simple command it runs: behind wrappers,
