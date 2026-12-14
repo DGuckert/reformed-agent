@@ -84,6 +84,7 @@ enum PickerKind {
     Personality,
     Skin,
     InteractiveQuestion { prompt: String },
+    Backtrack,
 }
 
 #[derive(Debug, Clone)]

@@ -98,6 +98,10 @@ pub struct TuiState {
     degraded_notes: Vec<String>,
     /// Stream finished, waiting for `AgentRunComplete` to commit transcript.
     awaiting_run_complete: bool,
+    /// First Esc of the Esc Esc backtrack gesture seen.
+    backtrack_primed: bool,
+    /// Picked prompt whose edit rewinds the session when sent.
+    backtrack_edit: Option<BacktrackEdit>,
 }
 
 /// A section of tool output that can be folded/expanded.
@@ -192,6 +196,8 @@ impl Default for TuiState {
             processing_degraded: false,
             degraded_notes: Vec::new(),
             awaiting_run_complete: false,
+            backtrack_primed: false,
+            backtrack_edit: None,
         }
     }
 }

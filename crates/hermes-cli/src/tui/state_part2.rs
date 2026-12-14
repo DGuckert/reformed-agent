@@ -101,6 +101,9 @@ impl TuiState {
 
     /// Handle a key event and return whether the app should quit.
     pub fn handle_key(&mut self, key: KeyEvent, app: &mut App) -> bool {
+        if key.code != crossterm::event::KeyCode::Esc || self.mode != InputMode::Insert {
+            self.backtrack_unprime();
+        }
         match self.mode {
             InputMode::Normal => self.handle_normal_key(key, app),
             InputMode::Insert => self.handle_insert_key(key, app),
@@ -306,6 +309,7 @@ impl TuiState {
                     self.history_search_query.clear();
                     return false;
                 }
+                let backtrack = self.input.is_empty() || self.backtrack_edit.is_some();
                 if !self.input.is_empty() {
                     self.input.clear();
                     self.cursor_position = 0;
@@ -318,6 +322,11 @@ impl TuiState {
                 }
                 // Keep insert mode so Esc never appears to "freeze" typing.
                 self.mode = InputMode::Insert;
+                if backtrack {
+                    self.backtrack_escape(app);
+                } else {
+                    self.backtrack_unprime();
+                }
                 false
             }
             _ => {

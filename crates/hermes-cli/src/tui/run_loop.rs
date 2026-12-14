@@ -185,6 +185,10 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                 needs_redraw = true;
                                 continue;
                             }
+                            if !state.backtrack_settle_submit(&mut app) {
+                                needs_redraw = true;
+                                continue;
+                            }
                             let input = state.input.clone();
                             state.input.clear();
                             state.cursor_position = 0;

@@ -505,6 +505,9 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
             state.status_message = "Interactive answer inserted. Press Enter to send.".to_string();
             state.refresh_completions_for_app(Some(app));
         }
+        PickerKind::Backtrack => {
+            state.backtrack_begin_edit(app, item.value.parse().unwrap_or(usize::MAX));
+        }
     }
     Ok(())
 }
