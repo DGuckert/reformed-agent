@@ -283,3 +283,82 @@ fn defaults_update_waiter_exits_quietly_when_shutting_down() {
         .join()
         .unwrap();
 }
+
+/// A `kind` notification of admission `adm-1` carrying `payload`.
+fn tool_note(kind: &str, payload: serde_json::Value) -> Notification {
+    Notification {
+        kind: kind.into(),
+        session_id: Some("s-1".into()),
+        seq: Some(4),
+        replay_epoch: Some("ep".into()),
+        admission_id: Some("adm-1".into()),
+        payload,
+    }
+}
+
+#[test]
+fn a_tool_start_maps_to_a_started_call_of_its_admission() {
+    let note = tool_note(
+        "tool.start",
+        json!({"tool_id": "t-1", "name": "read_file", "context": "notes.md"}),
+    );
+    let event = to_chat_event(3, &note);
+    assert_eq!((event.run, event.seq), (3, Some(4)));
+    assert_eq!(event.session_id.as_deref(), Some("s-1"));
+    assert_eq!(
+        event.kind,
+        GatewayEventKind::ToolStart {
+            admission_id: Some("adm-1".into()),
+            tool_id: "t-1".into(),
+            name: "read_file".into(),
+            context: "notes.md".into(),
+        }
+    );
+}
+
+#[test]
+fn a_tool_complete_maps_to_a_finished_call_with_its_summary() {
+    let note = tool_note(
+        "tool.complete",
+        json!({"tool_id": "t-1", "name": "read_file", "summary": "12 lines"}),
+    );
+    assert_eq!(
+        to_chat_event(3, &note).kind,
+        GatewayEventKind::ToolComplete {
+            admission_id: Some("adm-1".into()),
+            tool_id: "t-1".into(),
+            name: "read_file".into(),
+            result: Ok("12 lines".into()),
+        }
+    );
+}
+
+#[test]
+fn a_tool_complete_with_an_error_maps_to_a_failed_call_even_with_a_summary() {
+    let note = tool_note(
+        "tool.complete",
+        json!({"tool_id": "t-1", "name": "terminal", "summary": "ok", "error": "stopped"}),
+    );
+    let GatewayEventKind::ToolComplete { result, .. } = to_chat_event(3, &note).kind else {
+        panic!("expected a tool completion");
+    };
+    assert_eq!(result, Err("stopped".into()));
+}
+
+#[test]
+fn a_tool_event_without_a_tool_id_maps_to_other() {
+    for kind in ["tool.start", "tool.complete"] {
+        let note = tool_note(kind, json!({"name": "terminal", "summary": "ok"}));
+        assert_eq!(
+            to_chat_event(3, &note).kind,
+            GatewayEventKind::Other,
+            "{kind}"
+        );
+        let numbered = tool_note(kind, json!({"tool_id": 7, "name": "terminal"}));
+        assert_eq!(
+            to_chat_event(3, &numbered).kind,
+            GatewayEventKind::Other,
+            "{kind}"
+        );
+    }
+}

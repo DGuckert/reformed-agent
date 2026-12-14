@@ -6,6 +6,8 @@ use crate::session_controls::{SessionDefaultsPatch, SessionDefaultsState};
 pub const MAX_TRANSCRIPT_MESSAGES: usize = 200;
 /// Maximum UTF-8 bytes retained per message across streamed deltas or terminal payloads.
 pub const MAX_MESSAGE_BYTES: usize = 512 * 1024;
+/// Maximum tool calls kept per reply; later calls are not listed.
+pub const MAX_TOOL_CALLS: usize = 100;
 pub(super) const MAX_COMPLETED_ADMISSIONS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,26 @@ pub struct ChatMessage {
     pub role: Role,
     pub content: String,
     pub status: MessageStatus,
+    /// The tool calls this reply's turn reported, in arrival order.
+    pub tools: Vec<ToolCall>,
+}
+
+/// One tool call of a reply's turn, as `tool.start` and `tool.complete` reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub context: String,
+    pub outcome: ToolOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolOutcome {
+    Running,
+    /// Finished, with the gateway's one-line summary.
+    Done(String),
+    /// Ended by the turn without finishing, with the gateway's error.
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +207,19 @@ pub enum GatewayEventKind {
         text: String,
         status: String,
         error: Option<String>,
+    },
+    ToolStart {
+        admission_id: Option<String>,
+        tool_id: String,
+        name: String,
+        context: String,
+    },
+    ToolComplete {
+        admission_id: Option<String>,
+        tool_id: String,
+        name: String,
+        /// `Ok(summary)`, or `Err(error)` for a call the turn ended without finishing.
+        result: Result<String, String>,
     },
     Other,
 }

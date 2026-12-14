@@ -91,6 +91,32 @@ the message, even when the text ends in a line break. Only text is pasted:
 pasting an image changes nothing. Spaces and line breaks are removed from a
 pasted API key.
 
+## See what tools a reply used
+
+When a turn uses tools, such as running a command, reading a file or searching
+the web, a **Tool calls** line appears under its reply. The line gives the
+number of calls, how many are still running whilst the reply arrives, and how
+many failed. Select the line to open the list, and select it again to close
+it. With the keyboard, press Tab until the line is highlighted, then press
+Enter or Space.
+
+The list shows each call in the order it started: the tool's name and what it
+was given, such as a command or a file name, with its result underneath.
+
+- **Running**: the tool has not finished yet.
+- **Done**: the tool finished, whether or not it succeeded. A summary of its
+  result follows when there is one.
+- **Failed**: the turn ended before the tool finished. The reason follows.
+- **No result reported**: the reply finished without a result for this call.
+
+Each summary is one shortened line. The gateway masks secret values it knows
+before it sends the summary. Copy on the reply takes the reply text only, not
+the list.
+
+The list covers only what this window received whilst it was open: a saved
+chat you reopen shows no earlier tool calls. A reply lists at most its first
+100 calls. The list does not show a tool's full output.
+
 ## Try another answer from an earlier reply
 
 Select **Branch** beside the original chat. Choose **Branch at reply** under

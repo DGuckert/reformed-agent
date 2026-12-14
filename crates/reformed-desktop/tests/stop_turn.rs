@@ -211,6 +211,7 @@ fn stop_stays_in_view_in_a_small_window() {
             role: Role::Assistant,
             content: format!("Reply line {i}"),
             status: MessageStatus::Complete,
+            tools: Vec::new(),
         })
         .collect();
     let mut state = showing(chat);

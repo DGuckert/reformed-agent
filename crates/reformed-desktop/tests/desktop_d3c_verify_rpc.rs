@@ -298,6 +298,7 @@ fn expanded_composer_stays_visible_in_constrained_window_with_populated_transcri
                     role: Role::Assistant,
                     content: format!("Long assistant response line {i}"),
                     status: MessageStatus::Complete,
+                    tools: Vec::new(),
                 })
                 .collect(),
             last_seq: 0,

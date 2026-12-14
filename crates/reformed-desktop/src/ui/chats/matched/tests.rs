@@ -166,6 +166,7 @@ fn the_result_is_hidden_and_the_composer_survives_a_constrained_window() {
             role: Role::Assistant,
             content: format!("Reply {id}"),
             status: MessageStatus::Complete,
+            tools: Vec::new(),
         })
         .collect();
     let mut h = Harness::builder()
