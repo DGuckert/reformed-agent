@@ -548,6 +548,8 @@ The Rust toolchain is pinned in [`rust-toolchain.toml`](./rust-toolchain.toml). 
 
 Interested in helping? Start with [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, PR expectations, parity rules, and the no-stub completeness gate.
 
+Questions and ideas are welcome in [Discussions](https://github.com/yungSNAT/reformed-agent/discussions).
+
 ## Runtime features
 
 ### What You Get

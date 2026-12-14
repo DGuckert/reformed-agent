@@ -2,6 +2,8 @@
 
 Reformed Agent continues Shea Winkler’s Rust port of `NousResearch/hermes-agent`. Port upstream behaviour intentionally, document fork-specific extensions and avoid placeholder runtime paths.
 
+Questions and ideas belong in [Discussions](https://github.com/yungSNAT/reformed-agent/discussions); use issues for bugs and concrete feature requests.
+
 ## Getting Started
 
 ```bash
