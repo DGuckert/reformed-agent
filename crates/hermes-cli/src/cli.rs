@@ -1250,6 +1250,13 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "NAME")]
     pub profile: Option<String>,
 
+    /// Attach an upstream Hermes home read-only: `--attach-hermes-home` for
+    /// Hermes's own home, `--attach-hermes-home=PATH` for another. Its memories,
+    /// skills and sessions are used, nothing in it is written and its `.env` is
+    /// not loaded. Sets `REFORMED_ATTACH_HERMES_HOME` for this run.
+    #[arg(long, global = true, value_name = "PATH", num_args = 0..=1, require_equals = true)]
+    pub attach_hermes_home: Option<Option<std::path::PathBuf>>,
+
     /// Override the default model (e.g. "openai:gpt-4o").
     #[arg(short = 'm', long, global = true)]
     pub model: Option<String>,

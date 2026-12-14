@@ -1076,23 +1076,31 @@ fn render_memory_block(target: &str, entries: &[String]) -> Option<String> {
 pub fn load_builtin_memory_snapshot(
     hermes_home_override: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    let base = resolve_hermes_home(hermes_home_override);
-    let memory_dir = base.join("memories");
-    let memory_path = memory_dir.join("MEMORY.md");
-    let user_path = memory_dir.join("USER.md");
+    load_memory_snapshot_with(
+        &resolve_hermes_home(hermes_home_override),
+        hermes_config::paths::attached_hermes_home().as_deref(),
+    )
+}
 
-    let memory_entries = std::fs::read_to_string(&memory_path)
-        .ok()
-        .map(|s| dedup_entries(parse_memory_entries(&s)))
-        .unwrap_or_default();
-    let user_entries = std::fs::read_to_string(&user_path)
-        .ok()
-        .map(|s| dedup_entries(parse_memory_entries(&s)))
-        .unwrap_or_default();
-
+/// [`load_builtin_memory_snapshot`] for `home`, with an attached upstream
+/// home's entries after `home`'s own; an entry in both appears once, as
+/// `home`'s. The attached home is only read.
+pub fn load_memory_snapshot_with(
+    home: &Path,
+    attached: Option<&Path>,
+) -> (Option<String>, Option<String>) {
+    let entries = |file: &str| {
+        let homes = std::iter::once(home).chain(attached);
+        dedup_entries(
+            homes
+                .filter_map(|base| std::fs::read_to_string(base.join("memories").join(file)).ok())
+                .flat_map(|raw| parse_memory_entries(&raw))
+                .collect(),
+        )
+    };
     (
-        render_memory_block("memory", &memory_entries),
-        render_memory_block("user", &user_entries),
+        render_memory_block("memory", &entries("MEMORY.md")),
+        render_memory_block("user", &entries("USER.md")),
     )
 }
 

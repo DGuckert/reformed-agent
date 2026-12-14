@@ -9,7 +9,7 @@
 mod cron;
 mod state_db;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};

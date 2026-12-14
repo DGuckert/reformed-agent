@@ -151,16 +151,32 @@ impl Default for SkillCommandRegistry {
 
 /// Default installed skill roots shared by CLI and gateway surfaces.
 pub fn default_skill_roots() -> Vec<PathBuf> {
-    let mut roots = vec![hermes_config::skills_dir()];
-    if let Some(home) = std::env::var("HOME")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-    {
-        roots.push(home.join(".hermes").join("skills"));
+    skill_roots(
+        hermes_config::skills_dir(),
+        hermes_config::paths::attached_hermes_home(),
+        std::env::var("HOME")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from),
+    )
+}
+
+/// `own`, then the attached home's skills, then `~/.hermes/skills`, each once:
+/// a skill found in more than one is taken from the first, so this home's wins.
+pub(crate) fn skill_roots(
+    own: PathBuf,
+    attached_home: Option<PathBuf>,
+    user_home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut roots = vec![own];
+    let homes = attached_home
+        .into_iter()
+        .chain(user_home.map(|home| home.join(".hermes")));
+    for root in homes.map(|home| home.join("skills")) {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
     }
-    roots.sort();
-    roots.dedup();
     roots
 }
 
@@ -559,6 +575,32 @@ pub fn get_plan_command_skills(skills: &[SkillInfo]) -> Vec<&SkillInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_homes_skill_root_comes_first_and_each_root_once() {
+        let (own, up, user) = (
+            std::path::Path::new("own/skills"),
+            std::path::Path::new("up"),
+            std::path::Path::new("user"),
+        );
+        assert_eq!(
+            skill_roots(own.into(), Some(up.into()), Some(user.into())),
+            [
+                own.to_path_buf(),
+                up.join("skills"),
+                user.join(".hermes").join("skills")
+            ]
+        );
+        let legacy = user.join(".hermes").join("skills");
+        assert_eq!(
+            skill_roots(
+                legacy.clone(),
+                Some(user.join(".hermes")),
+                Some(user.into())
+            ),
+            [legacy]
+        );
+    }
     use std::collections::HashMap;
     use std::fs;
     use std::path::PathBuf;

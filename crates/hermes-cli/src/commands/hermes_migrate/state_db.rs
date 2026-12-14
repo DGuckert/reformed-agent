@@ -6,12 +6,12 @@
 //! Errors name a session and a fixed reason, never a stored value.
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
 
 use hermes_core::AgentError;
+pub(super) use hermes_tools::backends::attached_home::open_state_db as open;
+use hermes_tools::backends::attached_home::state_db_failure as failure;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use super::super::hermes_history::{safe_session_id, ExportSession, SessionImporter};
@@ -42,92 +42,6 @@ const MESSAGE_FIELDS: [&str; 8] = [
 ];
 /// Hermes marks JSON-encoded message content with this prefix.
 const CONTENT_JSON_PREFIX: &str = "\u{0}json:";
-
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-/// A sidecar's state: absent, an empty or non-empty regular file, or something
-/// else (a link or special file), which SQLite would follow and is refused.
-enum Sidecar {
-    Absent,
-    Empty,
-    Full,
-    Other,
-}
-
-fn sidecar_state(path: &Path) -> Sidecar {
-    match fs::symlink_metadata(path) {
-        Err(_) => Sidecar::Absent,
-        Ok(meta) if !meta.is_file() => Sidecar::Other,
-        Ok(meta) if meta.len() == 0 => Sidecar::Empty,
-        Ok(_) => Sidecar::Full,
-    }
-}
-
-pub(super) fn open(path: &Path) -> Result<Connection, String> {
-    const RERUN: &str = "start and stop Hermes once, then run this again";
-    let (journal, wal, shm) = (
-        sidecar_state(&sidecar(path, "-journal")),
-        sidecar_state(&sidecar(path, "-wal")),
-        sidecar_state(&sidecar(path, "-shm")),
-    );
-    if [&journal, &wal, &shm]
-        .iter()
-        .any(|state| matches!(state, Sidecar::Other))
-    {
-        return Err("a state.db sidecar file is a link or special file".into());
-    }
-    if matches!(journal, Sidecar::Full) {
-        return Err(format!(
-            "an unfinished write is in state.db-journal; {RERUN}"
-        ));
-    }
-    // A read-only open of a WAL database still writes, and can create,
-    // state.db-shm; only the immutable open leaves the Hermes home as it is.
-    if matches!(wal, Sidecar::Full) {
-        return Err(format!(
-            "unapplied changes are in state.db-wal; stop Hermes if it runs, else {RERUN}"
-        ));
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_URI;
-    Connection::open_with_flags(immutable_uri(path)?, flags).map_err(|error| failure(&error))
-}
-
-fn failure(error: &rusqlite::Error) -> String {
-    match error.sqlite_error_code() {
-        Some(code) => format!("could not be read as a Hermes session database ({code:?})"),
-        None => "could not be read as a Hermes session database".into(),
-    }
-}
-
-/// `file:` URI with every byte outside the unreserved set percent-encoded.
-fn immutable_uri(path: &Path) -> Result<String, String> {
-    let text = path.to_str().ok_or("its path is not valid Unicode")?;
-    #[cfg(windows)]
-    let text = {
-        let text = text.strip_prefix(r"\\?\").unwrap_or(text);
-        let drive = text.as_bytes();
-        if drive.len() < 3 || !drive[0].is_ascii_alphabetic() || &drive[1..3] != b":\\" {
-            return Err("it is not on a local drive; copy the Hermes home to one first".into());
-        }
-        format!("/{}", text.replace('\\', "/"))
-    };
-    let mut uri = String::from("file:");
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
-            uri.push(char::from(byte));
-        } else {
-            uri.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    uri.push_str("?mode=ro&immutable=1");
-    Ok(uri)
-}
 
 fn columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
     let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -285,30 +199,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn open_readonly_rejects_nonempty_journal_and_encodes_uri_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("state.db");
-        fs::write(&db, b"").unwrap();
-        fs::write(dir.path().join("state.db-journal"), b"pending").unwrap();
-        let err = open(&db).unwrap_err();
-        assert!(err.contains("state.db-journal"), "{err}");
-
-        assert!(failure(&rusqlite::Error::InvalidQuery).ends_with("database"));
-        assert!(failure(&rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(1),
-            None
-        ))
-        .contains('('));
-
-        #[cfg(unix)]
-        let uri = immutable_uri(Path::new("/tmp/my db#1/state.db")).unwrap();
-        #[cfg(windows)]
-        let uri = immutable_uri(Path::new(r"C:\tmp\my db#1\state.db")).unwrap();
-        assert!(uri.contains("%20") && uri.contains("%23"), "{uri}");
-        #[cfg(windows)]
-        assert!(immutable_uri(Path::new(r"\\server\share\state.db"))
-            .unwrap_err()
-            .contains("local drive"));
+    fn binary_values_are_refused() {
         assert_eq!(value(ValueRef::Blob(b"x")).unwrap_err(), "a binary value");
     }
 

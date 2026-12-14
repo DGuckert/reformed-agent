@@ -215,13 +215,11 @@ impl ToolHandler for SkillViewHandler {
 }
 
 fn default_skill_roots() -> Vec<PathBuf> {
-    let mut roots = vec![hermes_config::skills_dir()];
-    if let Some(home) = user_home_dir() {
-        roots.push(home.join(".hermes").join("skills"));
-    }
-    roots.sort();
-    roots.dedup();
-    roots
+    super::skill_commands::skill_roots(
+        hermes_config::skills_dir(),
+        hermes_config::paths::attached_hermes_home(),
+        user_home_dir(),
+    )
 }
 
 fn user_home_dir() -> Option<PathBuf> {

@@ -474,6 +474,9 @@ pub fn register_builtin_tools_with_data_dir(
     }
 
     // -- Skills (3 tools) ----------------------------------------------------
+    let attached_home = hermes_config::paths::attached_hermes_home();
+    let skill_provider =
+        crate::backends::attached_home::with_attached_skills(skill_provider, attached_home.clone());
     reg(
         registry,
         "skills",
@@ -558,7 +561,10 @@ pub fn register_builtin_tools_with_data_dir(
                 registry,
                 "session_search",
                 Arc::new(crate::tools::session_search::SessionSearchHandler::new(
-                    Arc::new(backend),
+                    crate::backends::attached_home::with_attached_sessions(
+                        Arc::new(backend),
+                        attached_home,
+                    ),
                 )),
                 "🔍",
                 vec![],

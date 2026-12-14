@@ -51,6 +51,16 @@ pub fn explicit_home() -> Option<PathBuf> {
     HOME_VARS.into_iter().find_map(env_var_path)
 }
 
+/// Names an upstream Hermes home to attach read-only: its memories, skills
+/// and sessions are read alongside this home's, and nothing in it is written.
+pub const ATTACH_HOME_VAR: &str = "REFORMED_ATTACH_HERMES_HOME";
+
+/// The upstream Hermes home [`ATTACH_HOME_VAR`] attaches, with `~` and `$VAR`
+/// expanded; `None` when it is unset or empty.
+pub fn attached_hermes_home() -> Option<PathBuf> {
+    env_var_path(ATTACH_HOME_VAR)
+}
+
 /// The variables that select a home, in precedence order. The last one named
 /// this fork's home before the rename and is still honoured.
 const HOME_VARS: [&str; 3] = [

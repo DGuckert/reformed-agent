@@ -177,6 +177,28 @@ fn security_gate_skill_content(name: &str, body: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Skill commands under `skills_dir`, then those under an attached upstream
+/// home's `attached_dir` whose command `skills_dir` lacks, so this home's skill
+/// wins on a shared command. Both folders are only read.
+pub fn scan_skill_commands_with(
+    skills_dir: &Path,
+    attached_dir: Option<&Path>,
+    enabled: &[String],
+    disabled: &[String],
+) -> HashMap<String, SkillCommandInfo> {
+    let mut commands = HashMap::new();
+    for dir in std::iter::once(skills_dir).chain(attached_dir) {
+        let mut orch = SkillOrchestrator::new(dir);
+        orch.set_enabled_disabled(enabled, disabled);
+        for (command, info) in orch.scan_skill_commands() {
+            commands
+                .entry(command.clone())
+                .or_insert_with(|| info.clone());
+        }
+    }
+    commands
+}
+
 // ---------------------------------------------------------------------------
 // SkillOrchestrator
 // ---------------------------------------------------------------------------
@@ -600,6 +622,34 @@ mod tests {
         assert!(orch.resolve_skill_command_key("nonexistent").is_none());
         // Empty
         assert!(orch.resolve_skill_command_key("").is_none());
+    }
+
+    #[test]
+    fn this_homes_skill_command_wins_over_an_attached_one() {
+        let (own, upstream) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (root, name, description) in [
+            (own.path(), "notes", "own"),
+            (upstream.path(), "notes", "upstream"),
+            (upstream.path(), "ledger", "upstream"),
+        ] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(
+                root.join(name).join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {description}\n---\nBody."),
+            )
+            .unwrap();
+        }
+        let commands = scan_skill_commands_with(own.path(), Some(upstream.path()), &[], &[]);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands["/notes"].description, "own");
+        assert_eq!(commands["/ledger"].description, "upstream");
+        let disabled = ["ledger".to_string()];
+        let commands = scan_skill_commands_with(own.path(), Some(upstream.path()), &[], &disabled);
+        assert!(!commands.contains_key("/ledger"));
+        assert_eq!(
+            scan_skill_commands_with(own.path(), None, &[], &[]).len(),
+            1
+        );
     }
 
     #[test]

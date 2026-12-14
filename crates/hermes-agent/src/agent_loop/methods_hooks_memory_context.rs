@@ -523,9 +523,14 @@ impl AgentLoop {
         }
         let skills_dir =
             crate::context::resolve_hermes_home(self.config.hermes_home.as_deref()).join("skills");
-        let mut orch = SkillOrchestrator::new(skills_dir.clone());
-        orch.set_enabled_disabled(&self.config.enabled_skills, &self.config.disabled_skills);
-        let commands = orch.scan_skill_commands();
+        let attached_dir =
+            hermes_config::paths::attached_hermes_home().map(|home| home.join("skills"));
+        let commands = crate::skill_orchestrator::scan_skill_commands_with(
+            &skills_dir,
+            attached_dir.as_deref(),
+            &self.config.enabled_skills,
+            &self.config.disabled_skills,
+        );
         if commands.is_empty() {
             return Some(
                 "## Skills (mandatory)\nSkills tools are enabled. Use `skills_list` to discover available skills and `skill_view` before applying one."
@@ -537,10 +542,10 @@ impl AgentLoop {
         let mut rows: Vec<_> = commands
             .iter()
             .filter(|(cmd, info)| {
-                let is_hidden = info
-                    .skill_dir
-                    .strip_prefix(&skills_dir)
-                    .ok()
+                let is_hidden = [Some(skills_dir.as_path()), attached_dir.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|root| info.skill_dir.strip_prefix(root).ok())
                     .and_then(|relative| relative.components().next())
                     .and_then(|component| component.as_os_str().to_str())
                     .is_some_and(|category| {

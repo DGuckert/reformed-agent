@@ -408,6 +408,21 @@ reformed migrate --apply --into-existing    # add to a home that already exists
 - Sessions convert as `import-hermes-sessions` converts an export. `state.db` is opened read-only; if it reports unapplied changes, stop Hermes, or start and stop it once.
 - Cron jobs are written paused, because Reformed reads schedules in UTC. Cron expressions keep their fields, so check each one's time; interval and one-off jobs keep their times; a job Reformed cannot run the same way is skipped with its reason. Start each with `reformed cron resume <id>`.
 
+### Using a Hermes home without migrating
+
+`--attach-hermes-home` reads a Hermes Agent home alongside Reformed's own, without copying or changing it:
+
+```bash
+reformed --attach-hermes-home                    # Hermes's own home: ~/.hermes, or %LOCALAPPDATA%\hermes on Windows
+reformed --attach-hermes-home=/path/to/home      # another home
+```
+
+- Its `memories/MEMORY.md` and `USER.md` entries join the prompt after Reformed's own; an entry in both appears once. Its skills are listed, viewed and offered as slash commands after Reformed's; where both homes have a skill of the same name, Reformed's is used. `session_search` also searches its `state.db` and shares the result limit fairly: keyword results alternate between the 2 homes, starting with Reformed's, and recent sessions are listed newest first across both. A session both homes hold is shown once, from Reformed's home, and attached results are marked `"home": "attached"`.
+- Nothing in it is written. New sessions, memory writes and configuration changes go to Reformed's home, and editing an attached skill saves an edited copy there. Its `.env` is not loaded, its `config.yaml` settings are not used and its `auth.json` is not read.
+- `state.db` is opened read-only and `immutable`, so no `-wal` or `-shm` file appears. Its sessions are searched only at schema version 35 (Hermes Agent v1.0.3). Another version, or unapplied changes in `state.db-wal` whilst Hermes runs, leaves them out with a message naming the reason; memories and skills still attach.
+- A `config.yaml` whose `_config_version` is newer than 58 gives a warning, and the home stays attached read-only.
+- To attach a home on every run, set `REFORMED_ATTACH_HERMES_HOME` to its path in the environment or in Reformed's `.env`.
+
 ### Importing from Claude Code or Codex
 
 `reformed import-agent claude-code` or `reformed import-agent codex` brings that agent's setup into this home:

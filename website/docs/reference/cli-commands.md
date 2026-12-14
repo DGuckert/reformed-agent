@@ -28,6 +28,7 @@ reformed [global-options] <command> [subcommand/options]
 | `--yolo` | Bypass dangerous-command approval prompts. |
 | `--pass-session-id` | Include the session ID in the agent's system prompt. |
 | `--ignore-user-config` | Ignore `~/.hermes/config.yaml` and fall back to built-in defaults. Credentials in `.env` are still loaded. |
+| `--attach-hermes-home[=PATH]` | Attach an upstream Hermes home read-only: Hermes's own home without `=PATH`. Its memories, skills and sessions are used alongside this home's, which win on a name or ID both hold; nothing in it is written and its `.env` is not loaded. Sets `REFORMED_ATTACH_HERMES_HOME` for the run. |
 | `--ignore-rules` | Skip auto-injection of `AGENTS.md`, `SOUL.md`, `.cursorrules`, memory, and preloaded skills. |
 | `--tui` | Launch the [TUI](../user-guide/tui.md) instead of the classic CLI. Equivalent to `HERMES_TUI=1`. |
 | `--dev` | With `--tui`: run the TypeScript sources directly via `tsx` instead of the prebuilt bundle (for TUI contributors). |

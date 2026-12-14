@@ -91,6 +91,10 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
         if let Some(config_dir) = cli.config_dir.as_deref() {
             std::env::set_var("HERMES_HOME", config_dir);
         }
+        if let Some(home) = cli.attach_hermes_home.clone() {
+            let home = home.unwrap_or_else(hermes_cli::commands::default_hermes_home);
+            std::env::set_var(hermes_config::paths::ATTACH_HOME_VAR, home);
+        }
         hermes_config::normalize_hermes_home_env();
         // The flag's later readers get the folder the environment now names, so a
         // quoted `~/x` is one folder for the configuration and for the state.
@@ -157,6 +161,13 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
                 applied_env_vars = applied,
                 "Hydrated environment from config.yaml"
             );
+        }
+        if starts_session || cli.attach_hermes_home.is_some() {
+            if let Some(home) = hermes_config::paths::attached_hermes_home() {
+                for line in hermes_cli::commands::attach_notices(&home) {
+                    eprintln!("{line}");
+                }
+            }
         }
         let route_autotune_applied = apply_route_autotune_env_overrides(&cli);
         if !route_autotune_applied.is_empty() {

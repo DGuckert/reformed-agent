@@ -53,6 +53,34 @@ struct SessionRowContext {
     updated_at: Option<String>,
 }
 
+/// The sessions schema, aligned with session persistence in the agent loop.
+const SESSION_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        model TEXT,
+        platform TEXT DEFAULT 'cli',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        title TEXT,
+        message_count INTEGER DEFAULT 0,
+        parent_session_id TEXT,
+        model_config TEXT,
+        end_reason TEXT,
+        ended_at TEXT,
+        rewind_count INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT,
+        tool_call_id TEXT,
+        tool_calls TEXT,
+        created_at TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        FOREIGN KEY (session_id) REFERENCES sessions(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);";
+
 impl SqliteSessionSearchBackend {
     fn is_fts5_unavailable_error(error: &rusqlite::Error) -> bool {
         hermes_core::is_fts5_unavailable_message(&error.to_string())
@@ -253,7 +281,7 @@ impl SqliteSessionSearchBackend {
             .or_else(|| hermes_core::time::parse_rfc3339(raw))
     }
 
-    fn parse_timestamp_utc(raw: Option<&str>) -> Option<Timestamp> {
+    pub(crate) fn parse_timestamp_utc(raw: Option<&str>) -> Option<Timestamp> {
         let raw = raw.map(str::trim).filter(|s| !s.is_empty())?;
         if let Some(dt) = Self::parse_absolute_timestamp(raw) {
             return Some(dt);
@@ -1012,6 +1040,22 @@ impl SqliteSessionSearchBackend {
 
     /// Open or create the sessions database at the given path.
     pub fn new(db_path: &str) -> Result<Self, ToolError> {
+        Self::open(db_path, |_| Ok(()))
+    }
+
+    /// A search over a private temporary database, which SQLite deletes when
+    /// the backend is dropped; `fill` loads it once the session tables exist,
+    /// and the search index is built from what it loaded.
+    pub(crate) fn temporary(
+        fill: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+    ) -> Result<Self, ToolError> {
+        Self::open("", fill)
+    }
+
+    fn open(
+        db_path: &str,
+        fill: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+    ) -> Result<Self, ToolError> {
         if let Some(parent) = std::path::Path::new(db_path).parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 ToolError::ExecutionFailed(format!("Failed to create session db directory: {}", e))
@@ -1023,41 +1067,13 @@ impl SqliteSessionSearchBackend {
             .map_err(|e| {
                 ToolError::ExecutionFailed(format!("Failed to open sessions DB: {}", e))
             })?;
-
-        // Align with session persistence schema used by the agent loop.
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                model TEXT,
-                platform TEXT DEFAULT 'cli',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                title TEXT,
-                message_count INTEGER DEFAULT 0,
-                parent_session_id TEXT,
-                model_config TEXT,
-                end_reason TEXT,
-                ended_at TEXT,
-                rewind_count INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT,
-                tool_call_id TEXT,
-                tool_calls TEXT,
-                created_at TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                FOREIGN KEY (session_id) REFERENCES sessions(id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);",
-        )
-        .map_err(|e| {
+        conn.execute_batch(SESSION_SCHEMA_SQL).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to ensure session schema: {}", e))
         })?;
 
         Self::ensure_session_compat_columns(&conn)?;
+        fill(&conn)
+            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to load sessions: {e}")))?;
         let fts_enabled = Self::ensure_fts_schema(&conn, db_path)?;
 
         Ok(Self {

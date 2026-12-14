@@ -94,6 +94,8 @@ pub use bench_command::{
     run_offline_bench, OfflineBenchReport, DEFAULT_BENCH_ITERATIONS, MAX_BENCH_ITERATIONS,
 };
 mod diff_command;
+mod hermes_attach;
+pub use hermes_attach::{attach_notices, KNOWN_CONFIG_VERSION};
 mod hermes_history;
 pub use hermes_history::{import_hermes_sessions, HermesHistorySummary};
 mod hermes_migrate;

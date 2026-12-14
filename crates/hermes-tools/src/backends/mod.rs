@@ -4,6 +4,7 @@
 //! defined in the `tools` module, connecting to real APIs, file systems,
 //! databases, and external services.
 
+pub mod attached_home;
 pub mod browser;
 pub mod clarify;
 pub mod code_execution;

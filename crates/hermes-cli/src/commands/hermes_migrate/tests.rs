@@ -22,7 +22,7 @@ const FIRST: &str = "20261109_103000_c0ffeed0";
 const SECOND: &str = "20261109_103200_c0ffeed1";
 
 /// Every file under `root` with its bytes, links and sidecars included.
-fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(in crate::commands) fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -46,7 +46,7 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 /// The JSONL fixture's 2 sessions as Hermes stores them, with the first
 /// prompt behind `system_prompts` and a JSON-encoded content row.
-fn state_db(path: &Path) {
+pub(in crate::commands) fn state_db(path: &Path) {
     let conn = Connection::open(path).unwrap();
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -175,7 +175,7 @@ fn jobs_json() -> Value {
     ]})
 }
 
-fn hermes_home(root: &Path) -> PathBuf {
+pub(in crate::commands) fn hermes_home(root: &Path) -> PathBuf {
     let home = root.join("hermes");
     for dir in [
         "memories",

@@ -721,6 +721,35 @@ mod tests {
     }
 
     #[test]
+    fn attached_memories_follow_this_homes_and_repeat_once() {
+        let (own, upstream) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (home, memory, user) in [
+            (own.path(), "Own note\n§\nShared note", None),
+            (
+                upstream.path(),
+                "Shared note\n§\nUpstream note",
+                Some("Lives in Hobart"),
+            ),
+        ] {
+            std::fs::create_dir_all(home.join("memories")).unwrap();
+            std::fs::write(home.join("memories/MEMORY.md"), memory).unwrap();
+            if let Some(user) = user {
+                std::fs::write(home.join("memories/USER.md"), user).unwrap();
+            }
+        }
+        let (memory, user) = load_memory_snapshot_with(own.path(), Some(upstream.path()));
+        let memory = memory.unwrap();
+        assert!(
+            memory.ends_with("Own note\n§\nShared note\n§\nUpstream note"),
+            "{memory}"
+        );
+        assert!(user.unwrap().ends_with("Lives in Hobart"));
+        let (memory, user) = load_memory_snapshot_with(own.path(), None);
+        assert!(memory.unwrap().ends_with("Own note\n§\nShared note"));
+        assert_eq!(user, None);
+    }
+
+    #[test]
     fn test_load_builtin_memory_snapshot_reads_memories_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let memories = tmp.path().join("memories");

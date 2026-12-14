@@ -122,3 +122,7 @@ reformed migrate
 
 Review the preview and [what moves](./README.md#migrating-from-hermes).
 Run `reformed migrate --apply` only if you want to proceed.
+
+To use that profile's memories, skills and sessions without migrating or
+changing it, start Reformed with `reformed --attach-hermes-home` instead. See
+[Using a Hermes home without migrating](./README.md#using-a-hermes-home-without-migrating).

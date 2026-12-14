@@ -396,6 +396,23 @@ fn upstream_home_notice_only_before_the_own_home_exists() {
 }
 
 #[test]
+fn attached_hermes_home_expands_and_ignores_empty() {
+    let _guard = crate::managed_gateway::test_lock::lock();
+    let original = std::env::var_os(ATTACH_HOME_VAR);
+    std::env::set_var(ATTACH_HOME_VAR, "~/upstream");
+    assert_eq!(
+        attached_hermes_home(),
+        Some(user_home_dir().join("upstream"))
+    );
+    std::env::set_var(ATTACH_HOME_VAR, "  ");
+    assert_eq!(attached_hermes_home(), None);
+    match original {
+        Some(value) => std::env::set_var(ATTACH_HOME_VAR, value),
+        None => std::env::remove_var(ATTACH_HOME_VAR),
+    }
+}
+
+#[test]
 fn hermes_home_expands_tilde_and_variables() {
     const ROOT_VAR: &str = "HERMES_PATHS_TEST_ROOT";
     let _guard = crate::managed_gateway::test_lock::lock();
