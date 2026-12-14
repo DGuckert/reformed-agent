@@ -1093,24 +1093,29 @@ mod tests {
 
         // Cancel an already-running uncapped child mid-flight well before a 5 s timeout.
         let live_interrupt = InterruptController::new();
-        let live_provider = TestProvider(|_: &[Message], _: &[ToolSchema]| async {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            Ok(LlmResponse {
-                message: Message::assistant_with_tool_calls(
-                    None,
-                    vec![hermes_core::ToolCall {
-                        id: "call-1".into(),
-                        function: hermes_core::FunctionCall {
-                            name: "missing_tool".into(),
-                            arguments: "{}".into(),
-                        },
-                        extra_content: None,
-                    }],
-                ),
-                usage: None,
-                model: "claude-haiku-5-5".into(),
-                finish_reason: Some("tool_calls".into()),
-            })
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_in_provider = entered.clone();
+        let live_provider = TestProvider(move |_: &[Message], _: &[ToolSchema]| {
+            entered_in_provider.notify_one();
+            async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(LlmResponse {
+                    message: Message::assistant_with_tool_calls(
+                        None,
+                        vec![hermes_core::ToolCall {
+                            id: "call-1".into(),
+                            function: hermes_core::FunctionCall {
+                                name: "missing_tool".into(),
+                                arguments: "{}".into(),
+                            },
+                            extra_content: None,
+                        }],
+                    ),
+                    usage: None,
+                    model: "claude-haiku-5-5".into(),
+                    finish_reason: Some("tool_calls".into()),
+                })
+            }
         });
         let live = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: AgentConfig {
@@ -1132,7 +1137,7 @@ mod tests {
         }));
         let started = std::time::Instant::now();
         let trigger = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(35)).await;
+            entered.notified().await;
             live_interrupt.trigger();
         });
         let out = live.execute(request(None)).await;
