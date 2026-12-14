@@ -11,9 +11,10 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     AclSizeInformation, AddAce, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, InitializeAcl, IsValidAcl, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
-    DACL_SECURITY_INFORMATION, INHERITED_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    GetSecurityDescriptorDacl, InitializeAcl, IsValidAcl, ACE_HEADER, ACL, ACL_REVISION,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERITED_ACE,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+    UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 
 pub(super) struct OwnedSecurityDescriptor {
@@ -91,7 +92,9 @@ pub(super) fn restrict_to_owner(file: &File) -> Result<(), ConfinedFsError> {
     apply_preserved_dacl(file, &descriptor_from_sddl("D:P(A;;FA;;;OW)")?)
 }
 
-pub(super) fn capture_existing_dacl(file: &File) -> Result<OwnedSecurityDescriptor, ConfinedFsError> {
+pub(super) fn capture_existing_dacl(
+    file: &File,
+) -> Result<OwnedSecurityDescriptor, ConfinedFsError> {
     let (mut dacl, mut sd) = (std::ptr::null_mut::<ACL>(), std::ptr::null_mut::<c_void>());
     // SAFETY: `file` was opened with `READ_CONTROL` and out-pointers are valid writable slots.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -187,7 +190,11 @@ fn strip_inherited_aces(src_dacl: *mut ACL) -> Result<Vec<u32>, ConfinedFsError>
     Ok(words)
 }
 
-fn copy_explicit_aces(src_dacl: *mut ACL, dst_acl: *mut ACL, count: u32) -> Result<(), ConfinedFsError> {
+fn copy_explicit_aces(
+    src_dacl: *mut ACL,
+    dst_acl: *mut ACL,
+    count: u32,
+) -> Result<(), ConfinedFsError> {
     for idx in 0..count {
         let mut ace_ptr = std::ptr::null_mut::<c_void>();
         // SAFETY: `idx < count` for valid `src_dacl`.
@@ -195,7 +202,8 @@ fn copy_explicit_aces(src_dacl: *mut ACL, dst_acl: *mut ACL, count: u32) -> Resu
         if unsafe { GetAce(src_dacl, idx, &mut ace_ptr) } == 0 {
             return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
         }
-        let ace = std::ptr::NonNull::new(ace_ptr).ok_or_else(|| ConfinedFsError::Extract(io::Error::last_os_error()))?;
+        let ace = std::ptr::NonNull::new(ace_ptr)
+            .ok_or_else(|| ConfinedFsError::Extract(io::Error::last_os_error()))?;
         // SAFETY: `GetAce` succeeded with a non-null pointer to a 4-byte aligned `ACE_HEADER`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let header = unsafe { ace.cast::<ACE_HEADER>().read() };
@@ -203,7 +211,13 @@ fn copy_explicit_aces(src_dacl: *mut ACL, dst_acl: *mut ACL, count: u32) -> Resu
             // SAFETY: `dst_acl` has sufficient capacity for a subset of `src_dacl`'s ACEs.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let added = unsafe {
-                AddAce(dst_acl, ACL_REVISION, u32::MAX, ace.as_ptr(), u32::from(header.AceSize))
+                AddAce(
+                    dst_acl,
+                    ACL_REVISION,
+                    u32::MAX,
+                    ace.as_ptr(),
+                    u32::from(header.AceSize),
+                )
             };
             if added == 0 {
                 return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
@@ -353,7 +367,10 @@ mod tests {
     fn differing_aces_and_an_unreproducible_absent_dacl_fail_closed() {
         let full = descriptor_from_sddl("D:P(A;;FA;;;WD)").unwrap();
         let read = descriptor_from_sddl("D:P(A;;FR;;;WD)").unwrap();
-        assert!(matches!(descriptor_from_sddl("D:(bad"), Err(ConfinedFsError::Extract(_))));
+        assert!(matches!(
+            descriptor_from_sddl("D:(bad"),
+            Err(ConfinedFsError::Extract(_))
+        ));
         assert!(matches!(
             verify_dacl_equivalence_descriptors(&full, &read),
             Err(ConfinedFsError::Extract(_))

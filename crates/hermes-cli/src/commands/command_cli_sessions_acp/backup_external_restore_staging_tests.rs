@@ -116,7 +116,10 @@ fn assert_rejected_publish_preserves_existing_destination(dir: &Path) {
         RestoredFileMeta::default(),
     );
     assert!(matches!(read_err, Err(ConfinedFsError::Extract(_))));
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "preserved-existing");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "preserved-existing"
+    );
     assert_eq!(std::fs::metadata(&target).unwrap().ino(), before.ino());
     std::fs::remove_dir_all(&stage_dir).unwrap();
 }
@@ -149,18 +152,18 @@ fn s11_unix_staged_publish_rejects_retained_handle_tamper_and_publishes_cleanly(
     for idx in 0..10u32 {
         assert_published_file_matches(&dir, "target.txt", &format!("valid-{idx}"));
     }
-    assert!(std::fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .all(|e| !e.file_name().to_string_lossy().starts_with(".hermes-stage-")));
+    assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".hermes-stage-")));
 }
 
 #[cfg(target_os = "linux")]
 fn assert_no_stage_residue(dir: &Path) {
-    assert!(std::fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .all(|e| !e.file_name().to_string_lossy().starts_with(".hermes-stage-")));
+    assert!(std::fs::read_dir(dir).unwrap().flatten().all(|e| !e
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".hermes-stage-")));
 }
 
 #[cfg(target_os = "linux")]
@@ -183,7 +186,10 @@ fn s17_linux_falls_back_without_tmpfile_for_create_and_replace() {
     )
     .unwrap();
     assert!(created.previous_id.is_none());
-    assert_eq!(std::fs::read_to_string(dir.join("no-tmpfile.txt")).unwrap(), "created-via-fallback");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("no-tmpfile.txt")).unwrap(),
+        "created-via-fallback"
+    );
     let replaced = write_confined_file_with_tmpfile_hooks(
         &dir,
         Path::new("no-tmpfile.txt"),
@@ -198,7 +204,10 @@ fn s17_linux_falls_back_without_tmpfile_for_create_and_replace() {
         u128::from(std::fs::metadata(dir.join("no-tmpfile.txt")).unwrap().ino()),
         replaced.current_id.file_id
     );
-    assert_eq!(std::fs::read_to_string(dir.join("no-tmpfile.txt")).unwrap(), "replaced-via-fallback");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("no-tmpfile.txt")).unwrap(),
+        "replaced-via-fallback"
+    );
     assert_no_stage_residue(&dir);
 }
 
@@ -209,11 +218,23 @@ fn s17_linux_handles_procfs_fallback_eexist_and_non_fallback_errors() {
     use rustix::io::Errno;
 
     let tmp = tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap().join("proc-fallback-test");
+    let dir = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("proc-fallback-test");
     std::fs::create_dir_all(&dir).unwrap();
     for (rel, body, link_err) in [
-        ("no-proc.txt", &b"proc-create-fallback"[..], Some(Errno::NOENT)),
-        ("no-proc.txt", &b"proc-replace-fallback"[..], Some(Errno::NOENT)),
+        (
+            "no-proc.txt",
+            &b"proc-create-fallback"[..],
+            Some(Errno::NOENT),
+        ),
+        (
+            "no-proc.txt",
+            &b"proc-replace-fallback"[..],
+            Some(Errno::NOENT),
+        ),
     ] {
         write_confined_file_with_tmpfile_hooks(
             &dir,
@@ -260,7 +281,12 @@ fn s14_unix_explicit_mode_000_is_preserved_for_non_secret_while_secret_uses_0600
         &archive_path,
         &[
             ("hermes/locked.txt", 0o000, 1_700_000_000, b"locked"),
-            ("external/.openviking/auth.json", 0o000, 1_700_000_000, b"{}"),
+            (
+                "external/.openviking/auth.json",
+                0o000,
+                1_700_000_000,
+                b"{}",
+            ),
         ],
     );
 
@@ -325,7 +351,9 @@ fn s15_linux_restores_beneath_search_only_ancestor_directory() {
 
 #[cfg(windows)]
 mod win_acl_helpers {
-    use super::{open_tar_gz, restore_backup_archive_with_roots, write_tar_gz, ExternalRestoreRoots};
+    use super::{
+        open_tar_gz, restore_backup_archive_with_roots, write_tar_gz, ExternalRestoreRoots,
+    };
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
@@ -382,10 +410,14 @@ mod win_acl_helpers {
             )
         };
         assert_eq!(err, 0);
-        let (mut sid_ptr, mut dacl_ptr) = (std::ptr::null_mut::<u16>(), std::ptr::null_mut::<u16>());
+        let (mut sid_ptr, mut dacl_ptr) =
+            (std::ptr::null_mut::<u16>(), std::ptr::null_mut::<u16>());
         // SAFETY: `owner_sid` and `sd` are valid outputs from `GetSecurityInfo`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        assert_ne!(unsafe { ConvertSidToStringSidW(owner_sid, &mut sid_ptr) }, 0);
+        assert_ne!(
+            unsafe { ConvertSidToStringSidW(owner_sid, &mut sid_ptr) },
+            0
+        );
         // SAFETY: `sd` is valid until `LocalFree(sd)` below.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok_dacl = unsafe {
@@ -467,7 +499,11 @@ mod win_acl_helpers {
         let archive_path = tmp_dir.join("acl.tar.gz");
         write_tar_gz(
             &archive_path,
-            &[("external/.openviking/auth.json", tar::EntryType::Regular, payload)],
+            &[(
+                "external/.openviking/auth.json",
+                tar::EntryType::Regular,
+                payload,
+            )],
         );
         let roots = ExternalRestoreRoots::from_declared_paths(home, hermes, [ov]);
         let mut archive = open_tar_gz(&archive_path);
@@ -492,8 +528,14 @@ fn s12_windows_replacement_preserves_narrower_existing_acl() {
     win_acl_helpers::apply_sddl_dacl(&target, &narrow_sddl, true);
     let (_, before_dacl) = win_acl_helpers::read_dacl_and_owner_sddl(&target);
     assert_ne!(before_dacl, parent_dacl);
-    assert!(before_dacl.starts_with("D:P"), "expected protected DACL, got {before_dacl}");
-    assert!(!before_dacl.contains(";ID;"), "expected no inherited ACEs, got {before_dacl}");
+    assert!(
+        before_dacl.starts_with("D:P"),
+        "expected protected DACL, got {before_dacl}"
+    );
+    assert!(
+        !before_dacl.contains(";ID;"),
+        "expected no inherited ACEs, got {before_dacl}"
+    );
 
     win_acl_helpers::replace_ov_auth_file(tmp.path(), &home, &hermes, b"new-secret");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "new-secret");
@@ -516,9 +558,18 @@ fn s12_windows_replacement_preserves_unprotected_explicit_restrictive_acl() {
     win_acl_helpers::apply_sddl_dacl(&target, "D:(D;;FR;;;BG)", false);
     let (_, before_dacl) = win_acl_helpers::read_dacl_and_owner_sddl(&target);
     assert_ne!(before_dacl, parent_dacl);
-    assert!(!before_dacl.starts_with("D:P"), "expected unprotected DACL, got {before_dacl}");
-    assert!(before_dacl.contains(";ID;"), "expected inherited ACEs, got {before_dacl}");
-    assert!(before_dacl.contains("(D;;FR;;;BG)"), "expected explicit deny ACE, got {before_dacl}");
+    assert!(
+        !before_dacl.starts_with("D:P"),
+        "expected unprotected DACL, got {before_dacl}"
+    );
+    assert!(
+        before_dacl.contains(";ID;"),
+        "expected inherited ACEs, got {before_dacl}"
+    );
+    assert!(
+        before_dacl.contains("(D;;FR;;;BG)"),
+        "expected explicit deny ACE, got {before_dacl}"
+    );
 
     win_acl_helpers::replace_ov_auth_file(tmp.path(), &home, &hermes, b"new-unprotected");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "new-unprotected");

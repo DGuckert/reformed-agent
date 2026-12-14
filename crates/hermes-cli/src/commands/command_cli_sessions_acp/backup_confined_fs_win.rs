@@ -1,7 +1,9 @@
 use super::{checked_mtime, ConfinedFsError, RestoredFileId, RestoredFileMeta, WrittenFileOutcome};
 #[path = "backup_confined_fs_win_acl.rs"]
 mod acl;
-use acl::{apply_preserved_dacl, capture_existing_dacl, restrict_to_owner, OwnedSecurityDescriptor};
+use acl::{
+    apply_preserved_dacl, capture_existing_dacl, restrict_to_owner, OwnedSecurityDescriptor,
+};
 use std::ffi::{c_void, OsStr};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
@@ -226,7 +228,8 @@ fn file_index_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsError
     let mut fallback = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // SAFETY: `file` is a valid open handle and `fallback` is writable storage.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, fallback.as_mut_ptr()) };
+    let ok =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, fallback.as_mut_ptr()) };
     if ok == 0 {
         return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
     }
@@ -350,7 +353,9 @@ fn create_sibling_temp_file(parent: &File) -> Result<File, ConfinedFsError> {
             | WRITE_DAC
             | SYNCHRONIZE,
         disposition: FILE_CREATE,
-        options: FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT,
+        options: FILE_NON_DIRECTORY_FILE
+            | FILE_OPEN_REPARSE_POINT_NT
+            | FILE_SYNCHRONOUS_IO_NONALERT,
         share_access: 0,
     };
     nt_create_relative(parent, OsStr::new(&name), spec).map_err(|status| {

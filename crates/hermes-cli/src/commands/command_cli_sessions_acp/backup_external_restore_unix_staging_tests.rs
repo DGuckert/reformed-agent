@@ -124,7 +124,13 @@ fn s23_new_leaf_falls_back_to_a_link_only_where_exclusive_rename_is_unsupported(
     std::fs::write(&outside, b"outside").unwrap();
     std::fs::write(dir.join("staged"), b"restored").unwrap();
     let publish = |renamed, leaf: &str| {
-        super::confined_fs::publish_new_leaf(renamed, &fd, OsStr::new("staged"), &fd, OsStr::new(leaf))
+        super::confined_fs::publish_new_leaf(
+            renamed,
+            &fd,
+            OsStr::new("staged"),
+            &fd,
+            OsStr::new(leaf),
+        )
     };
     for (n, unsupported) in [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP]
         .into_iter()

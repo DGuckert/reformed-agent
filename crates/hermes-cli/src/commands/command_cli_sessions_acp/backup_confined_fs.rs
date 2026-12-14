@@ -116,14 +116,7 @@ pub(super) fn write_confined_file_with_tmpfile_hooks(
     link_err: Option<rustix::io::Errno>,
 ) -> Result<WrittenFileOutcome, ConfinedFsError> {
     validate_confined_rel(rel)?;
-    imp::write_confined_file_with_tmpfile_hooks(
-        root,
-        rel,
-        reader,
-        meta,
-        open_tmpfile_err,
-        link_err,
-    )
+    imp::write_confined_file_with_tmpfile_hooks(root, rel, reader, meta, open_tmpfile_err, link_err)
 }
 
 pub(super) fn checked_mtime(secs: u64) -> Result<std::time::SystemTime, ConfinedFsError> {
