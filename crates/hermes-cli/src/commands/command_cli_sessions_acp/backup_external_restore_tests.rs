@@ -39,10 +39,22 @@ fn undeclared_external_members_are_refused_and_reported() {
         &[
             ("hermes/config.yaml", tar::EntryType::Regular, b"ok: true\n"),
             ("external/.ssh", tar::EntryType::Directory, b""),
-            ("external/.ssh/authorized_keys", tar::EntryType::Regular, b"k1"),
-            ("external/.ssh/authorized_keys", tar::EntryType::Regular, b"k2"),
+            (
+                "external/.ssh/authorized_keys",
+                tar::EntryType::Regular,
+                b"k1",
+            ),
+            (
+                "external/.ssh/authorized_keys",
+                tar::EntryType::Regular,
+                b"k2",
+            ),
             ("external/.bashrc", tar::EntryType::Regular, b"pwned\n"),
-            ("external/.openviking/auth.json", tar::EntryType::Regular, b"{}"),
+            (
+                "external/.openviking/auth.json",
+                tar::EntryType::Regular,
+                b"{}",
+            ),
         ],
     );
 
@@ -62,8 +74,14 @@ fn undeclared_external_members_are_refused_and_reported() {
     );
     assert!(!home.join(".ssh").exists());
     assert!(!home.join(".bashrc").exists());
-    assert_eq!(std::fs::read_to_string(home.join(".openviking/auth.json")).unwrap(), "{}");
-    assert_eq!(std::fs::read_to_string(hermes.join("config.yaml")).unwrap(), "ok: true\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".openviking/auth.json")).unwrap(),
+        "{}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(hermes.join("config.yaml")).unwrap(),
+        "ok: true\n"
+    );
 }
 
 #[test]
@@ -81,7 +99,9 @@ fn declared_roots_reject_home_itself_relative_outside_hermes_and_unresolvable() 
         &hermes,
         [home.join(".openviking")],
     );
-    assert!(bad_home.resolve(Path::new(".openviking/auth.json"), false).is_none());
+    assert!(bad_home
+        .resolve(Path::new(".openviking/auth.json"), false)
+        .is_none());
 
     let roots = ExternalRestoreRoots::from_declared_paths(
         &home,
@@ -96,8 +116,12 @@ fn declared_roots_reject_home_itself_relative_outside_hermes_and_unresolvable() 
         ],
     );
     assert!(roots.resolve(Path::new("root-secret.txt"), false).is_none());
-    assert!(roots.resolve(Path::new(".hermes/nested/a.txt"), false).is_none());
-    assert!(roots.resolve(Path::new(".openviking/auth.json"), false).is_some());
+    assert!(roots
+        .resolve(Path::new(".hermes/nested/a.txt"), false)
+        .is_none());
+    assert!(roots
+        .resolve(Path::new(".openviking/auth.json"), false)
+        .is_some());
 
     let collected = collect_external_backup_files_from_paths(
         [home.clone(), PathBuf::from(".openviking")],
@@ -118,8 +142,16 @@ fn duplicate_archive_entries_restore_last_copy_and_count_once() {
         &[
             ("hermes/config.yaml", tar::EntryType::Regular, b"v1"),
             ("hermes/config.yaml", tar::EntryType::Regular, b"v2"),
-            ("external/.openviking/auth.json", tar::EntryType::Regular, b"old"),
-            ("external/.openviking/auth.json", tar::EntryType::Regular, b"new"),
+            (
+                "external/.openviking/auth.json",
+                tar::EntryType::Regular,
+                b"old",
+            ),
+            (
+                "external/.openviking/auth.json",
+                tar::EntryType::Regular,
+                b"new",
+            ),
         ],
     );
 
@@ -131,8 +163,14 @@ fn duplicate_archive_entries_restore_last_copy_and_count_once() {
     assert_eq!(report.restored, 2);
     assert_eq!(report.restored_external, 1);
     assert!(report.skipped_external.is_empty());
-    assert_eq!(std::fs::read_to_string(hermes.join("config.yaml")).unwrap(), "v2");
-    assert_eq!(std::fs::read_to_string(home.join(".openviking/auth.json")).unwrap(), "new");
+    assert_eq!(
+        std::fs::read_to_string(hermes.join("config.yaml")).unwrap(),
+        "v2"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(".openviking/auth.json")).unwrap(),
+        "new"
+    );
 }
 
 #[test]
@@ -207,19 +245,190 @@ fn declared_symlink_root_restores_while_escaping_dangling_and_leaf_links_fail_cl
     write_tar_gz(
         &archive_path,
         &[
-            ("external/.openviking/auth.json", tar::EntryType::Regular, b"{\"ok\":1}"),
-            ("external/.openviking/escape_ssh/authorized_keys", tar::EntryType::Regular, b"bad"),
-            ("external/.openviking/dangling/file.txt", tar::EntryType::Regular, b"bad"),
-            ("external/.openviking/leaf_link.json", tar::EntryType::Regular, b"bad"),
-            ("hermes/escape_out/pwned.txt", tar::EntryType::Regular, b"bad"),
+            (
+                "external/.openviking/auth.json",
+                tar::EntryType::Regular,
+                b"{\"ok\":1}",
+            ),
+            (
+                "external/.openviking/escape_ssh/authorized_keys",
+                tar::EntryType::Regular,
+                b"bad",
+            ),
+            (
+                "external/.openviking/dangling/file.txt",
+                tar::EntryType::Regular,
+                b"bad",
+            ),
+            (
+                "external/.openviking/leaf_link.json",
+                tar::EntryType::Regular,
+                b"bad",
+            ),
+            (
+                "hermes/escape_out/pwned.txt",
+                tar::EntryType::Regular,
+                b"bad",
+            ),
         ],
     );
 
     let mut archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
-    assert_eq!((report.restored, report.restored_external, report.skipped_external.len()), (1, 1, 3));
-    assert_eq!(std::fs::read_to_string(real_ov.join("auth.json")).unwrap(), "{\"ok\":1}");
+    assert_eq!(
+        (
+            report.restored,
+            report.restored_external,
+            report.skipped_external.len()
+        ),
+        (1, 1, 3)
+    );
+    assert_eq!(
+        std::fs::read_to_string(real_ov.join("auth.json")).unwrap(),
+        "{\"ok\":1}"
+    );
     assert!(!ssh_dir.join("authorized_keys").exists());
     assert!(!outside.join("secret.txt").exists());
     assert!(!outside.join("pwned.txt").exists());
+}
+
+#[test]
+fn declared_single_file_allows_exact_match_only_even_when_absent() {
+    let tmp = tempdir().unwrap();
+    let (home, hermes) = (tmp.path().join("home"), tmp.path().join("home/.hermes"));
+    std::fs::create_dir_all(&hermes).unwrap();
+    let roots =
+        ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join(".honcho.json")]);
+    assert!(roots.resolve(Path::new(".honcho.json"), false).is_some());
+    assert!(roots.resolve(Path::new(".honcho.json"), true).is_none());
+    assert!(roots
+        .resolve(Path::new(".honcho.json/subdir/payload"), false)
+        .is_none());
+
+    let archive_path = tmp.path().join("single-file.tar.gz");
+    write_tar_gz(
+        &archive_path,
+        &[
+            (
+                "external/.honcho.json/subdir/payload",
+                tar::EntryType::Regular,
+                b"bad",
+            ),
+            (
+                "external/.honcho.json",
+                tar::EntryType::Regular,
+                b"{\"ok\":true}",
+            ),
+        ],
+    );
+    let mut archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    assert_eq!((report.restored, report.restored_external), (1, 1));
+    assert_eq!(
+        report.skipped_external,
+        vec!["external/.honcho.json/subdir/payload"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(".honcho.json")).unwrap(),
+        "{\"ok\":true}"
+    );
+}
+
+#[test]
+fn restore_limits_enforce_entry_count_per_file_and_cumulative_byte_caps() {
+    let tmp = tempdir().unwrap();
+    let (home, hermes) = (tmp.path().join("home"), tmp.path().join("home/.hermes"));
+    std::fs::create_dir_all(&hermes).unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
+
+    let archive_path = tmp.path().join("limits.tar.gz");
+    write_tar_gz(
+        &archive_path,
+        &[
+            ("hermes/a.txt", tar::EntryType::Regular, b"1234567890"),
+            ("hermes/b.txt", tar::EntryType::Regular, b"1234567890"),
+        ],
+    );
+
+    let err = restore_backup_archive_with_limits(
+        &mut open_tar_gz(&archive_path),
+        &hermes,
+        &roots,
+        RestoreLimits {
+            max_entries: 1,
+            max_entry_bytes: 1024,
+            max_total_bytes: 1024,
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("maximum entry count"), "{err}");
+
+    let err = restore_backup_archive_with_limits(
+        &mut open_tar_gz(&archive_path),
+        &hermes,
+        &roots,
+        RestoreLimits {
+            max_entries: 10,
+            max_entry_bytes: 8,
+            max_total_bytes: 1024,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("entry exceeds uncompressed size limit"),
+        "{err}"
+    );
+
+    let err = restore_backup_archive_with_limits(
+        &mut open_tar_gz(&archive_path),
+        &hermes,
+        &roots,
+        RestoreLimits {
+            max_entries: 10,
+            max_entry_bytes: 16,
+            max_total_bytes: 15,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("cumulative uncompressed size limit"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn privileged_mode_bits_are_stripped_on_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir().unwrap();
+    let (home, hermes) = (tmp.path().join("home"), tmp.path().join("home/.hermes"));
+    std::fs::create_dir_all(&hermes).unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
+
+    let archive_path = tmp.path().join("suid.tar.gz");
+    let file = std::fs::File::create(&archive_path).unwrap();
+    let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    let mut tar = tar::Builder::new(enc);
+    let data = b"#!/bin/sh\necho hi\n";
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_size(data.len() as u64);
+    header.set_mode(0o4755);
+    header.set_cksum();
+    tar.append_data(&mut header, "hermes/run.sh", &data[..])
+        .unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+
+    let mut archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    assert_eq!(report.restored, 1);
+    let mode = std::fs::metadata(hermes.join("run.sh"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o755);
 }

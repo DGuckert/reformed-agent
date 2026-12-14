@@ -42,14 +42,22 @@ pub(super) struct ResolvedRestorePlan {
     pub(super) is_external: bool,
 }
 
-/// Resolved home-directory subtrees that `external/` archive members may write to.
+/// Resolved home-directory subtrees and single files that `external/` archive members may write to.
 /// Built from installed memory providers' `backup_paths()` before any member is unpacked,
 /// so archive contents cannot widen the allowed roots.
 #[derive(Debug, Clone)]
 pub(super) struct ExternalRestoreRoots {
     home: Option<PathBuf>,
     hermes: Option<PathBuf>,
-    roots: BTreeSet<PathBuf>,
+    dir_roots: BTreeSet<PathBuf>,
+    file_roots: BTreeSet<PathBuf>,
+}
+
+fn is_declared_single_file(resolved: &Path) -> bool {
+    match std::fs::symlink_metadata(resolved) {
+        Ok(meta) => meta.is_file(),
+        Err(_) => resolved.extension().is_some(),
+    }
 }
 
 impl ExternalRestoreRoots {
@@ -64,7 +72,8 @@ impl ExternalRestoreRoots {
         let Ok(Some(hermes_resolved)) = resolve_existing_prefix_io(hermes_dir) else {
             return Self::empty();
         };
-        let mut roots = BTreeSet::new();
+        let mut dir_roots = BTreeSet::new();
+        let mut file_roots = BTreeSet::new();
         for declared in declared_paths {
             if !declared.is_absolute() {
                 continue;
@@ -79,12 +88,17 @@ impl ExternalRestoreRoots {
             {
                 continue;
             }
-            roots.insert(resolved);
+            if is_declared_single_file(&resolved) {
+                file_roots.insert(resolved);
+            } else {
+                dir_roots.insert(resolved);
+            }
         }
         Self {
             home: Some(home_resolved),
             hermes: Some(hermes_resolved),
-            roots,
+            dir_roots,
+            file_roots,
         }
     }
 
@@ -92,18 +106,25 @@ impl ExternalRestoreRoots {
         Self {
             home: None,
             hermes: None,
-            roots: BTreeSet::new(),
+            dir_roots: BTreeSet::new(),
+            file_roots: BTreeSet::new(),
         }
     }
 
-    fn resolve_plan(&self, rel: &Path) -> std::io::Result<Option<ResolvedRestorePlan>> {
+    fn resolve_plan(
+        &self,
+        rel: &Path,
+        is_dir: bool,
+    ) -> std::io::Result<Option<ResolvedRestorePlan>> {
         let (Some(home), Some(hermes)) = (self.home.as_deref(), self.hermes.as_deref()) else {
             return Ok(None);
         };
         let Some(target) = resolve_confined_target_io(home, rel)? else {
             return Ok(None);
         };
-        if target.starts_with(hermes) || !self.roots.iter().any(|root| target.starts_with(root)) {
+        let allowed = self.dir_roots.iter().any(|root| target.starts_with(root))
+            || (!is_dir && self.file_roots.contains(&target));
+        if target.starts_with(hermes) || !allowed {
             return Ok(None);
         }
         let confined_rel = target
@@ -122,8 +143,8 @@ impl ExternalRestoreRoots {
     /// under both `home` and an installed memory provider's declared `backup_paths()` root,
     /// never inside `HERMES_HOME`, and never landing on an existing symlink leaf.
     #[cfg(test)]
-    pub(super) fn resolve(&self, rel: &Path, _is_dir: bool) -> Option<PathBuf> {
-        self.resolve_plan(rel)
+    pub(super) fn resolve(&self, rel: &Path, is_dir: bool) -> Option<PathBuf> {
+        self.resolve_plan(rel, is_dir)
             .ok()
             .flatten()
             .map(|plan| plan.target)
@@ -364,9 +385,10 @@ fn resolve_parsed_member_plan(
     parsed: &ParsedArchiveMember,
     hermes_resolved: &Path,
     external_roots: &ExternalRestoreRoots,
+    is_dir: bool,
 ) -> std::io::Result<Option<ResolvedRestorePlan>> {
     match parsed.scope {
-        ArchiveScope::External => external_roots.resolve_plan(&parsed.rel),
+        ArchiveScope::External => external_roots.resolve_plan(&parsed.rel, is_dir),
         ArchiveScope::Hermes => {
             if is_admissions_member(&parsed.rel) {
                 return Ok(None);
@@ -393,11 +415,11 @@ pub(super) fn restore_archive_entry_target(
     member: &Path,
     hermes_dir: &Path,
     external_roots: &ExternalRestoreRoots,
-    _is_dir: bool,
+    is_dir: bool,
 ) -> Option<(PathBuf, bool)> {
     let parsed = parse_archive_member(member)?;
     let hermes_resolved = resolve_existing_prefix_io(hermes_dir).ok().flatten()?;
-    let plan = resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots)
+    let plan = resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, is_dir)
         .ok()
         .flatten()?;
     Some((plan.target, plan.is_external))
@@ -446,18 +468,74 @@ fn record_restored_file(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RestoreLimits {
+    pub(super) max_entries: usize,
+    pub(super) max_entry_bytes: u64,
+    pub(super) max_total_bytes: u64,
+}
+
+const DEFAULT_RESTORE_LIMITS: RestoreLimits = RestoreLimits {
+    max_entries: 100_000,
+    max_entry_bytes: 256 * 1024 * 1024,
+    max_total_bytes: 1024 * 1024 * 1024,
+};
+
+struct LimitedRestoreReader<'a, R> {
+    inner: &'a mut R,
+    entry_bytes: u64,
+    total_bytes: &'a mut u64,
+    limits: RestoreLimits,
+}
+
+impl<R: std::io::Read> std::io::Read for LimitedRestoreReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.entry_bytes = self.entry_bytes.saturating_add(n as u64);
+        *self.total_bytes = self.total_bytes.saturating_add(n as u64);
+        if self.entry_bytes > self.limits.max_entry_bytes {
+            return Err(std::io::Error::other(
+                "backup archive entry exceeds uncompressed size limit",
+            ));
+        }
+        if *self.total_bytes > self.limits.max_total_bytes {
+            return Err(std::io::Error::other(
+                "backup archive exceeds cumulative uncompressed size limit",
+            ));
+        }
+        Ok(n)
+    }
+}
+
 pub(super) fn restore_backup_archive_with_roots(
     archive: &mut tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
     hermes_dir: &Path,
     external_roots: &ExternalRestoreRoots,
+) -> Result<RestoreReport, hermes_core::AgentError> {
+    restore_backup_archive_with_limits(archive, hermes_dir, external_roots, DEFAULT_RESTORE_LIMITS)
+}
+
+pub(super) fn restore_backup_archive_with_limits(
+    archive: &mut tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
+    hermes_dir: &Path,
+    external_roots: &ExternalRestoreRoots,
+    limits: RestoreLimits,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
     std::fs::create_dir_all(hermes_dir).map_err(create_dir_err)?;
     let hermes_resolved = hermes_dir.canonicalize().map_err(create_dir_err)?;
     let mut report = RestoreReport::default();
     let mut restored_targets: HashSet<RestoredFileId> = HashSet::new();
     let mut skipped_seen: HashSet<PathBuf> = HashSet::new();
+    let mut entry_count: usize = 0;
+    let mut total_bytes: u64 = 0;
 
     for entry in archive.entries().map_err(archive_io_err)? {
+        entry_count += 1;
+        if entry_count > limits.max_entries {
+            return Err(hermes_core::AgentError::Io(
+                "Archive entry error: backup archive exceeds maximum entry count".into(),
+            ));
+        }
         let mut entry = entry.map_err(archive_io_err)?;
         let entry_path = entry.path().map_err(archive_io_err)?.into_owned();
         let entry_type = entry.header().entry_type();
@@ -468,8 +546,9 @@ pub(super) fn restore_backup_archive_with_roots(
         let Some(parsed) = parse_archive_member(&entry_path) else {
             continue;
         };
-        let Some(plan) = resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots)
-            .map_err(create_dir_err)?
+        let Some(plan) =
+            resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, is_dir)
+                .map_err(create_dir_err)?
         else {
             record_skipped_external(&parsed, is_dir, &mut skipped_seen, &mut report);
             continue;
@@ -484,9 +563,20 @@ pub(super) fn restore_backup_archive_with_roots(
             mode: entry.header().mode().ok(),
             mtime: entry.header().mtime().ok().filter(|secs| *secs > 0),
         };
-        let outcome = write_confined_file(&plan.root, &plan.confined_rel, &mut entry, meta)
+        let mut bounded = LimitedRestoreReader {
+            inner: &mut entry,
+            entry_bytes: 0,
+            total_bytes: &mut total_bytes,
+            limits,
+        };
+        let outcome = write_confined_file(&plan.root, &plan.confined_rel, &mut bounded, meta)
             .map_err(confined_fs_error_to_agent)?;
-        record_restored_file(outcome, plan.is_external, &mut restored_targets, &mut report);
+        record_restored_file(
+            outcome,
+            plan.is_external,
+            &mut restored_targets,
+            &mut report,
+        );
     }
 
     Ok(report)

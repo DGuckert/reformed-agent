@@ -98,7 +98,8 @@ fn inspect_existing_leaf(
             let ft = FileType::from_raw_mode(st.st_mode as RawMode);
             match ft {
                 FileType::Symlink => Err(ConfinedFsError::SymlinkRefused),
-                FileType::RegularFile => {
+                FileType::RegularFile =>
+                {
                     #[allow(clippy::unnecessary_cast)]
                     Ok(Some(RestoredFileId {
                         volume: st.st_dev as u64,
@@ -259,7 +260,9 @@ pub(super) fn publish_new_leaf(
     leaf: &OsStr,
 ) -> Result<(), ConfinedFsError> {
     match renamed {
-        Err(err) if [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&err) => {
+        Err(err)
+            if [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&err) =>
+        {
             rustix::fs::linkat(stage_fd, entry_name, parent_fd, leaf, AtFlags::empty())
         }
         result => result,
@@ -314,6 +317,12 @@ fn stage_and_publish_in_opened_stage(
     let fd = rustix::fs::openat(stage_fd, entry_name, flags, Mode::RUSR | Mode::WUSR)
         .map_err(extract_errno)?;
     let (_open_file, current_id) = populate_staged_file(fd, reader, target.meta)?;
+    if let Some(prev_id) = target.previous_id {
+        // Revalidate the existing destination right before renameat; POSIX has no
+        // atomic identity-checked replace, so hostile same-UID races remain outside
+        // POSIX's atomic boundary.
+        verify_entry_identity(target.parent_fd, target.leaf, prev_id)?;
+    }
     publish_verified_stage_entry(
         stage_fd,
         entry_name,
@@ -401,6 +410,9 @@ fn publish_populated_tmpfile_with(
     let stage = PrivateStageDir::create(target.parent_fd)?;
     match link_fn(&open_file, stage.stage_fd(), stage.entry_name()) {
         Ok(()) => {
+            if let Some(prev_id) = target.previous_id {
+                verify_entry_identity(target.parent_fd, target.leaf, prev_id)?;
+            }
             publish_verified_stage_entry(
                 stage.stage_fd(),
                 stage.entry_name(),
@@ -489,8 +501,9 @@ pub(super) fn write_confined_file_with_tmpfile_hooks(
         |_, dir, name| match link_err {
             Some(err) => Err(err),
             // Stage an impostor so publication must detect the identity change.
-            None => rustix::fs::openat(dir, name, OFlags::CREATE | OFlags::EXCL, Mode::RUSR)
-                .map(drop),
+            None => {
+                rustix::fs::openat(dir, name, OFlags::CREATE | OFlags::EXCL, Mode::RUSR).map(drop)
+            }
         },
     )
 }

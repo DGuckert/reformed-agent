@@ -37,7 +37,12 @@ fn only_temp_file(root: &Path) -> PathBuf {
 }
 
 fn write(root: &Path, rel: &str) -> Result<WrittenFileOutcome, ConfinedFsError> {
-    write_confined_file(root, Path::new(rel), &mut &b"data"[..], RestoredFileMeta::default())
+    write_confined_file(
+        root,
+        Path::new(rel),
+        &mut &b"data"[..],
+        RestoredFileMeta::default(),
+    )
 }
 
 #[test]
@@ -119,13 +124,29 @@ fn a_leaf_that_appears_after_inspection_is_never_replaced() {
     std::fs::write(&outside, b"outside").unwrap();
 
     let create_file = || std::fs::write(&competitor, b"competing").unwrap();
-    assert_restore_refused(&root, HookReader { hook: Some(create_file), data: b"restored" });
+    assert_restore_refused(
+        &root,
+        HookReader {
+            hook: Some(create_file),
+            data: b"restored",
+        },
+    );
     assert_eq!(std::fs::read(&competitor).unwrap(), b"competing");
     std::fs::remove_file(&competitor).unwrap();
 
     let create_link = || std::os::windows::fs::symlink_file(&outside, &competitor).unwrap();
-    assert_restore_refused(&root, HookReader { hook: Some(create_link), data: b"restored" });
-    assert_eq!(std::fs::read_link(&competitor).unwrap(), outside);
+    assert_restore_refused(
+        &root,
+        HookReader {
+            hook: Some(create_link),
+            data: b"restored",
+        },
+    );
+    assert!(std::fs::symlink_metadata(&competitor)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::canonicalize(&competitor).unwrap(), outside);
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
 }
 
@@ -137,7 +158,11 @@ fn the_temp_file_is_owner_only_and_unshared_while_bytes_are_written() {
     let mut reader = HookReader {
         hook: Some(|| {
             let temp = only_temp_file(&root);
-            assert_eq!(dacl_of(&temp), "D:P(A;;FA;;;OW)");
+            let temp_dacl = dacl_of(&temp);
+            assert!(
+                matches!(temp_dacl.as_str(), "D:P(A;;FA;;;OW)" | "D:PAI(A;;FA;;;OW)"),
+                "{temp_dacl}"
+            );
             let err = File::open(&temp).unwrap_err();
             assert_eq!(err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "{err:?}");
         }),
@@ -148,9 +173,15 @@ fn the_temp_file_is_owner_only_and_unshared_while_bytes_are_written() {
 
     // Published, the file has the DACL the directory gives any new file.
     assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"restored");
-    let (natural, restored) = (dacl_of(&root.join("natural.txt")), dacl_of(&root.join("new.txt")));
+    let (natural, restored) = (
+        dacl_of(&root.join("natural.txt")),
+        dacl_of(&root.join("new.txt")),
+    );
     assert!(!restored.starts_with("D:P"), "{restored}");
-    assert_eq!(acl::dacl_aces_portion(&restored), acl::dacl_aces_portion(&natural));
+    assert_eq!(
+        acl::dacl_aces_portion(&restored),
+        acl::dacl_aces_portion(&natural)
+    );
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
 }
 
@@ -162,6 +193,12 @@ fn file_index_fallback_identifies_files_stably() {
     std::fs::write(&b, b"b").unwrap();
 
     let id_a = file_index_from_handle(&File::open(&a).unwrap()).unwrap();
-    assert_eq!(id_a, file_index_from_handle(&File::open(&a).unwrap()).unwrap());
-    assert_ne!(id_a, file_index_from_handle(&File::open(&b).unwrap()).unwrap());
+    assert_eq!(
+        id_a,
+        file_index_from_handle(&File::open(&a).unwrap()).unwrap()
+    );
+    assert_ne!(
+        id_a,
+        file_index_from_handle(&File::open(&b).unwrap()).unwrap()
+    );
 }

@@ -25,7 +25,9 @@ pub(super) fn write_tar_gz_with_meta(path: &Path, entries: &[(&str, u32, u64, &[
         header.set_mtime(*mtime);
         header.set_size(body.len() as u64);
         header.set_cksum();
-        builder.append_data(&mut header, name, *body).expect("append");
+        builder
+            .append_data(&mut header, name, *body)
+            .expect("append");
     }
     builder
         .into_inner()
@@ -69,7 +71,9 @@ fn i1_unresolvable_hermes_disables_external_roots_and_backup_collection() {
     std::fs::write(ov.join("auth.json"), b"{}").unwrap();
 
     let roots = ExternalRestoreRoots::from_declared_paths(&home, Path::new(""), [ov.clone()]);
-    assert!(roots.resolve(Path::new(".openviking/auth.json"), false).is_none());
+    assert!(roots
+        .resolve(Path::new(".openviking/auth.json"), false)
+        .is_none());
     assert!(collect_external_backup_files_from_paths([ov], Path::new(""), &home).is_empty());
 }
 
@@ -81,13 +85,20 @@ fn s6_newline_external_names_escape_to_single_line_and_reject_bad_confined_paths
     let archive_path = tmp.path().join("escaped.tar.gz");
     write_tar_gz(
         &archive_path,
-        &[("external/.ssh/a\n  - forged", tar::EntryType::Regular, b"bad")],
+        &[(
+            "external/.ssh/a\n  - forged",
+            tar::EntryType::Regular,
+            b"bad",
+        )],
     );
 
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
     let mut archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
-    assert_eq!(report.skipped_external, vec!["external/.ssh/a\\n  - forged"]);
+    assert_eq!(
+        report.skipped_external,
+        vec!["external/.ssh/a\\n  - forged"]
+    );
     assert!(report
         .skipped_external
         .iter()
@@ -95,8 +106,8 @@ fn s6_newline_external_names_escape_to_single_line_and_reject_bad_confined_paths
 
     assert!(ensure_confined_dir(&hermes, Path::new("../bad")).is_err());
     let missing_root = tmp.path().canonicalize().unwrap().join("missing");
-    let missing_err = ensure_confined_dir(&missing_root, Path::new("sub"))
-        .expect_err("missing root fails");
+    let missing_err =
+        ensure_confined_dir(&missing_root, Path::new("sub")).expect_err("missing root fails");
     assert!(matches!(
         confined_fs_error_to_agent(missing_err),
         hermes_core::AgentError::Io(ref msg) if msg.starts_with("Create dir error: ")
@@ -123,14 +134,24 @@ fn s7_hardlinked_target_is_replaced_without_modifying_outside_file_and_cleans_fa
     let archive_path = tmp.path().join("hardlink.tar.gz");
     write_tar_gz(
         &archive_path,
-        &[("external/.openviking/auth.json", tar::EntryType::Regular, b"restored")],
+        &[(
+            "external/.openviking/auth.json",
+            tar::EntryType::Regular,
+            b"restored",
+        )],
     );
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, [ov.clone()]);
     let mut archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (1, 1));
-    assert_eq!(std::fs::read_to_string(ov.join("auth.json")).unwrap(), "restored");
-    assert_eq!(std::fs::read_to_string(&outside_file).unwrap(), "untouched-outside");
+    assert_eq!(
+        std::fs::read_to_string(ov.join("auth.json")).unwrap(),
+        "restored"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_file).unwrap(),
+        "untouched-outside"
+    );
 
     let hermes_canon = hermes.canonicalize().unwrap();
     let err = write_confined_file(
@@ -165,7 +186,12 @@ fn s8_non_secret_executable_restores_mode_and_mtime_while_secret_stays_private()
     write_tar_gz_with_meta(
         &archive_path,
         &[
-            ("hermes/bin/helper.sh", 0o700, mtime, b"#!/bin/sh\necho ok\n"),
+            (
+                "hermes/bin/helper.sh",
+                0o700,
+                mtime,
+                b"#!/bin/sh\necho ok\n",
+            ),
             ("external/.openviking/auth.json", 0o700, mtime, b"{\"k\":1}"),
         ],
     );
@@ -253,8 +279,14 @@ fn s5_s9_windows_case_insensitive_dedup_and_distinct_128bit_ids() {
     let mut archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (2, 2));
-    assert_eq!(std::fs::read_to_string(home.join(".openviking/data")).unwrap(), "v2");
-    assert_eq!(std::fs::read_to_string(home.join(".openviking/other")).unwrap(), "v3");
+    assert_eq!(
+        std::fs::read_to_string(home.join(".openviking/data")).unwrap(),
+        "v2"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(".openviking/other")).unwrap(),
+        "v3"
+    );
 }
 
 #[cfg(windows)]
@@ -273,7 +305,7 @@ fn s1_windows_post_resolution_junction_parent_swap_fails_closed() {
     }
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, [ov]);
     let plan = roots
-        .resolve_plan(Path::new(".openviking/sub/auth.json"))
+        .resolve_plan(Path::new(".openviking/sub/auth.json"), false)
         .unwrap()
         .expect("resolved before junction swap");
 
@@ -318,7 +350,7 @@ fn s1_s10_post_resolution_parent_and_root_ancestor_symlink_swaps_fail_closed() {
     }
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, [ov]);
     let plan = roots
-        .resolve_plan(Path::new(".openviking/sub/auth.json"))
+        .resolve_plan(Path::new(".openviking/sub/auth.json"), false)
         .unwrap()
         .expect("resolved before swap");
     let secret_meta = RestoredFileMeta {
@@ -328,10 +360,17 @@ fn s1_s10_post_resolution_parent_and_root_ancestor_symlink_swaps_fail_closed() {
 
     std::fs::remove_dir(&sub).unwrap();
     symlink(&outside, &sub).unwrap();
-    let err = write_confined_file(&plan.root, &plan.confined_rel, &mut &b"secret"[..], secret_meta)
-        .unwrap_err();
+    let err = write_confined_file(
+        &plan.root,
+        &plan.confined_rel,
+        &mut &b"secret"[..],
+        secret_meta,
+    )
+    .unwrap_err();
     assert!(matches!(err, ConfinedFsError::SymlinkRefused));
-    assert!(confined_fs_error_to_agent(err).to_string().contains("refused symlink"));
+    assert!(confined_fs_error_to_agent(err)
+        .to_string()
+        .contains("refused symlink"));
     assert!(!outside.join("auth.json").exists());
 
     let dir_err = ensure_confined_dir(&plan.root, Path::new(".openviking/sub/nested")).unwrap_err();
@@ -339,7 +378,8 @@ fn s1_s10_post_resolution_parent_and_root_ancestor_symlink_swaps_fail_closed() {
 
     let root_link = base.join("root_link");
     symlink(&outside, &root_link).unwrap();
-    let ancestor_err = ensure_confined_dir(&root_link.join("nested"), Path::new("sub")).unwrap_err();
+    let ancestor_err =
+        ensure_confined_dir(&root_link.join("nested"), Path::new("sub")).unwrap_err();
     assert!(matches!(ancestor_err, ConfinedFsError::SymlinkRefused));
 }
 
@@ -371,7 +411,9 @@ fn s1_s10_leaf_symlink_long_name_and_default_mode_on_unix() {
     assert!(!outside.join("escaped.json").exists());
 
     let long_name = "a".repeat(300);
-    assert!(write_confined_file(&home, Path::new(&long_name), &mut &b"x"[..], secret_meta).is_err());
+    assert!(
+        write_confined_file(&home, Path::new(&long_name), &mut &b"x"[..], secret_meta).is_err()
+    );
 
     let plain = ov.join("plain.txt");
     write_confined_file(
@@ -381,7 +423,10 @@ fn s1_s10_leaf_symlink_long_name_and_default_mode_on_unix() {
         RestoredFileMeta::default(),
     )
     .unwrap();
-    assert_eq!(std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[cfg(unix)]
@@ -391,7 +436,10 @@ fn s2_directory_member_at_in_root_symlink_is_refused_while_valid_ancestor_link_w
 
     let tmp = tempdir().unwrap();
     let (home, hermes) = (tmp.path().join("home"), tmp.path().join("home/.hermes"));
-    let (real_ov, sibling) = (home.join("real-openviking"), home.join("real-openviking/real_sub"));
+    let (real_ov, sibling) = (
+        home.join("real-openviking"),
+        home.join("real-openviking/real_sub"),
+    );
     for dir in [&hermes, &sibling] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -400,15 +448,27 @@ fn s2_directory_member_at_in_root_symlink_is_refused_while_valid_ancestor_link_w
 
     let roots =
         ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join(".openviking")]);
-    assert!(roots.resolve(Path::new(".openviking/link_sub"), true).is_none());
-    assert!(roots.resolve(Path::new(".openviking/new_dir"), true).is_some());
+    assert!(roots
+        .resolve(Path::new(".openviking/link_sub"), true)
+        .is_none());
+    assert!(roots
+        .resolve(Path::new(".openviking/new_dir"), true)
+        .is_some());
 
     let archive_path = tmp.path().join("dir_link.tar.gz");
     write_tar_gz(
         &archive_path,
         &[
-            ("external/.openviking/link_sub", tar::EntryType::Directory, b""),
-            ("external/.openviking/new_dir", tar::EntryType::Directory, b""),
+            (
+                "external/.openviking/link_sub",
+                tar::EntryType::Directory,
+                b"",
+            ),
+            (
+                "external/.openviking/new_dir",
+                tar::EntryType::Directory,
+                b"",
+            ),
         ],
     );
     let mut archive = open_tar_gz(&archive_path);
@@ -443,11 +503,17 @@ fn s4_linked_provider_root_backup_restores_into_clean_home_without_widening_allo
         &src_home,
     );
     assert_eq!(collected.len(), 1);
-    assert_eq!(collected[0].1, PathBuf::from("external/.openviking/auth.json"));
+    assert_eq!(
+        collected[0].1,
+        PathBuf::from("external/.openviking/auth.json")
+    );
 
     let archive_path = tmp.path().join("roundtrip.tar.gz");
     let body = std::fs::read(&collected[0].0).unwrap();
-    write_tar_gz(&archive_path, &[(&collected[0].1, tar::EntryType::Regular, &body)]);
+    write_tar_gz(
+        &archive_path,
+        &[(&collected[0].1, tar::EntryType::Regular, &body)],
+    );
 
     let (clean_home, clean_hermes) = (tmp.path().join("clean"), tmp.path().join("clean/.hermes"));
     std::fs::create_dir_all(&clean_hermes).unwrap();
@@ -457,8 +523,8 @@ fn s4_linked_provider_root_backup_restores_into_clean_home_without_widening_allo
         [clean_home.join(".openviking")],
     );
     let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &clean_hermes, &clean_roots)
-        .unwrap();
+    let report =
+        restore_backup_archive_with_roots(&mut archive, &clean_hermes, &clean_roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (1, 1));
     assert!(report.skipped_external.is_empty());
     assert_eq!(
@@ -493,7 +559,12 @@ fn s6_non_utf8_and_newline_skipped_external_names_stay_distinct_and_single_line(
     let mut archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
     let unique: HashSet<&str> = report.skipped_external.iter().map(String::as_str).collect();
-    assert_eq!(report.skipped_external.len(), 3, "{:?}", report.skipped_external);
+    assert_eq!(
+        report.skipped_external.len(),
+        3,
+        "{:?}",
+        report.skipped_external
+    );
     assert_eq!(unique.len(), 3);
     assert!(report
         .skipped_external
