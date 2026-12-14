@@ -90,13 +90,13 @@ Keep one sound per call. For a set, make one call per sound with a consistent st
 
 ## Converting with ffmpeg
 
-Run these with `terminal`; never overwrite the input.
+Run these with `terminal`; `-n` makes ffmpeg refuse to overwrite an existing file.
 
 ```
-ffmpeg -i IN -c:a libvorbis -q:a 5 OUT.ogg              # OGG Vorbis
-ffmpeg -i IN -c:a pcm_s16le OUT.wav                     # 16-bit WAV
-ffmpeg -i IN -ac 1 OUT.wav                              # mono, for positional sounds
-ffmpeg -i IN -af loudnorm=I=-16:TP=-1.5 OUT.wav         # level a one-shot to -16 LUFS
+ffmpeg -n -i IN -c:a libvorbis -q:a 5 OUT.ogg           # OGG Vorbis
+ffmpeg -n -i IN -c:a pcm_s16le OUT.wav                  # 16-bit WAV
+ffmpeg -n -i IN -ac 1 OUT.wav                           # mono, for positional sounds
+ffmpeg -n -i IN -af loudnorm=I=-16:TP=-1.5 OUT.wav      # level a one-shot to -16 LUFS
 ```
 
 -16 LUFS suits chat and web, -23 broadcast video, -14 to -18 games.

@@ -308,7 +308,7 @@ fn langfuse_keys_accept_project_ids_and_refuse_templates() {
     }
     assert_eq!(
         langfuse_key_issue("HERMES_LANGFUSE_SECRET_KEY", project, sk, true).as_deref(),
-        Some("HERMES_LANGFUSE_SECRET_KEY=\"c01234...\" (expected \"sk-lf-\" prefix)")
+        Some("HERMES_LANGFUSE_SECRET_KEY=<redacted> (expected \"sk-lf-\" prefix)")
     );
     assert_eq!(
         langfuse_key_issue(public, "operator-key-1", pk, false),
@@ -377,6 +377,23 @@ fn langfuse_prefixes_bind_only_on_cloud_and_options_warn() {
     assert!(cfg.warnings[0].starts_with(
         "HERMES_LANGFUSE_PUBLIC_KEY=\"operat...\" (expected \"pk-lf-\" prefix or project ID): fine for an endpoint"
     ), "{:?}", cfg.warnings);
+    assert!(cfg.warnings[1].starts_with(
+        "HERMES_LANGFUSE_SECRET_KEY=<redacted> (expected \"sk-lf-\" prefix): fine for an endpoint"
+    ), "{:?}", cfg.warnings);
+    // No character of the secret reaches a warning, however short it is.
+    let short = resolve(&keys(
+        "pk-lf-1a2b3c",
+        "QZ7",
+        "https://langfuse.example.test",
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(short.warnings.len(), 1, "{:?}", short.warnings);
+    assert!(
+        !short.warnings[0].contains(['Q', 'Z', '7']),
+        "{:?}",
+        short.warnings
+    );
     let err = resolve(&keys(
         "operator-public-1",
         "your_secret",
@@ -385,7 +402,7 @@ fn langfuse_prefixes_bind_only_on_cloud_and_options_warn() {
     .expect_err("templates are refused everywhere");
     assert_eq!(
         err.issues,
-        vec!["HERMES_LANGFUSE_SECRET_KEY=\"your_secret\" (looks like a template value, not an issued key)".to_string()]
+        vec!["HERMES_LANGFUSE_SECRET_KEY=<redacted> (looks like a template value, not an issued key)".to_string()]
     );
     let project = resolve(&keys(
         "c0123456789abcdefghijklmn",
@@ -419,6 +436,17 @@ fn langfuse_prefixes_bind_only_on_cloud_and_options_warn() {
             "HERMES_LANGFUSE_SAMPLE_RATE=\"half\" is not a number; every trace is sent".to_string()
         ]
     );
+    for (raw, what) in [
+        ("inf", "\"inf\" is not a finite number"),
+        ("NaN", "\"NaN\" is not a finite number"),
+    ] {
+        let unbounded = with(&[("LANGFUSE_SAMPLE_RATE", raw)]);
+        assert_eq!(unbounded.sample_rate, None);
+        assert_eq!(
+            unbounded.warnings,
+            vec![format!("LANGFUSE_SAMPLE_RATE={what}; every trace is sent")]
+        );
+    }
     let sampled = with(&[("LANGFUSE_SAMPLE_RATE", "0.5")]);
     assert_eq!(sampled.sample_rate, Some(0.5));
     assert!(sampled.warnings.is_empty());

@@ -98,10 +98,10 @@ optional `elevenlabs-sound-design` skill is adapted from the skill bundled
 with the first; no other plugin code is redistributed:
 
 - elevenlabs-sound-effects
-  (https://github.com/NousResearch/hermes-official-plugins/tree/main/elevenlabs-sound-effects),
-  commit e7a218f26db88426ab3e7376f0e000b6e356f5e7.
+  (https://github.com/NousResearch/hermes-official-plugins/tree/a42a3b2208a9ea3ab20e9a48b9878ed18a51f9d2/elevenlabs-sound-effects),
+  commit a42a3b2208a9ea3ab20e9a48b9878ed18a51f9d2.
 - langfuse
-  (https://github.com/NousResearch/hermes-official-plugins/tree/main/langfuse),
+  (https://github.com/NousResearch/hermes-official-plugins/tree/a42a3b2208a9ea3ab20e9a48b9878ed18a51f9d2/langfuse),
   commit a42a3b2208a9ea3ab20e9a48b9878ed18a51f9d2.
 
 Each is released under the MIT License. Its notice, as published in that

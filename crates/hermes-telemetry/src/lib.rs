@@ -9,8 +9,13 @@ use serde::{Deserialize, Serialize};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::Registry;
 
+mod langfuse;
 #[cfg(feature = "otlp")]
 mod otlp;
+
+pub use langfuse::langfuse_trace_config_from_env;
+#[cfg(test)]
+use langfuse::{langfuse_key_issue, resolve_langfuse_trace_config, url_host};
 
 const DEFAULT_LANGFUSE_BASE_URL: &str = "https://cloud.langfuse.com";
 const LANGFUSE_PUBLIC_KEY_PREFIX: &str = "pk-lf-";
@@ -404,8 +409,6 @@ fn trace_export_from_env() -> TraceExport {
         }
     }
 }
-
-include!("langfuse.rs");
 
 fn first_env<const N: usize>(names: [&str; N]) -> Option<String> {
     let mut get = |name: &str| std::env::var(name).ok();

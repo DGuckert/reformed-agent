@@ -1,3 +1,7 @@
+//! Langfuse credentials and options read from the environment.
+
+use super::*;
+
 /// Remainders after the key prefix that mark a template, not an issued key
 /// (issued remainders are UUID-shaped hex): whole-value matches, then fragments.
 const LANGFUSE_PLACEHOLDER_REMAINDERS: [&str; 3] = ["", "...", "***"];
@@ -19,7 +23,7 @@ pub fn langfuse_trace_config_from_env() -> Result<Option<LangfuseTraceConfig>, L
     resolve_langfuse_trace_config(|name| std::env::var(name).ok())
 }
 
-fn resolve_langfuse_trace_config<F>(
+pub(super) fn resolve_langfuse_trace_config<F>(
     mut get_env: F,
 ) -> Result<Option<LangfuseTraceConfig>, LangfuseConfigError>
 where
@@ -109,15 +113,19 @@ where
         &mut get_env,
         ["HERMES_LANGFUSE_RELEASE", "LANGFUSE_RELEASE"],
     );
-    let raw_sample_rate = first_env_from(
-        &mut get_env,
-        ["HERMES_LANGFUSE_SAMPLE_RATE", "LANGFUSE_SAMPLE_RATE"],
-    );
-    let sample_rate = raw_sample_rate.as_deref().and_then(parse_sample_rate);
-    if let (Some(raw), None) = (&raw_sample_rate, sample_rate) {
-        warnings.push(format!(
-            "HERMES_LANGFUSE_SAMPLE_RATE={raw:?} is not a number; every trace is sent"
-        ));
+    let raw_sample_rate = ["HERMES_LANGFUSE_SAMPLE_RATE", "LANGFUSE_SAMPLE_RATE"]
+        .into_iter()
+        .find_map(|name| first_env_from(&mut get_env, [name]).map(|raw| (name, raw)));
+    let sample_rate = raw_sample_rate
+        .as_ref()
+        .and_then(|(_, raw)| parse_sample_rate(raw));
+    if let (Some((name, raw)), None) = (&raw_sample_rate, sample_rate) {
+        let what = if raw.parse::<f64>().is_ok() {
+            "not a finite number"
+        } else {
+            "not a number"
+        };
+        warnings.push(format!("{name}={raw:?} is {what}; every trace is sent"));
     }
 
     Ok(Some(LangfuseTraceConfig {
@@ -136,7 +144,7 @@ where
 /// `prefix` (checked only when `require_prefix`) or a template value. A Langfuse
 /// Cloud project ID (`c` and 24 lowercase letters or digits) is accepted as the
 /// public key.
-fn langfuse_key_issue(
+pub(super) fn langfuse_key_issue(
     name: &str,
     value: &str,
     prefix: &str,
@@ -150,7 +158,12 @@ fn langfuse_key_issue(
     if prefix == LANGFUSE_PUBLIC_KEY_PREFIX && project_id {
         return None;
     }
-    let preview = redact_key_preview(value);
+    // Never show any part of the secret key, even in a warning.
+    let preview = if prefix == LANGFUSE_SECRET_KEY_PREFIX {
+        "<redacted>".to_string()
+    } else {
+        redact_key_preview(value)
+    };
     if require_prefix && !value.starts_with(prefix) {
         let hint = if prefix == LANGFUSE_PUBLIC_KEY_PREFIX {
             " or project ID"
@@ -171,7 +184,7 @@ fn langfuse_key_issue(
 }
 
 /// The lowercased host of `url`, without userinfo, port or a trailing dot.
-fn url_host(url: &str) -> String {
+pub(super) fn url_host(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let host_port = authority

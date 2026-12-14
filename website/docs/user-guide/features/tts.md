@@ -310,7 +310,7 @@ Command-type providers run with your user's permissions. Treat the template as t
 
 The `elevenlabs_sound_effect` tool turns a description ("glass shattering on a tile floor", "90s hip-hop drum loop, 90 BPM") into an audio file of up to 30 seconds through the ElevenLabs Sound Effects API, optionally as a seamless loop. Each call is billed to your ElevenLabs account. The tool has not been live-tested against the ElevenLabs API.
 
-The tool is offered once `ELEVENLABS_API_KEY` is set (the key the ElevenLabs voice uses; a restricted key needs the Sound Effects permission) and its toolset, `elevenlabs_sound_effects`, is enabled. It is in no platform toolset by default. Its arguments are `prompt` (required, at most 450 characters), `duration_seconds` (0.5-30), `loop`, `prompt_influence` (0-1) and `model`. Bad input, a length written into the prompt without `duration_seconds`, or a setting outside its choices is refused before any request is made.
+The tool is offered once `ELEVENLABS_API_KEY` is set (the key the ElevenLabs voice uses; a restricted key needs the Sound Effects permission) and its toolset, `elevenlabs_sound_effects`, is enabled. It is in no platform toolset by default. Its arguments are `prompt` (required, at most 450 characters), `duration_seconds` (0.5-30), `loop`, `prompt_influence` (0-1) and `model`. Bad input, a length written into the prompt without `duration_seconds`, or a setting outside its choices is refused before any request is made. Unlike the upstream plugin, a `prompt` that is not a string (a number, say) is refused rather than converted to text. The key and these settings are read when Hermes starts, so restart Hermes after changing either.
 
 ```yaml
 # In ~/.hermes/config.yaml (all optional)
@@ -320,7 +320,7 @@ elevenlabs_sound_effects:
   api_base_url: https://api.elevenlabs.io  # change only for an ElevenLabs data-residency endpoint
 ```
 
-Files are saved under `~/.hermes/cache/generated/audio/`, and the result carries a `MEDIA:<path>` line for the reply. The optional `elevenlabs-sound-design` skill covers prompt writing, loops, game sound sets and conversion with `ffmpeg`.
+Files are saved under `~/.hermes/cache/audio/`, which the gateway can send as media, and each is written as a new file, never over an existing one. The result carries a `MEDIA:<path>` line for the reply. The optional `elevenlabs-sound-design` skill covers prompt writing, loops, game sound sets and conversion with `ffmpeg`.
 
 This is a port of the `elevenlabs-sound-effects` Hermes Agent plugin. Its desktop sound card, dashboard sound library, saved-sound history, measured playing length and Python post-processing script are not ported.
 

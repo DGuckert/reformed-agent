@@ -292,8 +292,16 @@ fn settings_are_read_from_config_and_refused_outside_their_choices() {
             "elevenlabs_sound_effects.api_base_url must be an https URL"
         );
     }
-    assert!(error(&base_yaml("http://api.example.test", ""))
-        .contains("http is allowed only for localhost"));
+    for base in [
+        "http://api.example.test",
+        "http://10.0.0.1",
+        "http://[2001:db8::1]",
+    ] {
+        assert!(
+            error(&base_yaml(base, "")).contains("http is allowed only for localhost"),
+            "{base}"
+        );
+    }
     for base in [
         "http://localhost:8080",
         "http://127.0.0.2",
@@ -398,85 +406,6 @@ fn audio_is_recognised_by_its_container() {
     assert_eq!(slug(&"ab".repeat(30)).len(), 40);
 }
 
-#[tokio::test]
-async fn unusable_responses_are_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    for (response, expected) in [
-        (
-            sound_mock(401).set_body_json(json!({"detail": {"status": "invalid_api_key", "message": "bad"}})),
-            "ElevenLabs returned HTTP 401: bad",
-        ),
-        (sound_mock(200), "ElevenLabs returned an empty audio response"),
-        (
-            sound_mock(200).set_body_raw("<html>", "text/html; charset=utf-8"),
-            "ElevenLabs returned HTTP 200 with text/html, but the response is not recognisable mp3 audio",
-        ),
-    ] {
-        let server = MockServer::start().await;
-        Mock::given(method("POST")).respond_with(response).mount(&server).await;
-        let message = failure(&handler(&server, dir.path()), json!({"prompt": "thud"})).await;
-        assert!(message.starts_with(expected), "{message}");
-    }
-
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(sound_mock(200).set_body_raw(MP3, "audio/mpeg"))
-        .mount(&server)
-        .await;
-    let mut small = handler(&server, dir.path());
-    small.max_audio_bytes = MP3.len() - 1;
-    let message = failure(&small, json!({"prompt": "thud"})).await;
-    assert!(
-        message.contains(&format!("over the {} byte cap. {NO_RETRY}", MP3.len() - 1)),
-        "{message}"
-    );
-
-    let blocked = dir.path().join("a-file");
-    std::fs::write(&blocked, "").unwrap();
-    let unwritable = handler(&server, &blocked.join("audio"));
-    let message = failure(&unwritable, json!({"prompt": "thud"})).await;
-    assert!(
-        message.starts_with("Could not save the sound: "),
-        "{message}"
-    );
-}
-
-#[tokio::test]
-async fn transport_failures_name_the_endpoint_and_ask_for_no_retry() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(
-            sound_mock(200)
-                .set_body_raw(MP3, "audio/mpeg")
-                .set_delay(Duration::from_secs(3)),
-        )
-        .mount(&server)
-        .await;
-    let message = failure(&handler(&server, dir.path()), json!({"prompt": "thud"})).await;
-    assert_eq!(
-        message,
-        format!(
-            "ElevenLabs ({}) did not send a complete response in time (0.3 s per read, 0.5 s in \
-             all). {NO_RETRY}",
-            server.uri()
-        )
-    );
-
-    // A closed port, with a timeout long enough that the refusal arrives first.
-    let closed = handler_with(
-        Some(KEY),
-        &base_yaml(&format!("http://user:{}@127.0.0.1:9", "secret"), ""),
-        dir.path(),
-        Duration::from_secs(20),
-    );
-    let message = failure(&closed, json!({"prompt": "thud"})).await;
-    assert_eq!(
-        message,
-        format!("ElevenLabs (http://127.0.0.1:9) could not be reached. {NO_RETRY}")
-    );
-}
-
 #[test]
 fn schema_lists_the_arguments_and_requires_a_prompt() {
     let dir = tempfile::tempdir().unwrap();
@@ -491,3 +420,6 @@ fn schema_lists_the_arguments_and_requires_a_prompt() {
     );
     assert_eq!(parameters["properties"]["model"]["enum"], json!(MODELS));
 }
+
+#[path = "elevenlabs_sound_effects_response_tests.rs"]
+mod responses;

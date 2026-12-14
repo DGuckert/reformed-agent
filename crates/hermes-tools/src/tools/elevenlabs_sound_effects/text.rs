@@ -1,3 +1,7 @@
+//! Error text from ElevenLabs, audio recognition and file names.
+
+use super::*;
+
 fn json_text(value: &Value) -> String {
     value
         .as_str()
@@ -6,7 +10,7 @@ fn json_text(value: &Value) -> String {
 
 /// ElevenLabs errors come as `{"detail": {"status", "message"}}` or
 /// `{"detail": [{"loc", "msg"}]}`; anything else falls back to the raw body.
-fn api_error(status: StatusCode, body: &[u8]) -> String {
+pub(super) fn api_error(status: StatusCode, body: &[u8]) -> String {
     let payload: Option<Value> = serde_json::from_slice(body).ok();
     let detail = payload.as_ref().and_then(|payload| payload.get("detail"));
     let non_empty = |key: &str, detail: &Map<String, Value>| {
@@ -80,7 +84,7 @@ fn api_error(status: StatusCode, body: &[u8]) -> String {
 }
 
 /// Recognise the container requested without trusting the MIME header.
-fn is_audio(audio: &[u8], extension: &str) -> bool {
+pub(super) fn is_audio(audio: &[u8], extension: &str) -> bool {
     match extension {
         "wav" => audio.len() >= 12 && audio.starts_with(b"RIFF") && &audio[8..12] == b"WAVE",
         "opus" => {
@@ -96,7 +100,7 @@ fn is_audio(audio: &[u8], extension: &str) -> bool {
     }
 }
 
-fn slug(text: &str) -> String {
+pub(super) fn slug(text: &str) -> String {
     let slug: String = NON_SLUG
         .replace_all(&text.to_lowercase(), "-")
         .trim_matches('-')

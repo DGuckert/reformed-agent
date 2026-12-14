@@ -4,13 +4,13 @@
 //!
 //! `POST {api_base_url}/v1/sound-generation?output_format=<fmt>` with
 //! `{text, loop, model_id, duration_seconds?, prompt_influence?}` and the
-//! `xi-api-key` header returns the audio bytes. The file is saved under
-//! `<HERMES_HOME>/cache/generated/audio/` and the result carries a
+//! `xi-api-key` header returns the audio bytes. The file is saved as a new
+//! file under `<HERMES_HOME>/cache/audio/` and the result carries a
 //! `MEDIA:<path>` line for the reply. Everything that could waste a billed
 //! call (bad input, a setting outside its choices, a malformed key) is refused
 //! before the request goes out.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -19,9 +19,14 @@ use indexmap::IndexMap;
 use regex::Regex;
 use reqwest::{redirect, Client, StatusCode};
 use serde_json::{json, Map, Value};
+use tokio::io::AsyncWriteExt;
 use url::{Host, Url};
 
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
+
+mod text;
+
+use text::{api_error, is_audio, slug};
 
 pub const API_KEY_ENV: &str = "ELEVENLABS_API_KEY";
 /// The config.yaml section holding `sound_model`, `output_format` and `api_base_url`.
@@ -57,7 +62,8 @@ static LENGTH_IN_PROMPT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static NON_SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new("[^a-z0-9]+").expect("valid regex"));
 
-/// Settings from config.yaml, checked on each call.
+/// Settings from config.yaml, read once when the tool is registered; a change
+/// takes effect after a restart. They are checked on each call.
 #[derive(Debug, Default, PartialEq)]
 struct Settings {
     sound_model: Option<String>,
@@ -215,8 +221,6 @@ fn build_request(params: &Value, model: &str) -> Result<Value, String> {
     Ok(Value::Object(body))
 }
 
-include!("elevenlabs_sound_effects_text.rs");
-
 enum Failure {
     Transport(reqwest::Error),
     OverCap,
@@ -235,15 +239,12 @@ pub struct ElevenLabsSoundEffectHandler {
 
 impl ElevenLabsSoundEffectHandler {
     /// Key from `ELEVENLABS_API_KEY`, settings from config.yaml, files under
-    /// `<HERMES_HOME>/cache/generated/audio/`.
+    /// `<HERMES_HOME>/cache/audio/`, inside the gateway's media roots.
     pub fn from_env() -> Self {
         Self::new(
             std::env::var(API_KEY_ENV).ok(),
             crate::backends::image_gen::load_config_yaml_root().as_ref(),
-            hermes_config::hermes_home()
-                .join("cache")
-                .join("generated")
-                .join("audio"),
+            hermes_config::hermes_home().join("cache").join("audio"),
             READ_TIMEOUT,
             DEADLINE,
         )
@@ -300,12 +301,21 @@ impl ElevenLabsSoundEffectHandler {
             .send()
             .await
             .map_err(Failure::Transport)?;
+        // Refuse a declared length over the cap before reading any of it, and
+        // a streamed body before the chunk that would take it over.
+        let cap = self.max_audio_bytes;
+        if response
+            .content_length()
+            .is_some_and(|length| length > cap as u64)
+        {
+            return Err(Failure::OverCap);
+        }
         let mut audio = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(Failure::Transport)? {
-            audio.extend_from_slice(&chunk);
-            if audio.len() > self.max_audio_bytes {
+            if audio.len() + chunk.len() > cap {
                 return Err(Failure::OverCap);
             }
+            audio.extend_from_slice(&chunk);
         }
         Ok((response.status(), audio, response.headers().clone()))
     }
@@ -323,9 +333,20 @@ impl ElevenLabsSoundEffectHandler {
             "sfx_{}_{stamp}_{sound_id}.{extension}",
             slug(prompt)
         ));
-        tokio::fs::write(&path, audio).await?;
+        write_new(&path, audio).await?;
         Ok((path, sound_id))
     }
+}
+
+/// Write `audio` to a new file at `path`; an existing file is never replaced.
+async fn write_new(path: &Path, audio: &[u8]) -> std::io::Result<()> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .await?;
+    file.write_all(audio).await?;
+    file.flush().await
 }
 
 #[async_trait]
