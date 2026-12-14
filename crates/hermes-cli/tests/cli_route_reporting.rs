@@ -70,7 +70,7 @@ async fn cli_route_health_reports_the_worst_remaining_tier() {
 async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
-    let logs = home.join("hermes/logs");
+    let logs = home.join("hermes").join("logs");
     let learning = logs.join("route-learning.json");
     let health = logs.join("route-health.json");
     let autotune = logs.join("route-autotune.json");
@@ -218,7 +218,7 @@ async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
 async fn cli_reports_empty_routes_and_clears_only_the_requested_artifacts() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
-    let logs = home.join("hermes/logs");
+    let logs = home.join("hermes").join("logs");
     let health = logs.join("route-health.json");
     let autotune = logs.join("route-autotune.json");
     let overrides = logs.join("route-autotune.env");
@@ -259,7 +259,7 @@ async fn cli_reports_empty_routes_and_clears_only_the_requested_artifacts() {
 async fn cli_reports_route_artifact_collisions_and_preserves_the_directory() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
-    let logs = home.join("hermes/logs");
+    let logs = home.join("hermes").join("logs");
 
     for (command, action, file, operation) in [
         ("route-health", "show", "route-health.json", "write"),

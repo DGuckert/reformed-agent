@@ -426,11 +426,9 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # This test builds the matching CLI for the real desktop close and reopen tests.
+          # gateway_windows builds the matching CLI for the real desktop close and reopen tests.
           $env:REFORMED_TEST_REQUIRE_ENSURE_PROFILE = '1'
-          cargo llvm-cov --locked --no-report -p hermes-cli --test gateway_windows
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo llvm-cov --locked --no-report -p hermes-cli --test cli_offline_dispatch
+          cargo llvm-cov --locked --no-fail-fast --no-report -p hermes-cli --test '*'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
           cargo llvm-cov --locked --no-fail-fast --no-report --features hermes-environments/docker `

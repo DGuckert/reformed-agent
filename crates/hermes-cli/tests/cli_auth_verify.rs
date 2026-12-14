@@ -231,6 +231,45 @@ async fn codex_login_fails_without_saving_when_the_sign_in_service_is_unreachabl
     assert!(!stdout.contains("Saved OAuth state"), "{stdout}");
 }
 
+/// Codex session discovery follows HOME and USERPROFILE, so the import comes from the
+/// selected profile on every platform, never from the Windows profile folder behind it.
+#[tokio::test]
+async fn codex_login_imports_the_session_from_the_selected_home() {
+    let sandbox = tempfile::tempdir().expect("temporary CLI home");
+    std::fs::create_dir(sandbox.path().join("hermes")).expect("create fixture home");
+    let codex = sandbox.path().join(".codex");
+    std::fs::create_dir(&codex).expect("create fixture Codex home");
+    let session = codex.join("auth.json");
+    std::fs::write(
+        &session,
+        r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"header.eyJleHAiOjQxMDI0NDQ4MDB9.sig"}}"#,
+    )
+    .expect("write fixture Codex session");
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        isolated_hermes(sandbox.path())
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .args(["auth", "login", "openai-codex"])
+            .output(),
+    )
+    .await
+    .expect("Codex login timed out")
+    .expect("run Codex login");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains(&format!(
+            "Detected existing OpenAI Codex OAuth session at {}.",
+            session.display()
+        )),
+        "{stdout}"
+    );
+}
+
 #[tokio::test]
 async fn oauth_status_reports_offline_provider_metadata_and_masks_fixture_tokens() {
     use serde_json::json;
