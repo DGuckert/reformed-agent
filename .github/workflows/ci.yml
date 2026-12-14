@@ -492,7 +492,8 @@ jobs:
                 'tool_script_reference_rejects_windows_rooted_drive_unc_and_verbatim_paths',
                 'test_script_path_is_the_checked_path_without_the_verbatim_prefix',
                 'catalog_seed_lists_pending_and_is_idempotent',
-                'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion'
+                'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion',
+                'lifecycle_guard::'
               )
             },
             @{
