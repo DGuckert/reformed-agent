@@ -129,18 +129,18 @@ fn degrade_resolvers_apply_ordered_list_requirements_and_skip_active() {
         requires_vision: true,
     };
     let mut cfg = AgentConfig {
-        model: "openai:gpt-5.4".into(),
+        model: "openai:gpt-4o".into(),
         provider: Some("openai".into()),
-        cost_guard_degrade_model: Some("openai:gpt-5.4".into()),
+        cost_guard_degrade_model: Some("openai:gpt-4o".into()),
         ..AgentConfig::default()
     };
     cfg.retry.fallback_models = vec![
         "openrouter:qwen3-235b-a22b".into(),
-        "openai:gpt-5.4-mini".into(),
+        "openai:gpt-4o-mini".into(),
     ];
     cfg.retry.fallback_model = Some("openai:unknown-singleton".into());
-    let strict = FallbackPolicy::default()
-        .with_unknown_capabilities(UnknownCapabilityPolicy::AlwaysReject);
+    let strict =
+        FallbackPolicy::default().with_unknown_capabilities(UnknownCapabilityPolicy::AlwaysReject);
     let agent = AgentLoop::new(
         cfg,
         Arc::new(ToolRegistry::new()),
@@ -149,17 +149,17 @@ fn degrade_resolvers_apply_ordered_list_requirements_and_skip_active() {
     .with_fallback_policy(strict);
     assert_eq!(
         agent
-            .resolve_cost_degrade_model_for("openai:gpt-5.4", None, &vision_reqs)
+            .resolve_cost_degrade_model_for("openai:gpt-4o", None, &vision_reqs)
             .map(|c| c.qualified_spec())
             .as_deref(),
-        Some("openai:gpt-5.4-mini")
+        Some("openai:gpt-4o-mini")
     );
     assert_eq!(
         agent
-            .resolve_reliability_degrade_model_for("openai:gpt-5.4", None, &vision_reqs)
+            .resolve_reliability_degrade_model_for("openai:gpt-4o", None, &vision_reqs)
             .map(|c| c.qualified_spec())
             .as_deref(),
-        Some("openai:gpt-5.4-mini")
+        Some("openai:gpt-4o-mini")
     );
 }
 
@@ -253,17 +253,43 @@ fn cost_degrade_dedup_uses_effective_routed_provider_for_unqualified_active_mode
         Arc::new(ToolRegistry::new()),
         Arc::new(ScriptedProvider::new(Vec::new())),
     );
-    let mut active_route = agent.turn_route_reliability_guard("gpt-4o-mini".into());
+    let mut active_route = agent.turn_route_reliability_guard("gpt-4o".into());
     active_route.provider = Some("anthropic".into());
     let plain = FallbackRequestRequirements {
         requires_tools: false,
         requires_vision: false,
     };
     let cand = agent
-        .resolve_cost_degrade_model_for("gpt-4o-mini", Some(&active_route), &plain)
-        .expect("explicit openai fallback must not be excluded by anthropic routed turn");
+        .resolve_cost_degrade_model_for("gpt-4o", Some(&active_route), &plain)
+        .expect("explicit cheaper openai fallback must be selected for anthropic routed turn");
     assert_eq!(cand.provider, "openai");
     assert_eq!(cand.model, "gpt-4o-mini");
+
+    // Equal or more-expensive fallback models must never be selected for cost degradation.
+    assert_eq!(
+        agent.resolve_cost_degrade_model_for("gpt-4o-mini", Some(&active_route), &plain),
+        None
+    );
+    let mut unpriced_cfg = AgentConfig {
+        model: "openai:gpt-4o".into(),
+        provider: Some("openai".into()),
+        ..AgentConfig::default()
+    };
+    unpriced_cfg.retry.fallback_models = vec![
+        "anthropic:claude-opus-4-6".into(),
+        "openai:unpriced-custom-model".into(),
+    ];
+    let unpriced_agent = AgentLoop::new(
+        unpriced_cfg,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedProvider::new(Vec::new())),
+    );
+    assert_eq!(
+        unpriced_agent
+            .resolve_cost_degrade_model_for("gpt-4o", None, &plain)
+            .map(|c| (c.provider, c.model)),
+        Some(("openai".into(), "gpt-4o-mini".into()))
+    );
 }
 
 #[test]
@@ -276,8 +302,8 @@ fn degrade_resolvers_reject_unknown_singleton_under_always_reject() {
         ..AgentConfig::default()
     };
     cfg.retry.fallback_model = Some("nous:unknown-singleton".into());
-    let strict = FallbackPolicy::default()
-        .with_unknown_capabilities(UnknownCapabilityPolicy::AlwaysReject);
+    let strict =
+        FallbackPolicy::default().with_unknown_capabilities(UnknownCapabilityPolicy::AlwaysReject);
     let agent = AgentLoop::new(
         cfg,
         Arc::new(ToolRegistry::new()),
@@ -315,7 +341,7 @@ fn eager_failover_resumes_primary_retries_when_no_fallback_candidate_builds() {
         cfg.retry.max_retries = 1;
         cfg.retry.base_delay_ms = 1;
         cfg.retry.max_delay_ms = 5;
-        cfg.retry.fallback_models = vec!["unbuildable-test-provider:model".into()];
+        cfg.retry.fallback_models = vec!["custom:model".into()];
         let primary = Arc::new(ScriptedProvider::new(vec![
             Err(AgentError::LlmApi("429 rate limit".into())),
             ok_reply("primary-recovered-on-retry", "primary-model"),

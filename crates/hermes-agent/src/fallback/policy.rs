@@ -195,17 +195,17 @@ impl ModelCapabilityLookup for DefaultCapabilityLookup {
     fn lookup(&self, provider: &str, model: &str) -> Option<ModelCapabilityProfile> {
         let canonical_provider = normalize_runtime_provider_name(provider);
         let base_model = strip_terminal_free_suffix(model);
-        if let Some(profile) = lookup_core_capabilities(base_model) {
-            return Some(profile);
-        }
-        if let Some(profile) = lookup_builtin_degrade_capabilities(base_model) {
-            return Some(profile);
-        }
-        lookup_in_models_dev(
+        if let Some(profile) = lookup_in_models_dev(
             hermes_intelligence::models_dev::default_client(),
             &canonical_provider,
             base_model,
-        )
+        ) {
+            return Some(profile);
+        }
+        if let Some(profile) = lookup_core_capabilities(base_model) {
+            return Some(profile);
+        }
+        lookup_builtin_degrade_capabilities(base_model)
     }
 }
 
@@ -373,10 +373,7 @@ pub fn parse_model_spec(
             is_free: has_terminal_free_suffix(trimmed),
         };
     }
-    if right_t.contains(':')
-        || !right_t.eq_ignore_ascii_case("free")
-        || is_known_provider_prefix(left_t, fallback_provider, known_runtime_providers)
-    {
+    if is_known_provider_prefix(left_t, fallback_provider, known_runtime_providers) {
         return ParsedModelSpec {
             provider: left_t.to_string(),
             model: right_t.to_string(),
@@ -386,7 +383,7 @@ pub fn parse_model_spec(
     ParsedModelSpec {
         provider: fallback_provider.to_string(),
         model: trimmed.to_string(),
-        is_free: true,
+        is_free: has_terminal_free_suffix(trimmed),
     }
 }
 

@@ -79,46 +79,64 @@ fn assert_model_spec(
 
 #[test]
 fn parse_model_spec_detects_terminal_free_suffixes() {
-    for (def_p, raw, exp_p, exp_m) in [
+    for (def_p, raw, known, exp_p, exp_m) in [
         (
             "openrouter",
             "openrouter:nvidia/nemotron:free",
+            &[][..],
             "openrouter",
             "nvidia/nemotron:free",
         ),
         (
             "openrouter",
             "nvidia/nemotron:free",
+            &[][..],
             "openrouter",
             "nvidia/nemotron:free",
         ),
         (
             "openrouter",
             "deepseek-r1:free",
+            &[][..],
             "openrouter",
             "deepseek-r1:free",
         ),
         (
             "openai",
             "free:nvidia/nemotron:free",
+            &["free"][..],
             "free",
             "nvidia/nemotron:free",
         ),
     ] {
-        assert_model_spec(def_p, raw, &[], exp_p, exp_m, true);
+        assert_model_spec(def_p, raw, known, exp_p, exp_m, true);
     }
 }
 
 #[test]
 fn parse_model_spec_preserves_provider_prefixes_and_edge_inputs() {
-    for (def_p, raw, exp_p, exp_m) in [
-        ("openai", "free:gpt-5.4", "free", "gpt-5.4"),
-        ("openai", "openrouter:free", "openrouter", "free"),
-        ("", "gpt-5.4", "openai", "gpt-5.4"),
-        ("openrouter", ":free", "openrouter", ":free"),
-        ("openrouter", "openrouter:", "openrouter", "openrouter:"),
+    for (def_p, raw, known, exp_p, exp_m) in [
+        ("openai", "free:gpt-5.4", &["free"][..], "free", "gpt-5.4"),
+        ("openai", "openrouter:free", &[][..], "openrouter", "free"),
+        ("", "gpt-5.4", &[][..], "openai", "gpt-5.4"),
+        ("openrouter", ":free", &[][..], "openrouter", ":free"),
+        (
+            "openrouter",
+            "openrouter:",
+            &[][..],
+            "openrouter",
+            "openrouter:",
+        ),
+        ("ollama", "llama3:8b", &[][..], "ollama", "llama3:8b"),
+        (
+            "openai",
+            "qwen2.5:14b-instruct",
+            &[][..],
+            "openai",
+            "qwen2.5:14b-instruct",
+        ),
     ] {
-        assert_model_spec(def_p, raw, &[], exp_p, exp_m, false);
+        assert_model_spec(def_p, raw, known, exp_p, exp_m, false);
     }
     assert_model_spec(
         "custom-host",

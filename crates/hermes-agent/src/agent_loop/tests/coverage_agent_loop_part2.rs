@@ -366,6 +366,7 @@ mod coverage_agent_loop_part2 {
         assert!(agent.route_learning_stats_for_key("openai:x").is_none());
         agent.update_route_learning(None, Some("gpt-4o"), 10, true);
 
+        agent.config.model = "gpt-4o".into();
         assert_eq!(
             agent.resolve_cost_degrade_model().as_deref(),
             Some("openai:gpt-4o-mini")

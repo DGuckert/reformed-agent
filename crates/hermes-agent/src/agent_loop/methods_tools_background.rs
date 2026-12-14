@@ -110,7 +110,11 @@ impl AgentLoop {
         }
         let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
         if self.tool_registry.get(canonical).is_some() {
-            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tracing::info!(
+                "Resolved v1.0 tool name '{}' → '{}'",
+                tc.function.name,
+                canonical
+            );
             tc.function.name = canonical.to_string();
             return true;
         }
@@ -586,6 +590,24 @@ impl AgentLoop {
         }
     }
 
+    /// Reference USD cost for 1M prompt + 1M completion tokens on `(provider, model)`.
+    /// Returns `Some(0.0)` for `:free` models and `None` when pricing is unavailable.
+    fn reference_model_cost_usd(provider: &str, model: &str, is_free: bool) -> Option<f64> {
+        if is_free {
+            return Some(0.0);
+        }
+        let probe = UsageStats {
+            prompt_tokens: 1_000_000,
+            completion_tokens: 1_000_000,
+            ..Default::default()
+        };
+        let cfg = AgentConfig {
+            provider: Some(provider.to_string()),
+            ..Default::default()
+        };
+        estimate_usage_cost_usd(&probe, model, &cfg)
+    }
+
     /// Resolve the model used for automatic degradation when nearing
     /// `max_cost_usd` under the given request requirements.
     fn resolve_cost_degrade_model_for(
@@ -611,6 +633,7 @@ impl AgentLoop {
             crate::fallback::model_dedup_key(&active_spec.provider, &active_spec.model);
         let known = self.known_runtime_provider_names();
         let mut raw = Vec::new();
+        let mut explicit_cost_guard_key = None;
         if let Some(ref degrade) = self.config.cost_guard_degrade_model {
             if let Some(cand) = crate::fallback::FallbackCandidate::parse(
                 degrade,
@@ -618,6 +641,7 @@ impl AgentLoop {
                 &known,
                 crate::fallback::FallbackCandidateSource::ExplicitSingleton,
             ) {
+                explicit_cost_guard_key = Some(cand.dedup_key());
                 raw.push(cand);
             }
         }
@@ -640,7 +664,24 @@ impl AgentLoop {
             &self.fallback_policy,
             self.fallback_lookup(),
         );
-        accepted.into_iter().next()
+        let active_cost = Self::reference_model_cost_usd(
+            active_provider.as_str(),
+            &active_spec.model,
+            active_spec.is_free,
+        );
+        accepted.into_iter().find(|cand| {
+            let cand_cost =
+                Self::reference_model_cost_usd(&cand.provider, &cand.model, cand.is_free);
+            match (active_cost, cand_cost) {
+                (Some(a), Some(c)) => c < a,
+                _ => {
+                    explicit_cost_guard_key
+                        .as_ref()
+                        .is_some_and(|key| key == &cand.dedup_key())
+                        && !active_spec.is_free
+                }
+            }
+        })
     }
 
     #[cfg(test)]
