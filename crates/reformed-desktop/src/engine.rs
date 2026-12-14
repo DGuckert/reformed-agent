@@ -15,6 +15,7 @@ mod attach;
 mod find;
 mod job;
 mod launch;
+mod migrate;
 mod supervisor;
 mod token;
 mod words;
@@ -31,6 +32,7 @@ pub use attach::{
 };
 pub use find::{child_env, locate, resolve};
 pub use job::Job;
+pub use migrate::{migrate_for, run_migrate, Migrate, MigrateOutcome};
 pub use supervisor::{Clock, Decision, Event, Policy, Supervisor, SystemClock};
 pub use token::Token;
 pub use words::{judge_version, parse_ready, redact, span};

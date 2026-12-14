@@ -185,6 +185,18 @@ appears. If the gateway restarts, the app may have to report an unknown
 outcome. Check the gateway with `reformed gateway status` and stop it with
 `reformed gateway stop` when finished.
 
+#### Import from Hermes Agent
+
+Choose **About**, then **Import from Hermes**, to bring a Hermes Agent home
+into the desktop's profile. Leave the folder empty to read Hermes's default
+home, or enter another. **Preview** lists each item and writes nothing.
+**Import** then copies `config.yaml`, `.env`, `SOUL.md`, `memories/`,
+`skills/`, `plugins/`, `scripts/`, cron jobs and chat history, adding only
+what the profile lacks and replacing nothing, as
+`reformed migrate --apply --into-existing` does (see
+[Migrating from Hermes](#migrating-from-hermes)). Reopen the app to use
+imported settings.
+
 ### Upgrading an existing install
 
 Before installing the renamed distribution, stop any running gateway with your

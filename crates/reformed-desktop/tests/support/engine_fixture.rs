@@ -1,7 +1,8 @@
 //! A stand-in for the engine, used only by the supervisor's tests. It is started as
 //! `engine_fixture <mode> [values...] desktop-gateway --private` (or `... --version`), reads the
 //! token line like the real gateway, and then behaves as its mode says. `ticker`, `nap` and
-//! `parent` are started by the tests directly, with no gateway arguments.
+//! `parent` are started by the tests directly, with no gateway arguments; `migrate-plan` and
+//! `migrate-refused` by `run_migrate`, with `migrate` and its arguments in their place.
 
 use std::io::{BufRead, Write};
 use std::net::TcpListener;
@@ -39,6 +40,11 @@ fn main() {
             return;
         }
         "parent" => return parent(&args[1..]),
+        "migrate-plan" => return migrate_plan(&args),
+        "migrate-refused" => {
+            eprintln!("Error: No Hermes home at x");
+            std::process::exit(1);
+        }
         "wrong-version" => std::fs::write(value(2), "started").unwrap(),
         _ => {}
     }
@@ -167,6 +173,17 @@ fn version(mode: &str, args: &[String]) {
         "hang" => forever(),
         _ => println!("reformed {own}"),
     }
+}
+
+/// `migrate-plan <expected> <arguments...>`: prints a two-line plan and a blank line when the
+/// arguments, joined by `|`, are `expected`, and exits 9 otherwise.
+fn migrate_plan(args: &[String]) {
+    if args[2..].join("|") != args[1] {
+        std::process::exit(9);
+    }
+    println!("config.yaml: would be copied");
+    println!("Dry run: nothing was written. Run again with --apply to migrate.");
+    println!();
 }
 
 /// Starts `command` and never waits for it: the tests want a process that outlives its parent.

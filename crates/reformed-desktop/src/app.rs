@@ -127,10 +127,16 @@ pub fn apply_proposal_outcome(
 pub type ProviderVerifier =
     Arc<dyn Fn(ProviderVerificationInput) -> Result<(), String> + Send + Sync>;
 
+/// A finished `migrate` run: whether it applied, its trimmed source and its result.
+type MigrateReply = (bool, String, Result<crate::engine::MigrateOutcome, String>);
+
 pub struct DesktopApp {
     state: ui::AppState,
     bridge: Option<bridge::Bridge>,
     provider_verifier: Option<ProviderVerifier>,
+    migrate: Option<crate::engine::Migrate>,
+    migrate_tx: mpsc::Sender<MigrateReply>,
+    migrate_rx: mpsc::Receiver<MigrateReply>,
     verify_tx: mpsc::Sender<(u64, Result<(), String>)>,
     verify_rx: mpsc::Receiver<(u64, Result<(), String>)>,
     proposal_tx: mpsc::Sender<ProposalRpcOutcome>,
@@ -169,10 +175,14 @@ impl DesktopApp {
     pub fn new(state: ui::AppState, exit_after_first_frame: bool) -> Self {
         let (verify_tx, verify_rx) = mpsc::channel();
         let (proposal_tx, proposal_rx) = mpsc::channel();
+        let (migrate_tx, migrate_rx) = mpsc::channel();
         Self {
             state,
             bridge: None,
             provider_verifier: None,
+            migrate: None,
+            migrate_tx,
+            migrate_rx,
             verify_tx,
             verify_rx,
             proposal_tx,
@@ -196,6 +206,12 @@ impl DesktopApp {
     /// Attaches an off-paint provider verification handler for onboarding.
     pub fn with_provider_verifier(mut self, verifier: ProviderVerifier) -> Self {
         self.provider_verifier = Some(verifier);
+        self
+    }
+
+    /// Attaches the off-paint `migrate` runner for the import page.
+    pub fn with_migrate(mut self, migrate: crate::engine::Migrate) -> Self {
+        self.migrate = Some(migrate);
         self
     }
 
@@ -294,6 +310,9 @@ impl DesktopApp {
                 .onboarding
                 .apply_verification_result(request_id, outcome);
         }
+        while let Ok((apply, source, outcome)) = self.migrate_rx.try_recv() {
+            self.state.import.finish(apply, source, outcome);
+        }
         while let Ok(outcome) = self.proposal_rx.try_recv() {
             apply_proposal_outcome(&mut self.state.proposals, self.proposal_req_seq, outcome);
         }
@@ -381,6 +400,23 @@ impl DesktopApp {
                 }
                 UiAction::ProposalReview(act) => {
                     self.dispatch_proposal_action(act);
+                }
+                UiAction::Migrate { apply, args } => {
+                    // Drawn this frame, so still the source `args` came from.
+                    let source = self.state.import.source.trim().to_owned();
+                    let Some(migrate) = self.migrate.clone() else {
+                        let err = "The import service is not available.".to_owned();
+                        self.state.import.finish(apply, source, Err(err));
+                        continue;
+                    };
+                    let tx = self.migrate_tx.clone();
+                    let wake = self.wake.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send((apply, source, migrate(args)));
+                        if let Some(wake) = wake {
+                            wake();
+                        }
+                    });
                 }
                 UiAction::UpdateSessionDefaults(patch) => {
                     if let Some(bridge) = &self.bridge {

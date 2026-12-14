@@ -22,6 +22,7 @@ pub enum Screen {
     Home,
     About,
     Proposals,
+    Import,
 }
 
 /// User action emitted during UI painting and executed off-paint by the shell.
@@ -35,6 +36,7 @@ pub enum UiAction {
     RefreshProposals,
     ProposalReview(crate::proposal_review::ProposalReviewAction),
     UpdateSessionDefaults(SessionDefaultsPatch),
+    Migrate { apply: bool, args: Vec<String> },
 }
 
 #[derive(Debug, Default)]
@@ -54,6 +56,7 @@ pub struct AppState {
     pub onboarding: OnboardingFlow,
     /// Pending skill proposal review panel state (PR M2).
     pub proposals: crate::proposal_review::ProposalReviewState,
+    pub import: crate::import::ImportFlow,
     /// Off-paint actions requested by the user on the current frame.
     pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
@@ -109,6 +112,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             Screen::Home => home(ui, state),
             Screen::About => about(ui, state),
             Screen::Proposals => proposals(ui, state),
+            Screen::Import => import(ui, state),
         }
     });
 }
@@ -308,6 +312,9 @@ fn about(ui: &mut Ui, state: &mut AppState) {
     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
     ui.label(format!("Licence: {}", env!("CARGO_PKG_LICENSE")));
     ui.label(format!("Source code: {}", env!("CARGO_PKG_REPOSITORY")));
+    if button(ui, "Import from Hermes").clicked() {
+        go(state, Screen::Import);
+    }
     listen_for_motto(ui, state);
     if state.motto_shown {
         ui.label(MOTTO);
@@ -319,8 +326,19 @@ fn about(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
+fn import(ui: &mut Ui, state: &mut AppState) {
+    let back = button(ui, "Back");
+    focus_once(state, &back);
+    if back.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        go(state, Screen::Home);
+    }
+    if let Some((apply, args)) = state.import.show(ui) {
+        state.actions.push(UiAction::Migrate { apply, args });
+    }
+}
+
 /// A button whose text is PLATINUM on its purple fill in every theme.
-fn styled_button(label: impl Into<String>) -> egui::Button<'static> {
+pub(crate) fn styled_button(label: impl Into<String>) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(label).color(palette::PLATINUM))
         .fill(palette::TYRIAN_PURPLE)
 }

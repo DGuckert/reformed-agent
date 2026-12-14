@@ -8,6 +8,7 @@ pub mod client;
 pub mod composer;
 pub mod engine;
 pub mod fonts;
+pub mod import;
 pub mod instance;
 pub mod onboarding;
 pub mod palette;
