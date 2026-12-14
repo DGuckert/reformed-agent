@@ -1,5 +1,5 @@
 //! Local Windows control channel for a single desktop profile.
-//! Only the same user in the same logon and elevation context can attach.
+//! Only the same user in the same logon, elevation and integrity context can attach.
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -7,12 +7,10 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, HANDLE,
-    WAIT_TIMEOUT,
-};
+use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, HANDLE, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenElevation, TokenSessionId, TokenStatistics, TOKEN_ELEVATION,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevation,
+    TokenIntegrityLevel, TokenSessionId, TokenStatistics, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL,
     TOKEN_STATISTICS,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -141,33 +139,13 @@ pub struct Listener {
     next: NamedPipeServer,
 }
 
-// A discovery client can time out before a cold gateway enters accept.
-// Only a vanished client is retryable. Keep other failures visible to the owner.
-fn client_connected(result: io::Result<()>) -> io::Result<bool> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(e)
-            if matches!(
-                e.raw_os_error().map(|code| code as u32),
-                Some(ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
-            ) =>
-        {
-            Ok(false)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 impl Listener {
+    /// A client that left before this call still yields its stream, which
+    /// reads as closed.
     pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
-        loop {
-            let result = self.next.connect().await;
-            let next = create(&self.name, false)?;
-            let stream = std::mem::replace(&mut self.next, next);
-            if client_connected(result)? {
-                return Ok(stream);
-            }
-        }
+        self.next.connect().await?;
+        let next = create(&self.name, false)?;
+        Ok(std::mem::replace(&mut self.next, next))
     }
 }
 
@@ -197,6 +175,9 @@ struct Identity {
     logon: (i32, u32),
     session: u32,
     elevated: bool,
+    /// The mandatory label's RID, so a lower-integrity process of the same
+    /// user, such as a sandboxed one, cannot pose as either peer.
+    integrity: u32,
 }
 
 fn identity(token: &OwnedHandle) -> io::Result<Identity> {
@@ -238,6 +219,32 @@ fn identity(token: &OwnedHandle) -> io::Result<Identity> {
         }
         require_verified(written as usize == size)?;
     }
+    // TOKEN_MANDATORY_LABEL (16 bytes) and its SID (at most 68 bytes), 8-byte
+    // aligned for the pointer it holds.
+    let mut label = [0u64; 16];
+    let mut written = 0;
+    // SAFETY: label is a live, aligned buffer of the size passed. The token is
+    // open for TOKEN_QUERY throughout.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let read = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            label.as_mut_ptr().cast(),
+            size_of_val(&label) as u32,
+            &mut written,
+        )
+    } != 0;
+    let header = size_of::<TOKEN_MANDATORY_LABEL>() as u32;
+    require_verified(read && written >= header)?;
+    // SAFETY: on success label starts with a TOKEN_MANDATORY_LABEL whose SID
+    // lies in label. The RID is the SID's last sub-authority.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let integrity = unsafe {
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(sid)).checked_sub(1);
+        *GetSidSubAuthority(sid, last.ok_or_else(refused)?)
+    };
     Ok(Identity {
         sid: user_from_token(token, &mut [0u64; 16])?,
         logon: (
@@ -246,6 +253,7 @@ fn identity(token: &OwnedHandle) -> io::Result<Identity> {
         ),
         session,
         elevated: elevation.TokenIsElevated != 0,
+        integrity,
     })
 }
 
@@ -374,169 +382,4 @@ pub fn exchange(home: &Path, request: &[u8], timeout: Duration) -> io::Result<Re
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_listener_without_the_owner_only_descriptor_receives_no_request() {
-        let dir = tempfile::tempdir().unwrap();
-        let name = pipe_name(&canonical_home(dir.path()).unwrap()).unwrap();
-        let mut server = ServerOptions::new()
-            .first_pipe_instance(true)
-            .create(name)
-            .unwrap();
-        let home = dir.path().to_owned();
-        let request = tokio::task::spawn_blocking(move || {
-            exchange(&home, b"identify\n", Duration::from_secs(3))
-        });
-        let mut first = [0; 1];
-        if server.connect().await.is_ok() {
-            assert!(!matches!(server.read(&mut first).await, Ok(1)));
-        }
-        let error = request.await.unwrap().err().expect("unverified listener");
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error:?}");
-    }
-
-    #[test]
-    fn invalid_request_frames_and_non_directories_never_open_a_pipe() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("ordinary-file");
-        std::fs::write(&file, b"untouched").unwrap();
-        for data in [
-            vec![],
-            b"missing terminator".to_vec(),
-            b"one\ntwo\n".to_vec(),
-            vec![b'\n'; MAX_LINE + 1],
-        ] {
-            let err = exchange(&file, &data, Duration::from_secs(2))
-                .err()
-                .unwrap();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-        }
-        let err = exchange(&file, b"identify\n", Duration::from_secs(2))
-            .err()
-            .unwrap();
-        assert_eq!(err.kind(), io::ErrorKind::NotADirectory);
-        assert_eq!(std::fs::read(file).unwrap(), b"untouched");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn frames_include_the_terminator_in_the_limit_and_reject_overflow() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut listener = bind(dir.path()).unwrap();
-        for size in [MAX_LINE, MAX_LINE + 1] {
-            let home = dir.path().to_owned();
-            let task = tokio::task::spawn_blocking(move || {
-                let mut request = vec![b'a'; MAX_LINE];
-                request[MAX_LINE - 1] = b'\n';
-                exchange(&home, &request, Duration::from_secs(5))
-            });
-            let mut stream = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
-            let mut request = vec![0; MAX_LINE];
-            stream.read_exact(&mut request).await.unwrap();
-            assert_eq!(request.last(), Some(&b'\n'));
-            let mut bytes = vec![b'b'; size];
-            bytes[size - 1] = b'\n';
-            stream.write_all(&bytes).await.unwrap();
-            let result = task.await.unwrap();
-            if size == MAX_LINE {
-                assert_eq!(result.unwrap().line, bytes);
-            } else {
-                assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn busy_listener_stops_retrying_at_the_deadline() {
-        let dir = tempfile::tempdir().unwrap();
-        let _listener = bind(dir.path()).unwrap();
-        let name = pipe_name(&canonical_home(dir.path()).unwrap()).unwrap();
-        let _occupied = ClientOptions::new().open(name).unwrap();
-        let err = exchange(dir.path(), b"identify\n", Duration::from_millis(80))
-            .err()
-            .unwrap();
-        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-    }
-
-    #[test]
-    fn accept_only_retries_when_the_client_disappeared() {
-        for code in [ERROR_NO_DATA, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED] {
-            let err = io::Error::from_raw_os_error(code as i32);
-            assert!(!client_connected(Err(err)).unwrap());
-        }
-        let failure = io::Error::from(io::ErrorKind::PermissionDenied);
-        assert_eq!(
-            client_connected(Err(failure)).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-    }
-
-    #[test]
-    fn an_ordinary_file_proves_neither_a_peer_nor_an_identity() {
-        let file = tempfile::tempfile().unwrap();
-        let err = peer(&file, true).err().expect("not a named pipe");
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        let handle = OwnedHandle::from(file);
-        assert!(identity(&handle).is_err());
-    }
-
-    #[test]
-    fn discovery_requires_private_atomic_records_before_attaching() {
-        use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
-        for flags in [0, FILE_PERSISTENT_ACLS, FILE_SUPPORTS_HARD_LINKS] {
-            assert_eq!(
-                check_profile_volume(flags).unwrap_err().kind(),
-                io::ErrorKind::Unsupported
-            );
-        }
-        check_profile_volume(FILE_PERSISTENT_ACLS | FILE_SUPPORTS_HARD_LINKS).unwrap();
-    }
-
-    #[test]
-    fn local_names_are_profile_specific_and_match_the_upstream_normalisation() {
-        let plain = pipe_name(Path::new(r"C:\Users\Example\Agent")).unwrap();
-        assert_eq!(
-            plain,
-            pipe_name(Path::new(r"\\?\C:\USERS\EXAMPLE\Agent")).unwrap()
-        );
-        assert_ne!(
-            plain,
-            pipe_name(Path::new(r"C:\Users\Other\Agent")).unwrap()
-        );
-        assert!(check_drive(Path::new(r"\\host\share\Agent")).is_err());
-        assert!(check_drive(Path::new(r"\\?\UNC\host\share\Agent")).is_err());
-        assert!(check_drive(Path::new("relative")).is_err());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn both_ends_check_identity_and_the_listener_keeps_its_claim() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut listener = bind(dir.path()).unwrap();
-        assert!(bind(dir.path()).is_err());
-        for _ in 0..12 {
-            let home = dir.path().to_path_buf();
-            let request = tokio::task::spawn_blocking(move || {
-                exchange(&home, b"identify\n", Duration::from_secs(3))
-            });
-            let mut server = tokio::time::timeout(Duration::from_secs(4), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
-
-            let mut buf = [0; 9];
-            assert!(bind(dir.path()).is_err());
-            server.read_exact(&mut buf).await.unwrap();
-            assert_eq!(buf, *b"identify\n");
-            assert!(verify_client(&server).unwrap().is_alive());
-            server.write_all(b"ready\n").await.unwrap();
-            let reply = request.await.unwrap().unwrap();
-            assert_eq!(reply.line, b"ready\n");
-            assert_eq!(reply.server.pid, std::process::id());
-            server.disconnect().unwrap();
-        }
-    }
-}
+mod tests;

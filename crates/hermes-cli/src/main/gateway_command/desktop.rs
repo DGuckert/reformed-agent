@@ -97,7 +97,9 @@ fn ensure_verdict(_timeout: std::time::Duration) -> (String, i32) {
 }
 
 /// Claim the profile before removing stale metadata. A Unix home with a
-/// socket path too long to serve can still run without desktop control.
+/// socket path too long to serve can still run without desktop control, as can
+/// a Windows home that can never have a control pipe. A pipe name that is
+/// already held, by anyone, refuses the run.
 #[cfg(any(unix, windows))]
 fn claim_desktop_runtime(
     home: &Path,
@@ -108,6 +110,11 @@ fn claim_desktop_runtime(
             "Desktop local mode is off: the control socket path under {} is too long for a Unix socket.",
             home.display()
         );
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    if let Some(e) = no_control_pipe(home) {
+        eprintln!("Desktop local mode is off: {e}.");
         return Ok(None);
     }
     let claim = hermes_desktop_gateway::local::claim(home)
@@ -122,8 +129,33 @@ fn claim_desktop_runtime(
     Ok(claim)
 }
 
+/// Why this home can never have a control pipe: a share, a mapped drive or a
+/// volume without file permissions and hard links. A held or unverified pipe
+/// is no such reason.
+#[cfg(windows)]
+fn no_control_pipe(home: &Path) -> Option<std::io::Error> {
+    use std::io::ErrorKind::{PermissionDenied, Unsupported};
+    hermes_config::owner_only::local_pipe::canonical_home(home)
+        .err()
+        .filter(|e| matches!(e.kind(), PermissionDenied | Unsupported))
+}
+
+/// Say that a gateway on such a home, running without local mode, cannot be
+/// reached from here.
+#[cfg(windows)]
+fn unattachable(home: &Path, action: &str) -> bool {
+    no_control_pipe(home)
+        .inspect(|e| {
+            println!("Gateway {action}: no desktop-attachable gateway for this profile ({e}).")
+        })
+        .is_some()
+}
+
 #[cfg(windows)]
 fn windows_gateway_status(home: &Path) -> Result<(), AgentError> {
+    if unattachable(home, "status") {
+        return Ok(());
+    }
     match hermes_desktop_gateway::local::running_pid(home)? {
         Some(pid) => println!("Gateway status: running (PID {pid})"),
         None => println!("Gateway status: not running"),
@@ -133,6 +165,9 @@ fn windows_gateway_status(home: &Path) -> Result<(), AgentError> {
 
 #[cfg(windows)]
 async fn stop_windows_gateway(home: &Path) -> Result<(), AgentError> {
+    if unattachable(home, "stop") {
+        return Ok(());
+    }
     match hermes_desktop_gateway::local::request_shutdown(home).await? {
         Some(pid) => println!("Stopped gateway PID {pid}."),
         None => println!("Gateway stop: no running gateway for this profile."),

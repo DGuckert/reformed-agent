@@ -50,9 +50,27 @@ impl LocalRuntime {
     }
 }
 
+/// Consecutive failed accepts, 100 ms apart, before the control channel counts
+/// as lost.
+const ACCEPT_RETRIES: u32 = 50;
+
+/// Out of handles, say: pause and try again instead of spinning. `None` once
+/// the control channel stays down.
+async fn retried<T>(accepted: io::Result<T>, failures: &mut u32) -> Option<io::Result<T>> {
+    if accepted.is_ok() {
+        *failures = 0;
+        return Some(accepted);
+    }
+    *failures += 1;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    (*failures < ACCEPT_RETRIES).then_some(accepted)
+}
+
 pub(super) async fn serve_control(claim: Arc<Claim>, control: Arc<Control>) {
     let mut listener = claim.listener.lock().await;
-    while let Ok(mut stream) = listener.accept().await {
+    let mut failures = 0;
+    while let Some(accepted) = retried(listener.accept().await, &mut failures).await {
+        let Ok(mut stream) = accepted else { continue };
         let result =
             tokio::time::timeout(CONTROL_TIMEOUT, answer(&mut stream, &claim, &control)).await;
         if let Ok(Ok(stop)) = result {
@@ -197,6 +215,20 @@ pub async fn request_shutdown(home: &Path) -> io::Result<Option<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_accept_is_retried_until_the_channel_stays_down() {
+        let failed = || Err::<(), _>(io::Error::other("out of handles"));
+        let mut failures = 0;
+        for _ in 1..ACCEPT_RETRIES {
+            assert!(retried(failed(), &mut failures).await.is_some());
+        }
+        // One served client clears the count.
+        assert!(retried(Ok(()), &mut failures).await.is_some());
+        assert_eq!(failures, 0);
+        failures = ACCEPT_RETRIES - 1;
+        assert!(retried(failed(), &mut failures).await.is_none());
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn control_binds_tickets_and_shutdown_to_the_current_profile_and_instance() {

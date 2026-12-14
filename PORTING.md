@@ -19,11 +19,13 @@ shows later events without replaying the saved messages. A private child
 stops with the window. An uncertain outcome stays visible until the user
 checks it.
 
-Windows serves one local profile per process. The sign-in session and
-elevation must match. The profile needs a local volume that supports file
-permissions and hard links, such as NTFS. This port excludes the Unix browser
-controls and the upstream profile multiplexer. A gateway restart or machine
-shutdown can interrupt work.
+Windows serves one local profile per process. The sign-in session, elevation
+and integrity level must match. The profile needs a local volume that supports
+file permissions and hard links, such as NTFS. On a share, a mapped drive or
+any other volume, `reformed gateway run` still runs without desktop
+attachment, and `gateway status` and `stop` cannot reach that gateway. This
+port excludes the Unix browser controls and the upstream profile multiplexer.
+A gateway restart or machine shutdown can interrupt work.
 
 The [real engine tests](crates/reformed-desktop/tests/engine_real.rs) count
 the initial model request, the tool result request and the tool effect
