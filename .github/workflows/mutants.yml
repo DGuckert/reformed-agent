@@ -109,7 +109,12 @@ jobs:
         run: |
           set -o pipefail
           git diff "${BASE_SHA}...${HEAD_SHA}" -- 'crates/*.rs' > "${RUNNER_TEMP}/pr.diff"
-          count=$(cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --list --json | jq length)
+          list_json=$(cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --list --json)
+          if [ -z "$list_json" ]; then
+            count=0
+          else
+            count=$(printf '%s\n' "$list_json" | jq length)
+          fi
           [[ $count =~ ^[0-9]+$ ]] || { echo "could not count the mutants" >&2; exit 1; }
           if [ "$count" -gt 2048 ]; then
             msg="${count} mutants on changed lines exceeds the capacity of 2048 (32 shards of 64): split the pull request or add exclusions in .cargo/mutants.toml"
