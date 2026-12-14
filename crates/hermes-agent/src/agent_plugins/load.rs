@@ -130,23 +130,14 @@ pub(super) fn enabled_servers_with(
                 )));
                 continue;
             }
-            if package
-                .data_root
-                .strip_prefix(hermes_home)
-                .is_ok_and(|rel| !no_symlink_ancestors(hermes_home, rel))
-            {
-                warnings.push(format!(
-                    "Plugin package '{key}' not loaded: {} leads outside the Hermes home",
-                    package.data_root.display()
-                ));
-                break;
-            }
-            if let Err(error) = std::fs::create_dir_all(&package.data_root) {
-                warnings.push(format!(
-                    "Plugin package '{key}' not loaded: cannot create {}: {error}",
-                    package.data_root.display()
-                ));
-                break;
+            if let Ok(rel) = package.data_root.strip_prefix(hermes_home) {
+                if let Err(error) = create_dir_no_symlink(hermes_home, rel) {
+                    warnings.push(format!(
+                        "Plugin package '{key}' not loaded: cannot create {}: {error}",
+                        package.data_root.display()
+                    ));
+                    break;
+                }
             }
             let pass_env = match resolve(&mut server.transport, lookup) {
                 Ok(pass_env) => pass_env,
@@ -231,37 +222,96 @@ pub fn references(transport: &Transport) -> Vec<(String, Vec<String>)> {
     }
 }
 
-/// True when no existing component from `anchor` through `anchor.join(rel)` is
-/// a symbolic link.
-fn no_symlink_ancestors(anchor: &Path, rel: &Path) -> bool {
+#[cfg(unix)]
+fn checked_dir_fd(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    if fd < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: fd >= 0 is a freshly opened owned descriptor.
+        Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+    }
+}
+
+/// Creates `anchor.join(rel)` one component at a time via `mkdirat` +
+/// `openat(O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` so concurrent symlink swaps
+/// can never redirect directory creation outside `anchor`.
+#[cfg(unix)]
+fn create_dir_no_symlink(anchor: &Path, rel: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_str = |bytes: &[u8]| {
+        CString::new(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    };
+    let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let c_anchor = c_str(anchor.as_os_str().as_bytes())?;
+    // SAFETY: c_anchor is NUL-terminated; O_DIRECTORY | O_NOFOLLOW rejects symlinks.
+    let mut dir = checked_dir_fd(unsafe { libc::open(c_anchor.as_ptr(), dir_flags) })?;
+    for part in rel.components() {
+        if let std::path::Component::Normal(name) = part {
+            let c_name = c_str(name.as_bytes())?;
+            // SAFETY: dir is an open directory fd and c_name is NUL-terminated.
+            let _ = unsafe { libc::mkdirat(dir.as_raw_fd(), c_name.as_ptr(), 0o700) };
+            // SAFETY: dir is an open directory fd; O_DIRECTORY | O_NOFOLLOW rejects symlinks.
+            dir = checked_dir_fd(unsafe {
+                libc::openat(dir.as_raw_fd(), c_name.as_ptr(), dir_flags)
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn create_dir_no_symlink(anchor: &Path, rel: &Path) -> std::io::Result<()> {
     let mut cursor = anchor.to_path_buf();
     let mut parts = rel.components();
     loop {
         match std::fs::symlink_metadata(&cursor) {
-            Ok(meta) if meta.file_type().is_symlink() => return false,
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "symbolic link ancestor",
+                ));
+            }
             Ok(_) => {}
-            Err(_) => return true,
+            Err(_) => break,
         }
         let Some(part) = parts.next() else {
-            return true;
+            break;
         };
         cursor.push(part);
+    }
+    std::fs::create_dir_all(anchor.join(rel))
+}
+
+fn is_symlink_loop_error(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        err.raw_os_error() == Some(libc::ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        err.kind() == std::io::ErrorKind::PermissionDenied
     }
 }
 
 /// Check a server's working folder once links are resolved: it must be in
 /// the plugin folder or its data folder. One in the data folder is created
-/// only after verifying no existing ancestor is a symlink.
+/// without traversing symlinks.
 fn ready_cwd(cwd: &Path, root: &Path, data: &Path) -> Result<(), String> {
     let shown = cwd.display();
     let outside =
         || format!("its working folder {shown} leads outside the plugin and its data folder");
     if let Ok(rel) = cwd.strip_prefix(data) {
-        if !no_symlink_ancestors(data, rel) {
-            return Err(outside());
-        }
-        std::fs::create_dir_all(cwd)
-            .map_err(|e| format!("cannot create its working folder {shown}: {e}"))?;
+        create_dir_no_symlink(data, rel).map_err(|e| {
+            if is_symlink_loop_error(&e) {
+                outside()
+            } else {
+                format!("cannot create its working folder {shown}: {e}")
+            }
+        })?;
     }
     let real = std::fs::canonicalize(cwd)
         .map_err(|e| format!("its working folder {shown} cannot be used: {e}"))?;

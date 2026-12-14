@@ -112,11 +112,11 @@ fn a_symlinked_plugin_data_root_is_refused_without_creating_external_dirs() {
     std::os::unix::fs::symlink(outside.path(), home.path().join("plugin-data")).unwrap();
     let (servers, warnings) = enabled(home.path(), &[], false);
     assert!(servers.is_empty());
-    assert!(!outside.path().join("demo").exists());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     assert!(
         warnings
             .iter()
-            .any(|warning| warning.contains("leads outside the Hermes home")),
+            .any(|warning| warning.contains("not loaded: cannot create")),
         "{warnings:?}"
     );
 }
