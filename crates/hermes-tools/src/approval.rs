@@ -1076,6 +1076,15 @@ fn read_unquoted_backslash(
     current: &mut String,
 ) {
     match chars.peek().copied() {
+        Some('\n') => {
+            chars.next();
+        }
+        Some('\r') => {
+            chars.next();
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+        }
         Some(next)
             if next.is_whitespace()
                 || matches!(next, ';' | '&' | '|' | '(' | ')' | '\'' | '"' | '\\') =>

@@ -437,6 +437,8 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         "Format-Volume -DriveLetter D",
         "echo ok; format d:",
         "echo ok\nformat C:",
+        "format \\\nD:",
+        "format \\\r\nD:",
         "diskpart",
         "echo ok && format C:",
         "mkfs.ext4 /tmp/disk.img",
