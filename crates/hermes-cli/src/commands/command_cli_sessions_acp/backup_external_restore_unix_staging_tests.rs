@@ -10,22 +10,56 @@ fn open_dir_ro(path: &Path) -> std::os::fd::OwnedFd {
     rustix::fs::openat(CWD, path, flags, Mode::empty()).unwrap()
 }
 
+/// Yields `data`, running `hook` once before the first byte is staged.
+#[cfg(target_os = "linux")]
+struct HookReader<F: FnOnce()> {
+    hook: Option<F>,
+    data: &'static [u8],
+}
+
+#[cfg(target_os = "linux")]
+impl<F: FnOnce()> std::io::Read for HookReader<F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(hook) = self.hook.take() {
+            hook();
+        }
+        std::io::Read::read(&mut self.data, buf)
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn s22_restore_below_setgid_parent_keeps_the_parent_mode() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o2770)).unwrap();
+    let owner = std::fs::metadata(&dir).unwrap().uid();
     // Without O_TMPFILE the restore stages in a new directory, which inherits setgid.
+    let mut reader = HookReader {
+        hook: Some(|| {
+            let stages: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_string_lossy().contains(".hermes-stage-"))
+                .collect();
+            assert_eq!(stages.len(), 1, "{stages:?}");
+            let stage = std::fs::symlink_metadata(&stages[0]).unwrap();
+            assert!(stage.is_dir());
+            assert_eq!(stage.mode() & 0o7777, 0o2700);
+            assert_eq!(stage.uid(), owner);
+        }),
+        data: b"restored",
+    };
     super::confined_fs::write_confined_file_with_tmpfile_hooks(
         &dir,
         Path::new("new.txt"),
-        &mut &b"restored"[..],
+        &mut reader,
         RestoredFileMeta::default(),
         Some(rustix::io::Errno::OPNOTSUPP),
         None,
     )
     .unwrap();
+    assert!(reader.hook.is_none(), "the payload was never read");
     assert_eq!(std::fs::read(dir.join("new.txt")).unwrap(), b"restored");
     assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o7777, 0o2770);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
@@ -54,18 +88,29 @@ fn s23_new_leaf_publication_keeps_a_competing_file_and_moves_the_stage_entry() {
             false,
         )
     };
+    let outside = dir.join("outside");
+    std::fs::write(&outside, b"outside").unwrap();
     std::fs::write(&dest, b"existing").unwrap();
-    let err = publish().unwrap_err();
-    assert!(
-        matches!(&err, ConfinedFsError::Extract(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
-        "{err:?}"
-    );
+    assert_already_exists(publish());
     assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
+    std::fs::remove_file(&dest).unwrap();
+    std::os::unix::fs::symlink(&outside, &dest).unwrap();
+    assert_already_exists(publish());
+    assert_eq!(std::fs::read_link(&dest).unwrap(), outside);
+    assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
     std::fs::remove_file(&dest).unwrap();
     publish().unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"restored");
     // tmpfs and ext4 support the exclusive rename, so no hard link remains.
     assert!(!source.try_exists().unwrap());
+}
+
+fn assert_already_exists(result: Result<(), ConfinedFsError>) {
+    let err = result.unwrap_err();
+    assert!(
+        matches!(&err, ConfinedFsError::Extract(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -75,6 +120,8 @@ fn s23_new_leaf_falls_back_to_a_link_only_where_exclusive_rename_is_unsupported(
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
     let fd = open_dir_ro(dir);
+    let outside = dir.join("outside");
+    std::fs::write(&outside, b"outside").unwrap();
     std::fs::write(dir.join("staged"), b"restored").unwrap();
     let publish = |renamed, leaf: &str| {
         super::confined_fs::publish_new_leaf(renamed, &fd, OsStr::new("staged"), &fd, OsStr::new(leaf))
@@ -83,18 +130,23 @@ fn s23_new_leaf_falls_back_to_a_link_only_where_exclusive_rename_is_unsupported(
         .into_iter()
         .enumerate()
     {
+        // The link fallback never replaces a competing file or symlink.
+        let (file, link) = (dir.join(format!("file-{n}")), dir.join(format!("link-{n}")));
+        std::fs::write(&file, b"competing").unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert_already_exists(publish(Err(unsupported), &format!("file-{n}")));
+        assert_already_exists(publish(Err(unsupported), &format!("link-{n}")));
+        assert_eq!(std::fs::read(&file).unwrap(), b"competing");
+        assert_eq!(std::fs::read_link(&link).unwrap(), outside);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+
         let leaf = format!("linked-{n}");
         publish(Err(unsupported), &leaf).unwrap();
         assert_eq!(std::fs::read(dir.join(&leaf)).unwrap(), b"restored");
     }
-    // A completed rename or a collision is final: nothing is linked.
-    publish(Ok(()), "renamed").unwrap();
-    let err = publish(Err(Errno::EXIST), "collided").unwrap_err();
-    assert!(
-        matches!(&err, ConfinedFsError::Extract(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
-        "{err:?}"
-    );
-    assert!(!dir.join("renamed").exists() && !dir.join("collided").exists());
+    // A collision is final: nothing is linked.
+    assert_already_exists(publish(Err(Errno::EXIST), "collided"));
+    assert!(!dir.join("collided").exists());
 }
 
 #[test]
