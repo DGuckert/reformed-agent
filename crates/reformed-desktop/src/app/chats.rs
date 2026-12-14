@@ -8,10 +8,10 @@ use crate::chat::{SavedChat, SessionLifecycle};
 use crate::client::Reply;
 use crate::ui::Screen;
 
-fn request_id() -> Option<String> {
+fn request_id() -> String {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).ok()?;
-    Some(format!("{:032x}", u128::from_be_bytes(bytes)))
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    format!("{:032x}", u128::from_be_bytes(bytes))
 }
 
 pub(super) struct Pending {
@@ -117,10 +117,7 @@ impl DesktopApp {
             ),
             UiAction::OpenChat(id) => cursor(id),
             UiAction::NewChat => {
-                let Some(id) = browser.new_chat.clone().or_else(request_id) else {
-                    browser.error = Some("Could not create a request ID. Try again.");
-                    return;
-                };
+                let id = browser.new_chat.clone().unwrap_or_else(request_id);
                 browser.new_chat = Some(id.clone());
                 ("session.create", json!({"request_id": id, "source": "gui"}))
             }
@@ -143,10 +140,7 @@ impl DesktopApp {
                         return;
                     }
                     None => {
-                        let Some(key) = request_id() else {
-                            browser.error = Some("Could not create a request ID. Try again.");
-                            return;
-                        };
+                        let key = request_id();
                         browser
                             .retries
                             .insert(id.clone(), (action.clone(), key.clone()));
@@ -365,3 +359,6 @@ impl DesktopApp {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
