@@ -786,22 +786,11 @@ async fn gateway_reload_skills_replies_and_injects_one_shot_note() {
 
     let seen = seen_messages.lock().expect("seen lock");
     assert_eq!(seen.len(), 2);
-    let note_counts: Vec<usize> = seen
-        .iter()
-        .map(|messages| {
-            messages
-                .iter()
-                .filter(|message| {
-                    message.role == MessageRole::System
-                        && message
-                            .content
-                            .as_deref()
-                            .is_some_and(|text| text.contains("/reload skills"))
-                })
-                .count()
-        })
-        .collect();
-    assert_eq!(note_counts, [1, 0]);
+    let is_reload_note = |m: &hermes_core::Message| {
+        m.role == MessageRole::System && m.content.as_deref().unwrap_or("").contains("/reload skills")
+    };
+    assert_eq!(seen[0].iter().filter(|m| is_reload_note(m)).count(), 1);
+    assert_eq!(seen[1].iter().filter(|m| is_reload_note(m)).count(), 0);
 }
 
 #[async_trait]
