@@ -335,15 +335,26 @@ async fn assert_stopping(orch: &Arc<SubAgentOrchestrator>, id: &str) {
     );
 }
 
-/// A stopped child kept its partial result, is no longer live, and can be
+/// A stopped child is recorded as stopped, is no longer live, and can be
 /// continued.
 async fn assert_stopped_and_free(fx: &Fixture, id: &str) {
-    let lineage: SubAgentLineage = serde_json::from_slice(
-        &std::fs::read(fx.home.path().join("subagents").join(format!("{id}.json"))).unwrap(),
-    )
-    .unwrap();
+    // Delivery marks the record delivered after the completion arrives,
+    // dropping the result it kept for recovery: wait for it, so the read
+    // never races that rewrite.
+    let path = fx.home.path().join("subagents").join(format!("{id}.json"));
+    let lineage = tokio::time::timeout(HANG, async {
+        loop {
+            let record: SubAgentLineage =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if record.delivered == Some(true) {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the stopped child's result was marked delivered");
     assert_eq!(lineage.status, SubAgentStatus::Stopped);
-    assert_eq!(lineage.result.as_deref(), Some("partial findings"));
 
     // Its slot is free: it is no longer live, and it can be continued.
     assert_eq!(
