@@ -905,49 +905,76 @@ fn delete_without_where(command: &str) -> bool {
     DELETE_FROM.is_match(command) && !command.to_ascii_lowercase().contains(" where ")
 }
 
-fn strip_quoted_segments(command: &str) -> String {
-    let mut out = String::with_capacity(command.len());
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for ch in command.chars() {
-        match quote {
-            Some('\'') => {
-                if ch == '\'' {
-                    quote = None;
-                    out.push(' ');
-                }
+fn scan_double_quoted(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                let _ = chars.next();
             }
-            Some('"') => {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    quote = None;
-                    out.push(' ');
-                }
+            '"' => return,
+            '$' if chars.peek() == Some(&'(') => {
+                chars.next();
+                out.push(';');
+                strip_quoted_into(chars, out, Some(')'));
+                out.push(';');
             }
-            _ => {
-                if escaped {
-                    escaped = false;
-                    out.push(ch);
-                } else if ch == '\\' {
-                    escaped = true;
-                    out.push(ch);
-                } else if ch == '\'' || ch == '"' {
-                    quote = Some(ch);
-                    out.push(' ');
-                } else {
-                    out.push(ch);
-                }
+            '`' => {
+                out.push(';');
+                strip_quoted_into(chars, out, Some('`'));
+                out.push(';');
             }
+            _ => {}
         }
     }
-    out
+}
+
+fn strip_quoted_into(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+    stop_at: Option<char>,
+) {
+    let mut paren_depth: usize = usize::from(stop_at == Some(')'));
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                out.push(ch);
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '\'' => {
+                for inner in chars.by_ref() {
+                    if inner == '\'' {
+                        break;
+                    }
+                }
+                out.push(' ');
+            }
+            '"' => {
+                out.push(' ');
+                scan_double_quoted(chars, out);
+                out.push(' ');
+            }
+            '(' if paren_depth > 0 => {
+                paren_depth += 1;
+                out.push(ch);
+            }
+            ')' if paren_depth > 0 => {
+                paren_depth -= 1;
+                if paren_depth == 0 {
+                    return;
+                }
+                out.push(ch);
+            }
+            c if stop_at == Some(c) && paren_depth == 0 => return,
+            _ => out.push(ch),
+        }
+    }
 }
 
 fn is_fork_bomb(command: &str) -> bool {
-    let unquoted = strip_quoted_segments(command);
+    let mut unquoted = String::with_capacity(command.len());
+    strip_quoted_into(&mut command.chars().peekable(), &mut unquoted, None);
     FORK_BOMB_PATTERN.is_match(&unquoted)
 }
 

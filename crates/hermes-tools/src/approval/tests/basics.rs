@@ -365,6 +365,8 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         "echo ok; :(){ :|:& };:",
         "echo 'a'; :(){ :|:& };:",
         r"echo \'; :(){ :|:& };:",
+        r#"echo "$( :(){ :|:& };: )""#,
+        r#"echo "` :(){ :|:& };: `""#,
         "mkfs.ext4 /dev/sda1",
     ] {
         assert_eq!(
