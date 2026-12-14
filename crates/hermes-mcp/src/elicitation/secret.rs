@@ -1,5 +1,5 @@
 /// Words that mark a field as a secret, matched against each word of a
-/// field's name and title and against each pair of adjacent words.
+/// field's name, title and description and against each pair of adjacent words.
 const SECRET_WORDS: &[&str] = &[
     "password",
     "passwd",

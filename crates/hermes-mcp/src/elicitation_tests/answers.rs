@@ -38,7 +38,10 @@ fn typed_answers_are_read_for_each_kind_of_field() {
         budget.parse_answer("NaN"),
         Err("'NaN' is not a number".into())
     );
+}
 
+#[test]
+fn yes_or_no_answers_are_read_in_any_case() {
     let outside = field(json!({"type": "boolean"}));
     for (text, expected) in [
         ("y", true),
@@ -58,11 +61,16 @@ fn typed_answers_are_read_for_each_kind_of_field() {
         outside.parse_answer("maybe"),
         Err("'maybe' is not yes or no".into())
     );
+}
 
+#[test]
+fn a_choice_is_read_by_menu_number_value_or_label() {
     let size = field(
         json!({"type": "string", "enum": ["2", "1", "lg"], "enumNames": ["Two", "One", "Large"]}),
     );
-    assert_eq!(size.parse_answer("1"), Ok(Some(json!("1"))));
+    // A number picks the menu line the person reads, before any value.
+    assert_eq!(size.parse_answer("1"), Ok(Some(json!("2"))));
+    assert_eq!(size.parse_answer("2"), Ok(Some(json!("1"))));
     assert_eq!(size.parse_answer("3"), Ok(Some(json!("lg"))));
     assert_eq!(size.parse_answer("large"), Ok(Some(json!("lg"))));
     assert_eq!(size.parse_answer("LG"), Ok(Some(json!("lg"))));
@@ -73,6 +81,18 @@ fn typed_answers_are_read_for_each_kind_of_field() {
         );
     }
 
+    let reversed = field(json!({"type": "string", "enum": ["3", "2", "1", "9"]}));
+    for (text, expected) in [("1", "3"), ("2", "2"), ("3", "1"), ("9", "9")] {
+        assert_eq!(
+            reversed.parse_answer(text),
+            Ok(Some(json!(expected))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn several_choices_are_read_from_a_comma_separated_answer() {
     let extras = field(
         json!({"type": "array", "items": {"enum": ["bread", "water", "oil"]}, "maxItems": 2}),
     );

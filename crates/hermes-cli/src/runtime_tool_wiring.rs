@@ -141,7 +141,6 @@ impl ClarifyBackend for StdioClarifyBackend {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-
         if auto_answer.is_some() || !std::io::stdin().is_terminal() {
             let answer = auto_answer
                 .or_else(|| choices_vec.first().cloned())
@@ -159,15 +158,12 @@ impl ClarifyBackend for StdioClarifyBackend {
             })
             .to_string());
         }
-
         let question_owned = question.to_string();
         let task = tokio::task::spawn_blocking(move || {
-            {
-                let mut stderr = std::io::stderr().lock();
-                write_clarify_prompt(&question_owned, &choices_vec, &mut stderr)?;
-            }
-            let mut stdin = std::io::stdin().lock();
-            read_clarify_answer(&choices_vec, &mut stdin)
+            write_clarify_prompt(&question_owned, &choices_vec, &mut std::io::stderr().lock())?;
+            let line = crate::terminal_input::LineReader::stdin()
+                .next_line(&std::sync::atomic::AtomicBool::new(false));
+            read_clarify_answer(&choices_vec, line)
         })
         .await
         .map_err(clarify_join_err)??;
@@ -208,10 +204,9 @@ fn write_clarify_prompt(
 
 fn read_clarify_answer(
     choices_vec: &[String],
-    reader: &mut impl std::io::BufRead,
+    line: std::io::Result<String>,
 ) -> Result<String, hermes_core::ToolError> {
-    let mut input = String::new();
-    reader.read_line(&mut input).map_err(|e| {
+    let input = line.map_err(|e| {
         hermes_core::ToolError::ExecutionFailed(format!("clarify read failed: {e}"))
     })?;
 
@@ -1307,14 +1302,13 @@ mod tests {
         write_clarify_prompt("q", &choices, &mut sink).expect("prompt write succeeds");
         let prompt_text = String::from_utf8(sink).expect("utf8 prompt");
         assert!(prompt_text.contains("[clarify] choices:") && prompt_text.contains("1. alpha"));
-        let mut bad_utf8 = std::io::Cursor::new(b"\xff\n".as_slice());
-        let read_err = read_clarify_answer(&[], &mut bad_utf8)
+        let bad_utf8 = std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8");
+        let read_err = read_clarify_answer(&[], Err(bad_utf8))
             .unwrap_err()
             .to_string();
         assert!(read_err.contains("clarify read failed"), "{read_err}");
-        let mut ok_input = std::io::Cursor::new(b"1\n".as_slice());
         assert_eq!(
-            read_clarify_answer(&choices, &mut ok_input).expect("read choice"),
+            read_clarify_answer(&choices, Ok("1\n".into())).expect("read choice"),
             "alpha"
         );
 

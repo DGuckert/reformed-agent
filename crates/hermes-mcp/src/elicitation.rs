@@ -22,8 +22,10 @@ pub use format::TextFormat;
 pub(crate) use schema::parse_request;
 
 /// How long a person has to answer before the request is cancelled. It is
-/// shorter than the default `tools/call` timeout, so a server still hears
-/// `cancel` within the call that asked.
+/// shorter than the default `tools/call` timeout of 300 seconds, so a server
+/// still hears `cancel` within the call that asked; with
+/// `HERMES_MCP_CALL_TIMEOUT_SECS` at 120 or lower, the call can time out
+/// first.
 pub const ELICITATION_TIMEOUT_SECS: u64 = 120;
 
 /// Asks a person to answer one request. Install one only where a person can

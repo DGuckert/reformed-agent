@@ -39,6 +39,7 @@ pub(crate) mod source_tree;
 pub mod systems;
 pub mod teams_pipeline_cli;
 pub mod terminal_backend;
+pub(crate) mod terminal_input;
 pub mod theme;
 pub mod tool_preview;
 pub mod tui;

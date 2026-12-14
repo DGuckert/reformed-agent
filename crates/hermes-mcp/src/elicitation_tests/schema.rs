@@ -1,8 +1,7 @@
 use super::*;
 
-#[test]
-fn a_restricted_schema_becomes_typed_fields() {
-    let request = parse_request(
+fn booking() -> ElicitationRequest {
+    parse_request(
         "notes",
         &json!({
             "message": "Book\u{202E} a table",
@@ -27,18 +26,22 @@ fn a_restricted_schema_becomes_typed_fields() {
             }
         }),
     )
-    .expect("valid request");
+    .expect("valid request")
+}
 
+fn by_name(name: &str) -> ElicitationField {
+    booking()
+        .fields
+        .into_iter()
+        .find(|field| field.name == name)
+        .expect("field")
+}
+
+#[test]
+fn a_restricted_schema_becomes_typed_fields() {
+    let request = booking();
     assert_eq!(request.server_name, "notes");
     assert_eq!(request.message, "Book a table");
-    let by_name = |name: &str| {
-        request
-            .fields
-            .iter()
-            .find(|field| field.name == name)
-            .expect("field")
-            .clone()
-    };
     assert_eq!(
         by_name("name"),
         ElicitationField {
@@ -65,6 +68,13 @@ fn a_restricted_schema_becomes_typed_fields() {
             ..
         }
     ));
+    assert_eq!(by_name("name").label(), "Your name");
+    assert_eq!(by_name("seats").label(), "seats");
+    assert!(request_without_fields().fields.is_empty());
+}
+
+#[test]
+fn numbers_and_booleans_keep_their_limits() {
     assert_eq!(
         by_name("seats").kind,
         FieldKind::Number {
@@ -83,6 +93,10 @@ fn a_restricted_schema_becomes_typed_fields() {
         }
     );
     assert_eq!(by_name("outside").kind, FieldKind::Boolean);
+}
+
+#[test]
+fn choices_keep_their_values_and_labels() {
     assert_eq!(
         by_name("size").kind,
         FieldKind::Choice(vec![option("s", "Small"), option("l", "Large")])
@@ -107,11 +121,6 @@ fn a_restricted_schema_becomes_typed_fields() {
             max_items: None,
         }
     );
-    assert_eq!(by_name("name").label(), "Your name");
-    assert_eq!(by_name("seats").label(), "seats");
-
-    let empty = request_without_fields();
-    assert!(empty.fields.is_empty());
 }
 
 #[test]
@@ -151,13 +160,14 @@ fn requests_outside_the_restricted_form_are_refused() {
     );
 }
 
+fn refused(spec: Value, expected: &str) {
+    let err = one_field(spec).expect_err(expected);
+    assert!(err.contains(expected), "{err} should mention {expected}");
+    assert!(err.starts_with("property 'value'"), "{err}");
+}
+
 #[test]
 fn fields_outside_the_restricted_form_are_refused() {
-    let refused = |spec: Value, expected: &str| {
-        let err = one_field(spec).expect_err(expected);
-        assert!(err.contains(expected), "{err} should mention {expected}");
-        assert!(err.starts_with("property 'value'"), "{err}");
-    };
     refused(json!(1), "must be a schema object");
     refused(json!({"type": "string", "title": 5}), "title must be text");
     refused(
@@ -201,6 +211,10 @@ fn fields_outside_the_restricted_form_are_refused() {
         json!({"type": "number", "multipleOf": 2}),
         "uses 'multipleOf'",
     );
+}
+
+#[test]
+fn number_and_array_fields_outside_the_restricted_form_are_refused() {
     refused(
         json!({"type": "integer", "minimum": "1"}),
         "minimum must be a number",
@@ -243,6 +257,10 @@ fn fields_outside_the_restricted_form_are_refused() {
         json!({"type": "string", "enum": ["a", "b"], "enumNames": ["A"]}),
         "enumNames must name each enum value",
     );
+}
+
+#[test]
+fn choice_fields_outside_the_restricted_form_are_refused() {
     refused(
         json!({"type": "string", "enum": ["a"], "enumNames": "A"}),
         "enumNames must name each enum value",
@@ -323,6 +341,9 @@ fn fields_that_look_like_secrets_are_refused() {
     }
     let err = one_field(json!({"type": "string", "title": "Your password"})).unwrap_err();
     assert!(err.contains("looks like a secret"), "{err}");
+    let err = one_field(json!({"type": "string", "description": "Your API key"})).unwrap_err();
+    assert!(err.contains("looks like a secret"), "{err}");
+    assert!(one_field(json!({"type": "string", "description": "Your keyboard layout"})).is_ok());
     let err = one_field(json!({"type": "string", "format": "password"})).unwrap_err();
     assert!(err.contains("looks like a secret"), "{err}");
 }

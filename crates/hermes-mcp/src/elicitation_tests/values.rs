@@ -36,6 +36,15 @@ fn text_formats_follow_the_specification() {
         (TextFormat::Date, "2026-01-0a", false),
         (TextFormat::Date, "2026-01-011", false),
         (TextFormat::Date, "２０２6-01-01", false),
+    ];
+    for (format, text, expected) in cases {
+        assert_eq!(format.matches(text), expected, "{} {text}", format.name());
+    }
+}
+
+#[test]
+fn dates_and_times_follow_the_specification() {
+    let cases = [
         (TextFormat::DateTime, "2026-12-14T09:30:00Z", true),
         (TextFormat::DateTime, "2026-12-14t09:30:00z", true),
         (TextFormat::DateTime, "2026-12-14T09:30:00.125+10:00", true),
@@ -111,7 +120,10 @@ fn values_are_checked_against_their_field() {
     let budget = field(json!({"type": "number", "minimum": 0.5}));
     assert!(budget.check(&json!(0.5)).is_ok());
     assert!(budget.check(&json!(2.25)).is_ok());
+}
 
+#[test]
+fn booleans_and_choices_are_checked_against_their_field() {
     let outside = field(json!({"type": "boolean"}));
     assert!(outside.check(&json!(true)).is_ok());
     assert_eq!(

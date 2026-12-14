@@ -56,60 +56,163 @@ fn options_of(
     titled: &str,
     what: &str,
 ) -> Result<Vec<ChoiceOption>, String> {
-    let options = if let Some(values) = map.get("enum") {
-        let values = values
-            .as_array()
-            .ok_or_else(|| format!("{what}.enum must be a list"))?;
-        let names = match map.get("enumNames") {
-            None => None,
-            Some(Value::Array(names)) if names.len() == values.len() => Some(names),
-            Some(_) => return Err(format!("{what}.enumNames must name each enum value")),
-        };
-        values
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let value = value
-                    .as_str()
-                    .ok_or_else(|| format!("{what}.enum values must be text"))?;
-                let label = match names {
-                    Some(names) => names[i]
-                        .as_str()
-                        .ok_or_else(|| format!("{what}.enumNames must be text"))?,
-                    None => value,
-                };
-                Ok(ChoiceOption {
-                    value: value.to_string(),
-                    label: sanitize_model_text(label),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?
-    } else {
-        map.get(titled)
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("{what}.{titled} must be a list"))?
-            .iter()
-            .map(|choice| {
-                let choice = choice
-                    .as_object()
-                    .ok_or_else(|| format!("{what}.{titled} entries must be objects"))?;
-                check_keys(choice, &["const"], &format!("{what}.{titled}"))?;
-                let value = choice
-                    .get("const")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| format!("{what}.{titled} entries need a text const"))?;
-                let label = text_of(choice, "title", what)?;
-                Ok(ChoiceOption {
-                    value: value.to_string(),
-                    label: label.unwrap_or_else(|| sanitize_model_text(value)),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?
+    let options = match map.get("enum") {
+        Some(values) => enum_options(map, values, what)?,
+        None => titled_options(map, titled, what)?,
     };
     if options.is_empty() {
         return Err(format!("{what} offers no choices"));
     }
     Ok(options)
+}
+
+fn enum_options(
+    map: &Map<String, Value>,
+    values: &Value,
+    what: &str,
+) -> Result<Vec<ChoiceOption>, String> {
+    let values = values
+        .as_array()
+        .ok_or_else(|| format!("{what}.enum must be a list"))?;
+    let names = match map.get("enumNames") {
+        None => None,
+        Some(Value::Array(names)) if names.len() == values.len() => Some(names),
+        Some(_) => return Err(format!("{what}.enumNames must name each enum value")),
+    };
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let value = value
+                .as_str()
+                .ok_or_else(|| format!("{what}.enum values must be text"))?;
+            let label = match names {
+                Some(names) => names[i]
+                    .as_str()
+                    .ok_or_else(|| format!("{what}.enumNames must be text"))?,
+                None => value,
+            };
+            Ok(ChoiceOption {
+                value: value.to_string(),
+                label: sanitize_model_text(label),
+            })
+        })
+        .collect()
+}
+
+fn titled_options(
+    map: &Map<String, Value>,
+    titled: &str,
+    what: &str,
+) -> Result<Vec<ChoiceOption>, String> {
+    map.get(titled)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{what}.{titled} must be a list"))?
+        .iter()
+        .map(|choice| {
+            let choice = choice
+                .as_object()
+                .ok_or_else(|| format!("{what}.{titled} entries must be objects"))?;
+            check_keys(choice, &["const"], &format!("{what}.{titled}"))?;
+            let value = choice
+                .get("const")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("{what}.{titled} entries need a text const"))?;
+            let label = text_of(choice, "title", what)?;
+            Ok(ChoiceOption {
+                value: value.to_string(),
+                label: label.unwrap_or_else(|| sanitize_model_text(value)),
+            })
+        })
+        .collect()
+}
+
+fn text_kind(spec: &Map<String, Value>, what: &str) -> Result<FieldKind, String> {
+    let format = match spec.get("format") {
+        None => None,
+        Some(format) => Some(
+            [
+                TextFormat::Email,
+                TextFormat::Uri,
+                TextFormat::Date,
+                TextFormat::DateTime,
+            ]
+            .into_iter()
+            .find(|known| format.as_str() == Some(known.name()))
+            .ok_or_else(|| format!("{what} has an unsupported format {format}"))?,
+        ),
+    };
+    let pattern = text_of(spec, "pattern", what)?;
+    if let Some(Err(err)) = pattern.as_deref().map(regex::Regex::new) {
+        return Err(format!("{what} has an unusable pattern: {err}"));
+    }
+    Ok(FieldKind::Text {
+        min_length: count_of(spec, "minLength", what)?,
+        max_length: count_of(spec, "maxLength", what)?,
+        format,
+        pattern,
+    })
+}
+
+fn string_kind(spec: &Map<String, Value>, what: &str) -> Result<FieldKind, String> {
+    check_keys(
+        spec,
+        &[
+            "minLength",
+            "maxLength",
+            "pattern",
+            "format",
+            "enum",
+            "enumNames",
+            "oneOf",
+        ],
+        what,
+    )?;
+    if spec.contains_key("enum") || spec.contains_key("oneOf") {
+        Ok(FieldKind::Choice(options_of(spec, "oneOf", what)?))
+    } else {
+        text_kind(spec, what)
+    }
+}
+
+fn array_kind(spec: &Map<String, Value>, what: &str) -> Result<FieldKind, String> {
+    check_keys(spec, &["items", "minItems", "maxItems"], what)?;
+    let items_what = format!("{what}.items");
+    let items = spec
+        .get("items")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{items_what} must be a schema object"))?;
+    check_keys(items, &["enum", "enumNames", "anyOf"], &items_what)?;
+    if items.get("type").is_some_and(|kind| kind != "string") {
+        return Err(format!("{items_what} must be text choices"));
+    }
+    Ok(FieldKind::MultiChoice {
+        options: options_of(items, "anyOf", &items_what)?,
+        min_items: count_of(spec, "minItems", what)?,
+        max_items: count_of(spec, "maxItems", what)?,
+    })
+}
+
+fn kind_of(spec: &Map<String, Value>, what: &str) -> Result<FieldKind, String> {
+    match spec.get("type").and_then(Value::as_str) {
+        Some("string") => string_kind(spec, what),
+        Some(kind @ ("number" | "integer")) => {
+            check_keys(spec, &["minimum", "maximum"], what)?;
+            Ok(FieldKind::Number {
+                integer: kind == "integer",
+                minimum: number_of(spec, "minimum", what)?,
+                maximum: number_of(spec, "maximum", what)?,
+            })
+        }
+        Some("boolean") => {
+            check_keys(spec, &[], what)?;
+            Ok(FieldKind::Boolean)
+        }
+        Some("array") => array_kind(spec, what),
+        _ => Err(format!(
+            "{what} must have type string, number, integer, boolean or array"
+        )),
+    }
 }
 
 fn parse_field(name: &str, spec: &Value, required: bool) -> Result<ElicitationField, String> {
@@ -118,100 +221,24 @@ fn parse_field(name: &str, spec: &Value, required: bool) -> Result<ElicitationFi
         .as_object()
         .ok_or_else(|| format!("{what} must be a schema object"))?;
     let title = text_of(spec, "title", &what)?;
-    if looks_secret(name)
-        || title.as_deref().is_some_and(looks_secret)
+    let description = text_of(spec, "description", &what)?;
+    if [Some(name), title.as_deref(), description.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(looks_secret)
         || spec.get("format").and_then(Value::as_str) == Some("password")
     {
         return Err(format!(
             "{what} looks like a secret; form elicitation must not ask for passwords, tokens or keys"
         ));
     }
-    let kind = match spec.get("type").and_then(Value::as_str) {
-        Some("string") => {
-            check_keys(
-                spec,
-                &[
-                    "minLength",
-                    "maxLength",
-                    "pattern",
-                    "format",
-                    "enum",
-                    "enumNames",
-                    "oneOf",
-                ],
-                &what,
-            )?;
-            if spec.contains_key("enum") || spec.contains_key("oneOf") {
-                FieldKind::Choice(options_of(spec, "oneOf", &what)?)
-            } else {
-                let format = match spec.get("format") {
-                    None => None,
-                    Some(format) => Some(
-                        [
-                            TextFormat::Email,
-                            TextFormat::Uri,
-                            TextFormat::Date,
-                            TextFormat::DateTime,
-                        ]
-                        .into_iter()
-                        .find(|known| format.as_str() == Some(known.name()))
-                        .ok_or_else(|| format!("{what} has an unsupported format {format}"))?,
-                    ),
-                };
-                let pattern = text_of(spec, "pattern", &what)?;
-                if let Some(Err(err)) = pattern.as_deref().map(regex::Regex::new) {
-                    return Err(format!("{what} has an unusable pattern: {err}"));
-                }
-                FieldKind::Text {
-                    min_length: count_of(spec, "minLength", &what)?,
-                    max_length: count_of(spec, "maxLength", &what)?,
-                    format,
-                    pattern,
-                }
-            }
-        }
-        Some(kind @ ("number" | "integer")) => {
-            check_keys(spec, &["minimum", "maximum"], &what)?;
-            FieldKind::Number {
-                integer: kind == "integer",
-                minimum: number_of(spec, "minimum", &what)?,
-                maximum: number_of(spec, "maximum", &what)?,
-            }
-        }
-        Some("boolean") => {
-            check_keys(spec, &[], &what)?;
-            FieldKind::Boolean
-        }
-        Some("array") => {
-            check_keys(spec, &["items", "minItems", "maxItems"], &what)?;
-            let items_what = format!("{what}.items");
-            let items = spec
-                .get("items")
-                .and_then(Value::as_object)
-                .ok_or_else(|| format!("{items_what} must be a schema object"))?;
-            check_keys(items, &["enum", "enumNames", "anyOf"], &items_what)?;
-            if items.get("type").is_some_and(|kind| kind != "string") {
-                return Err(format!("{items_what} must be text choices"));
-            }
-            FieldKind::MultiChoice {
-                options: options_of(items, "anyOf", &items_what)?,
-                min_items: count_of(spec, "minItems", &what)?,
-                max_items: count_of(spec, "maxItems", &what)?,
-            }
-        }
-        _ => {
-            return Err(format!(
-                "{what} must have type string, number, integer, boolean or array"
-            ))
-        }
-    };
     let field = ElicitationField {
         name: name.to_string(),
         title,
-        description: text_of(spec, "description", &what)?,
+        description,
         required,
         default: spec.get("default").cloned(),
-        kind,
+        kind: kind_of(spec, &what)?,
     };
     if let Some(default) = &field.default {
         field
