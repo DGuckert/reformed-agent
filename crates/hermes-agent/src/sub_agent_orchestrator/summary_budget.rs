@@ -226,8 +226,11 @@ fn head_tail_with_footer(text: &str, len: usize, cap: usize, saved: &Path) -> St
     let path = saved.display();
     // A JSON string, so a quote or backslash in the path cannot break the call.
     let quoted = Value::from(path.to_string());
-    // read_file counts lines from 1; +2 is the line after the head's last.
-    let offset = head.matches('\n').count() + 2;
+    // read_file counts lines from 1. A head cut mid-line leaves the rest of
+    // that line omitted, so the offset stays on it; a head that shows its
+    // last line whole points to the next one.
+    let last_line_whole = text[head.len()..].starts_with('\n');
+    let offset = head.matches('\n').count() + 1 + usize::from(last_line_whole);
     format!(
         "{head}\n\n[... middle omitted — see footer ...]\n\n{tail}\n\
          {rule} [SUMMARY TRUNCATED] {rule}\n\
@@ -506,7 +509,56 @@ mod tests {
         let text = head_tail_with_footer(&"x".repeat(3_000), 3_000, 2_000, saved);
         assert!(text.contains(r#"Full subagent output saved to: /home/a"b\c/cache/pruned/x.txt"#));
         assert!(text
-            .contains(r#"read_file path="/home/a\"b\\c/cache/pruned/x.txt" offset=2 limit=200"#));
+            .contains(r#"read_file path="/home/a\"b\\c/cache/pruned/x.txt" offset=1 limit=200"#));
+    }
+
+    /// The line of `full` that the footer's `read_file` offset names.
+    fn advertised_line<'a>(summary: &str, full: &'a str) -> &'a str {
+        let offset = summary.split(" offset=").nth(1).unwrap();
+        let offset: usize = offset.split(' ').next().unwrap().parse().unwrap();
+        full.lines().nth(offset - 1).unwrap()
+    }
+
+    #[test]
+    fn a_head_cut_mid_line_points_the_offset_at_that_line() {
+        // One line: the omitted middle is on line 1, not after it.
+        let full = format!("{}MIDDLE_MARKER{}", "a".repeat(2_000), "b".repeat(1_000));
+        let text = head_tail_with_footer(&full, 3_013, 2_000, Path::new("/x"));
+        assert!(!text.contains("MIDDLE_MARKER"));
+        assert!(text.contains(" offset=1 limit=200"));
+        assert!(advertised_line(&text, &full).contains("MIDDLE_MARKER"));
+
+        // A short first line, then a cut inside the second: the snap would
+        // drop over half the head, so the head ends mid-line on line 2.
+        let full = format!(
+            "intro\n{}MIDDLE_MARKER{}",
+            "a".repeat(2_000),
+            "b".repeat(1_000)
+        );
+        let text = head_tail_with_footer(&full, 3_019, 2_000, Path::new("/x"));
+        assert!(!text.contains("MIDDLE_MARKER"));
+        assert!(text.contains(" offset=2 limit=200"));
+        assert!(advertised_line(&text, &full).contains("MIDDLE_MARKER"));
+    }
+
+    #[test]
+    fn a_head_ending_on_a_whole_line_points_the_offset_at_the_next() {
+        // The head budget (1,500 of 2,000) ends exactly at the first line break.
+        let full = format!("{}\nNEXT_MARKER{}", "a".repeat(1_500), "b".repeat(2_000));
+        let text = head_tail_with_footer(&full, 3_512, 2_000, Path::new("/x"));
+        assert!(text.starts_with(&format!("{}\n\n[... middle", "a".repeat(1_500))));
+        assert!(!text.contains("NEXT_MARKER"));
+        assert!(text.contains(" offset=2 limit=200"));
+        assert!(advertised_line(&text, &full).starts_with("NEXT_MARKER"));
+
+        // A head snapped back to a line break shows 3 whole lines of 4.
+        let line = "c".repeat(399);
+        let full = format!("{line}\n{line}\n{line}\nSNAP_MARKER{}", "d".repeat(3_000));
+        let text = head_tail_with_footer(&full, 4_211, 2_000, Path::new("/x"));
+        assert!(text.starts_with(&format!("{line}\n{line}\n{line}\n\n[... middle")));
+        assert!(!text.contains("SNAP_MARKER"));
+        assert!(text.contains(" offset=4 limit=200"));
+        assert!(advertised_line(&text, &full).starts_with("SNAP_MARKER"));
     }
 
     #[test]
