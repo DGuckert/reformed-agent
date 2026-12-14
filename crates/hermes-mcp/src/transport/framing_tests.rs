@@ -242,6 +242,15 @@ async fn the_server_sniffs_past_blank_lines_a_split_brace_and_a_bom() {
     assert_eq!(message["id"], 2);
 }
 
+#[test]
+fn fuzz_http_reply_messages_counts_parsed_messages() {
+    assert_eq!(
+        fuzz_http_reply_messages("data: {\"id\":1}\n\ndata: {\"id\":2}\n\n", true),
+        2
+    );
+    assert_eq!(fuzz_http_reply_messages("not json", false), 0);
+}
+
 #[cfg(unix)]
 mod processes {
     use super::*;
