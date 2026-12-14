@@ -26,6 +26,7 @@ pub struct ChatState {
     max_messages: usize,
     max_message_bytes: usize,
     active_assistant_id: Option<String>,
+    clipped_assistant_id: Option<String>,
     completed_admissions: VecDeque<String>,
     seen_admissions: VecDeque<String>,
     prior_admissions: VecDeque<String>,
@@ -69,6 +70,7 @@ impl ChatState {
             max_messages: max_messages.max(1),
             max_message_bytes: max_message_bytes.max(1),
             active_assistant_id: None,
+            clipped_assistant_id: None,
             completed_admissions: VecDeque::new(),
             seen_admissions: VecDeque::new(),
             prior_admissions: VecDeque::new(),
@@ -150,6 +152,39 @@ impl ChatState {
         format!("{}-{tag}-{:016x}", self.id_prefix, self.next_id)
     }
 
+    pub(crate) fn restore_sequence(&mut self, sequence: u64) {
+        self.last_seq = sequence;
+    }
+
+    pub(crate) fn mark_submit_failed(&mut self, reason: &str) {
+        self.last_error = Some(reason.into());
+        self.submit = SubmitState::Failed {
+            reason: reason.into(),
+        };
+    }
+
+    pub(crate) fn begin_replay(
+        &mut self,
+        run: u64,
+        session_id: String,
+        epoch: String,
+    ) -> ChatEffect {
+        let request_id = self.alloc_id("rpl");
+        self.lifecycle = SessionLifecycle::Replaying {
+            run,
+            session_id: session_id.clone(),
+            epoch: epoch.clone(),
+            request_id: request_id.clone(),
+        };
+        ChatEffect::ReplayEvents {
+            run,
+            session_id,
+            epoch,
+            last_seen: self.last_seq,
+            request_id,
+        }
+    }
+
     /// Handles a gateway connection for `run` with `epoch`.
     ///
     /// Enforces Invariants A (one active create), B (reconnect != create) and epoch invalidation.
@@ -185,20 +220,7 @@ impl ChatState {
                     run,
                     "Connection changed before reply was confirmed.".to_owned(),
                 );
-                let request_id = self.alloc_id("rpl");
-                self.lifecycle = SessionLifecycle::Replaying {
-                    run,
-                    session_id: session_id.clone(),
-                    epoch: epoch.clone(),
-                    request_id: request_id.clone(),
-                };
-                return Some(ChatEffect::ReplayEvents {
-                    run,
-                    session_id,
-                    epoch,
-                    last_seen: self.last_seq,
-                    request_id,
-                });
+                return Some(self.begin_replay(run, session_id, epoch));
             }
             self.invalidate_for_new_epoch();
         }
@@ -245,6 +267,7 @@ impl ChatState {
         self.replay_zero_progress_retried = false;
         self.transcript.clear();
         self.active_assistant_id = None;
+        self.clipped_assistant_id = None;
         self.completed_admissions.clear();
         self.seen_admissions.clear();
         self.prior_admissions.clear();
@@ -303,7 +326,16 @@ impl ChatState {
         self.mark_stale_run_submission_uncertain(0, reason);
     }
 
-    /// Applies the result of `session.create` only if `(run, epoch, request_id)` still owns it.
+    pub(crate) fn owns_open(&self, run: u64, epoch: &str, request_id: &str) -> bool {
+        matches!(
+            &self.lifecycle,
+            SessionLifecycle::CreatingSession {
+                run: r, epoch: e, request_id: rid,
+            } if *r == run && e == epoch && rid == request_id
+        )
+    }
+
+    /// Accepts an opened session only for the request that still owns it.
     pub fn on_session_created(
         &mut self,
         run: u64,
@@ -311,15 +343,7 @@ impl ChatState {
         request_id: &str,
         result: Result<String, String>,
     ) -> bool {
-        let owns = matches!(
-            &self.lifecycle,
-            SessionLifecycle::CreatingSession {
-                run: r,
-                epoch: e,
-                request_id: rid,
-            } if *r == run && e == epoch && rid == request_id
-        );
-        if !owns {
+        if !self.owns_open(run, epoch, request_id) {
             return false;
         }
         match result {

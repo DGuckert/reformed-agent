@@ -426,6 +426,11 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # This test builds the matching CLI for the real desktop close and reopen tests.
+          $env:REFORMED_TEST_REQUIRE_ENSURE_PROFILE = '1'
+          cargo llvm-cov --locked --no-report -p hermes-cli --test gateway_windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
           cargo llvm-cov --locked --no-fail-fast --no-report --features hermes-environments/docker `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p reformed-desktop
@@ -434,6 +439,7 @@ jobs:
             @{
               pkg = 'hermes-desktop-gateway'
               filters = @(
+                'local::windows::tests::',
                 'chat::images::',
                 'chat::model::tests_reload::',
                 'chat::pty',
@@ -492,6 +498,16 @@ jobs:
                 'configured_home_keeps_the_channel_cache_and_provider_discovery_local',
                 'a_start_takes_over_only_records_that_stopped_processes_left',
                 'windows_reaps_a_running_bridge_child'
+              )
+            },
+            @{
+              pkg = 'hermes-cli'
+              bin = 'reformed'
+              filters = @(
+                'gateway_pid_repair_tests',
+                'gateway_service_cov_tests',
+                'absent_streams_are_skipped_and_an_unusable_one_is_reported',
+                'windows_local_mode_off_'
               )
             },
             @{
@@ -574,7 +590,9 @@ jobs:
             # Some CLI and tool tests temporarily select a synthetic user profile.
             $features = @()
             if ($suite.features) { $features = @('--features', $suite.features) }
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features --lib -- --test-threads=1 @($suite.filters)
+            $target = @('--lib')
+            if ($suite.bin) { $target = @('--bin', $suite.bin) }
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
             $rc = $LASTEXITCODE
             $out | Write-Host
             if ($rc -ne 0) { exit $rc }

@@ -103,6 +103,19 @@ fn entrypoint_cli_probe() {
         .expect("join main probe thread");
 }
 
+#[test]
+fn the_runtime_threads_exit_code_or_panic_reaches_the_caller() {
+    assert_eq!(
+        format!("{:?}", join_main(std::thread::spawn(|| ExitCode::from(7)))),
+        format!("{:?}", ExitCode::from(7))
+    );
+    let panic = std::panic::catch_unwind(|| {
+        join_main(std::thread::spawn(|| std::panic::panic_any("runtime failed")))
+    })
+    .expect_err("the panic stops the caller");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"runtime failed"));
+}
+
 fn parse_command(args: &[&str]) -> CliCommand {
     <Cli as clap::Parser>::try_parse_from(std::iter::once("reformed").chain(args.iter().copied()))
         .expect("valid CLI arguments")

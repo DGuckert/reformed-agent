@@ -130,6 +130,60 @@ pub(super) fn settled(home: &Path) -> bool {
         .all(|(_, status, _)| status != "queued" && status != "started")
 }
 
+#[tokio::test]
+async fn a_failure_before_dispatch_publishes_its_receipt_with_the_final_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = Arc::new(Chat::new(GatewayConfig {
+        home_dir: Some(home.path().display().to_string()),
+        model: None,
+        ..GatewayConfig::default()
+    }));
+    chat.claim_admissions();
+    let (conn, mut events) = canonical(1);
+    let id = create(&chat, &conn).await;
+    let session = chat.lock_sessions()[&id].clone();
+    let reading = session.publication.lock().await;
+
+    let first = submit(&chat, &conn, &id, "U1", "s-1").await.unwrap();
+    let started = next_event(&mut events, "message.start").await;
+    assert_eq!(started["admission_id"], first["admission_id"]);
+    assert_eq!(
+        rows(home.path()),
+        [("s-1".into(), "started".into(), Some(1))]
+    );
+    let before = session.events_since(0);
+    assert!(before
+        .events
+        .iter()
+        .all(|e| e["type"] != "message.complete"));
+    drop(reading);
+
+    let complete = next_event(&mut events, "message.complete").await;
+    assert_eq!(complete["admission_id"], first["admission_id"]);
+    assert_eq!(complete["payload"]["status"], "error");
+    let snapshot = chat
+        .call(
+            &conn,
+            "session.resume",
+            json!({"session_id": id, "submission_id": "s-1"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["submission"]["admission_id"],
+        first["admission_id"]
+    );
+    assert_eq!(snapshot["submission"]["outcome"], "failed");
+    assert_eq!(snapshot["pending"], json!([]));
+    assert_eq!(
+        rows(home.path()),
+        [("s-1".into(), "failed".into(), Some(1))]
+    );
+    let after = session.events_since(before.latest_seq);
+    assert_eq!(snapshot["last_sequence"], after.latest_seq);
+    assert_eq!(after.events[0], complete);
+}
+
 /// The stock desktop resends a prompt with the same `submission_id` after a transport failure:
 /// it gets the first receipt back, as the admission now stands, and the prompt runs once.
 #[tokio::test]
@@ -148,16 +202,24 @@ async fn a_retried_submission_gets_its_receipt_and_runs_once() {
     eventually("the outcome is recorded", || settled(home.path())).await;
     let late = submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     assert_eq!(late["admission_id"], first["admission_id"], "{late}");
-    assert_eq!(
-        (
-            &late["status"],
-            &late["outcome"],
-            &late["execution_generation"]
-        ),
-        (&json!("terminal"), &json!("failed"), &json!(1)),
-        "{late}"
-    );
+    assert_eq!(late["status"], "terminal");
+    assert_eq!(late["outcome"], "failed");
+    assert_eq!(late["execution_generation"], 1);
 
+    let resume = |input: &str| {
+        chat.call(
+            &conn,
+            "session.resume",
+            json!({"session_id": session, "submission_id": input}),
+        )
+    };
+    let resumed = resume("s-1").await.unwrap();
+    assert_eq!(resumed["submission"]["admission_id"], first["admission_id"]);
+    assert_eq!(resumed["submission"]["input_id"], "s-1");
+    assert_eq!(resumed["submission"]["outcome"], "failed");
+    assert_eq!(resumed["pending"], json!([]));
+    let absent = resume("new-id").await.unwrap();
+    assert!(absent.get("submission").is_none());
     let other = submit(&chat, &conn, &session, "different", "s-1").await;
     assert!(
         other
@@ -476,7 +538,7 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
     };
     let cfg = super::defaults::TurnModelConfig::default();
     store.insert("s", &prompt(1), 1, Some(1), &cfg).unwrap();
-    store.set("a1", "completed", None).unwrap();
+    store.set("a1", "completed", None, None).unwrap();
     store.insert("s", &prompt(2), 2, None, &cfg).unwrap();
     advance(admissions::KEEP_SECONDS);
     store.prune().unwrap();

@@ -187,7 +187,7 @@ fn chat_status_banner(ui: &mut Ui, state: &mut AppState) {
         SubmitState::Uncertain { reason, .. } => {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
-                    "Submission outcome uncertain ({reason}). Reconnect to reconcile or dismiss to retry."
+                    "Outcome unknown. {reason} Dismiss only after checking the result."
                 ));
                 if button(ui, "Dismiss").clicked() {
                     state.actions.push(UiAction::ResolveUncertainty);

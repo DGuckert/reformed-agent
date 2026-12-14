@@ -193,8 +193,12 @@ struct Hub {
     admitted: u64,
     /// Turns started (the canonical wire's execution generation).
     generation: u64,
-    /// The running turn's admission, on the canonical wire.
     current: Option<Box<Admission>>,
+    /// The same reply used to save a partial turn on failure. Update it with
+    /// the event sequence so a resume never duplicates or misses a delta.
+    streamed: String,
+    /// The wire uses UTF-16 units for offsets.
+    units: usize,
     /// Wakes the running turn to stop it (`session.interrupt`): set when a prompt is taken for
     /// a turn, cleared as the turn ends, so a stop reaches only the turn running when it is
     /// sent.
@@ -205,6 +209,9 @@ struct Hub {
 
 pub(crate) struct LiveSession {
     hub: Mutex<Hub>,
+    /// A resume sees the state before a turn is saved or after its final event.
+    /// Never held whilst waiting for a model, a tool or a client.
+    pub(super) publication: tokio::sync::Mutex<()>,
     budget: Arc<Budget>,
     /// Images staged by `image.attach_bytes` for the next prompt.
     images: Mutex<Vec<StagedImage>>,
@@ -225,6 +232,7 @@ impl LiveSession {
     pub(super) fn new(budget: Arc<Budget>) -> Arc<Self> {
         let session = Arc::new(Self {
             hub: Mutex::default(),
+            publication: tokio::sync::Mutex::default(),
             budget: Arc::clone(&budget),
             images: Mutex::default(),
             defaults: Mutex::default(),
@@ -387,6 +395,14 @@ impl LiveSession {
             None => (None, None),
         };
         let mut hub = self.hub();
+        if params["type"] == "message.delta" {
+            if let Some(text) = params["payload"]["text"].as_str() {
+                let offset = hub.units;
+                hub.units += text.encode_utf16().count();
+                hub.streamed.push_str(text);
+                params["payload"]["offset"] = offset.into();
+            }
+        }
         hub.seq += 1;
         let seq = hub.seq;
         params["seq"] = seq.into();
@@ -433,7 +449,20 @@ impl LiveSession {
     /// The admissions waiting in `pending` (upstream's snapshot and `session.info` field): the
     /// running turn's when `running` is asked for, then each queued one in order.
     pub(super) fn pending(&self, session_id: &str, running: bool) -> Vec<Value> {
-        self.hub().pending(session_id, running)
+        self.hub().pending(session_id, running, None)
+    }
+
+    /// A failed transcript write may leave one copy in the bounded event
+    /// log. Read newest first and parse outside the hub lock.
+    pub(super) fn unsaved_reply(&self, admission: &str) -> Option<Value> {
+        let log = self.hub().log.clone();
+        log.into_iter().rev().find_map(|(_, text)| {
+            let mut event: Value = serde_json::from_str(&text).ok()?;
+            (event["type"] == "message.complete"
+                && event["admission_id"] == admission
+                && event["payload"]["status"] == "complete")
+                .then(|| event["payload"]["text"].take())
+        })
     }
 
     /// The logged events after `last_seen`.
@@ -468,9 +497,21 @@ impl LiveSession {
 
     /// [`Self::state`] and the running and queued admissions, taken together.
     pub(super) fn status(&self, session_id: &str) -> ((bool, u64, u64), Vec<Value>) {
+        self.resume_status(session_id, None)
+    }
+
+    pub(super) fn streamed_text(&self) -> String {
+        self.hub().streamed.clone()
+    }
+
+    pub(super) fn resume_status(
+        &self,
+        session_id: &str,
+        input_id: Option<&str>,
+    ) -> ((bool, u64, u64), Vec<Value>) {
         let hub = self.hub();
         let running = hub.busy && !hub.between_turns;
-        let pending = hub.pending(session_id, running);
+        let pending = hub.pending(session_id, running, input_id);
         ((running, hub.seq, hub.generation), pending)
     }
 
@@ -536,7 +577,7 @@ impl LiveSession {
     /// empty queue leaves the session idle.
     pub(super) fn next(&self, slot: &mut Option<OwnedSemaphorePermit>) -> Next {
         let mut hub = self.hub();
-        hub.current = None;
+        hub.clear_current();
         hub.stop = None;
         hub.between_turns = false;
         if hub.queue.is_empty() {
@@ -613,7 +654,7 @@ impl LiveSession {
     /// before the runner starts the next prompt says no turn runs.
     pub(super) fn end_turn(&self) {
         let mut hub = self.hub();
-        hub.current = None;
+        hub.clear_current();
         hub.stop = None;
         hub.between_turns = hub.busy;
     }
@@ -639,7 +680,7 @@ impl LiveSession {
         let mut hub = self.hub();
         hub.busy = false;
         hub.between_turns = false;
-        hub.current = None;
+        hub.clear_current();
         hub.stop = None;
         hub.queue.clear();
         release(&self.budget.queue, hub.queue_bytes);
@@ -662,11 +703,29 @@ impl Hub {
         self.evicted_through = self.seq;
     }
 
-    /// See [`LiveSession::pending`].
-    fn pending(&self, session_id: &str, running: bool) -> Vec<Value> {
+    fn clear_current(&mut self) {
+        self.current = None;
+        self.streamed = String::new();
+        self.units = 0;
+    }
+
+    /// See [`LiveSession::pending`]. Include the visible prefix only on a
+    /// matching resume, never in unrelated snapshots or every session.info.
+    fn pending(&self, session_id: &str, running: bool, input_id: Option<&str>) -> Vec<Value> {
         let unknown = self.unknown.iter().map(|a| a.row(session_id, "unknown"));
         let current = self.current.iter().filter(|_| running && self.busy);
-        let started = current.map(|admission| admission.row(session_id, "started"));
+        let started = current.map(|admission| {
+            let mut row = admission.row(session_id, "started");
+            if input_id.is_some() && input_id == admission.input_id.as_deref() {
+                // Match the native desktop's MAX_MESSAGE_BYTES.
+                let end = self.streamed.floor_char_boundary(512 * 1024);
+                row["streamed_text"] = self.streamed[..end].into();
+                if end < self.streamed.len() {
+                    row["streamed_truncated"] = true.into();
+                }
+            }
+            row
+        });
         let queued = self
             .queue
             .iter()
@@ -1003,6 +1062,98 @@ mod tests {
         let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
         assert!(matches!(live.next(&mut slot), Next::Run(..)));
         assert!(live.state().0, "the next turn runs");
+    }
+
+    #[test]
+    fn only_a_completed_reply_for_the_requested_admission_can_be_recovered() {
+        let live = session();
+        let publish = |kind: &str, id: &str, status: &str, text: &str| {
+            live.publish(
+                json!({"type": kind, "admission_id": id, "payload": {"status": status, "text": text}}),
+                None,
+            );
+        };
+        publish("message.complete", "a", "complete", "first");
+        publish("message.complete", "b", "complete", "second");
+        publish("message.complete", "a", "failed", "failure");
+        publish("message.delta", "a", "complete", "fragment");
+        assert_eq!(live.unsaved_reply("a"), Some(json!("first")));
+        assert_eq!(live.unsaved_reply("b"), Some(json!("second")));
+        assert_eq!(live.unsaved_reply("missing"), None);
+        for _ in 0..LOG_EVENTS {
+            live.publish(json!({"type":"session.info"}), None);
+        }
+        assert_eq!(live.unsaved_reply("a"), None);
+    }
+
+    fn session_with_two_submissions() -> (Arc<LiveSession>, Arc<tokio::sync::Semaphore>) {
+        let chat = crate::chat::Chat::new(hermes_config::GatewayConfig::default());
+        let live = session();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let slot = || Arc::clone(&slots).try_acquire_owned().ok();
+        live.publish(json!({"type": "message.complete"}), None);
+        for id in ["first", "next"] {
+            let mut queued = prompt(id);
+            queued.admission = Some(Box::new(Admission::new(
+                &chat,
+                id.into(),
+                Some(id.into()),
+                id.into(),
+            )));
+            assert!(live.admit(slot, queued, ok).is_ok());
+        }
+        (live, slots)
+    }
+
+    #[test]
+    fn a_resume_keeps_only_its_own_stream_even_after_event_eviction() {
+        let (live, slots) = session_with_two_submissions();
+        let delta = |text: &str| {
+            live.publish(
+                json!({"type":"message.delta","payload":{"text":text}}),
+                None,
+            );
+        };
+        delta("💡");
+        for _ in 0..LOG_EVENTS {
+            delta("a");
+        }
+        let replay = live.events_since(1);
+        assert!(replay.truncated);
+        assert_eq!(replay.events[0]["payload"]["offset"], 2);
+        let ((_, seq, _), pending) = live.resume_status("s", Some("first"));
+        assert_eq!(seq, replay.latest_seq);
+        assert_eq!(
+            pending[0]["streamed_text"],
+            format!("💡{}", "a".repeat(LOG_EVENTS))
+        );
+        assert!(pending[1].get("streamed_text").is_none());
+        assert!(live.pending("s", true)[0].get("streamed_text").is_none());
+        assert!(live.resume_status("s", Some("next")).1[0]
+            .get("streamed_text")
+            .is_none());
+        delta(&"a".repeat(512 * 1024 - LOG_EVENTS - 5));
+        delta("💡");
+        let (_, pending) = live.resume_status("s", Some("first"));
+        assert_eq!(
+            pending[0]["streamed_text"].as_str().unwrap().len(),
+            512 * 1024 - 1
+        );
+        assert_eq!(pending[0]["streamed_truncated"], true);
+        live.end_turn();
+        live.publish(json!({"type": "message.complete"}), None);
+        let mut slot = slots.try_acquire_owned().ok();
+        assert!(matches!(live.next(&mut slot), Next::Run(..)));
+        let (_, pending) = live.resume_status("s", Some("next"));
+        assert_eq!(pending[0]["admission_id"], "next");
+        assert_eq!(pending[0]["streamed_text"], "");
+        delta("new");
+        assert_eq!(
+            live.events_since(live.state().1 - 1).events[0]["payload"]["offset"],
+            0
+        );
+        live.abandon();
+        assert!(live.streamed_text().is_empty());
     }
 
     #[test]

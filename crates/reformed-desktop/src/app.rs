@@ -141,6 +141,7 @@ pub struct DesktopApp {
     last_confirmed_seq: u64,
     exit_after_first_frame: bool,
     reported: bool,
+    close_blocked: bool,
 }
 
 /// The window's size, title and event loop.
@@ -182,6 +183,7 @@ impl DesktopApp {
             last_confirmed_seq: 0,
             exit_after_first_frame,
             reported: false,
+            close_blocked: false,
         }
     }
 
@@ -286,7 +288,7 @@ impl DesktopApp {
         &mut self.state
     }
 
-    fn sync_from_bridge(&mut self) {
+    fn sync_from_bridge(&mut self, closing: bool) {
         while let Ok((request_id, outcome)) = self.verify_rx.try_recv() {
             self.state
                 .onboarding
@@ -299,7 +301,9 @@ impl DesktopApp {
             return;
         };
         self.state.engine_status = Some(bridge.status());
-        let snap = bridge.chat_snapshot();
+        let showing_chat =
+            !closing && self.state.screen == ui::Screen::Home && !self.state.onboarding.is_active();
+        let snap = bridge.chat_for_frame(showing_chat);
         if snap.confirmed_seq > self.last_confirmed_seq {
             self.last_confirmed_seq = snap.confirmed_seq;
             if snap.confirmed_prompt.as_deref() == Some(self.state.composer.as_str()) {
@@ -660,9 +664,36 @@ fn parse_proposal_detail_response(val: serde_json::Value) -> Result<ProposalDeta
 
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.sync_from_bridge();
+        let closing = ui.input(|input| input.viewport().close_requested());
+        self.sync_from_bridge(closing);
         ui::show(ui, &mut self.state);
         self.dispatch_actions();
+        if closing {
+            self.close_blocked = self
+                .bridge
+                .as_ref()
+                .is_some_and(|b| b.prepare_close().is_err());
+            if self.close_blocked {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        if self.close_blocked {
+            egui::Modal::new(ui.scope_id().with("interrupted_turn")).show(ui.ctx(), |ui| {
+                ui.heading("Could not save this session for reopening");
+                ui.label("A tool may already have run. Keep this window open to check the result or try closing again.");
+                if ui.button("Keep open").clicked() {
+                    self.close_blocked = false;
+                }
+                if ui.button("Close without saving").clicked() {
+                    self.close_blocked = false;
+                    if let Some(bridge) = &self.bridge {
+                        bridge.close_without_saving();
+                    }
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        }
         if self.exit_after_first_frame {
             // The window may draw again, or the pass be repeated, before the
             // close takes effect: ask every time, report once.

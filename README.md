@@ -124,6 +124,34 @@ chmod +x reformed-desktop-linux-x86_64.AppImage
 ./reformed-desktop-linux-x86_64.AppImage
 ```
 
+#### Keep a turn running after closing the window
+
+The desktop normally starts a private engine.
+Closing the window stops that engine. When you reopen the same profile, the
+app warns you about an interrupted turn. Check whether any tools ran before
+choosing **Dismiss**. The app does not resend the prompt.
+
+On first use, open the desktop without `--attach-gateway`, then close it.
+The desktop creates its profile folder if it is missing.
+
+To let a turn continue, start a shared gateway for an existing profile and
+open the desktop with `--attach-gateway`. On Windows, use matching builds of
+both executables. The v0.23.0 and v0.23.1 installers predate Windows attachment.
+
+```powershell
+$install = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
+& "$install\reformed.exe" gateway ensure --json
+if ($LASTEXITCODE -eq 0) {
+    & "$install\reformed-desktop.exe" --attach-gateway
+}
+```
+
+Reopen with the same option and profile. The window can rejoin a running
+turn or show its completed reply. Keep the gateway running until the result
+appears. If the gateway restarts, the app may have to report an unknown
+outcome. Check the gateway with `reformed gateway status` and stop it with
+`reformed gateway stop` when finished.
+
 ### Upgrading an existing install
 
 Before installing the renamed distribution, stop any running gateway with your
@@ -310,7 +338,20 @@ Gateway mode, in the foreground. Without chat platforms the gateway serves only 
 reformed gateway run
 ```
 
-On Linux and macOS, `gateway run` also serves [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/apps/desktop)'s local mode: the desktop starts and finds the local gateway, then chats over its session protocol (`hermes-gateway-v1`): new sessions, prompts with streamed replies and reopening a saved session. Turns run without tools, and a prompt sent whilst a turn runs is refused rather than queued. `gateway run` holds `gateway.lock` in the Hermes home, so a second `gateway run` for the same home exits at start-up. It listens on one 127.0.0.1 port, answers the desktop on `gateway.sock` (mode 0600) and writes `gateway_state.json`. SIGTERM stops it as Ctrl+C does. Upstream Hermes Desktop invokes `hermes gateway ensure --json`. To start the fork's gateway for its selected profile directly, run `reformed gateway ensure --json`. Local mode is off, with a warning, in a home too deep for a socket path or where `gateway.lock` cannot be locked safely (some network file systems). Creating, renaming and deleting profiles from the desktop is not served yet.
+On Windows, Linux and macOS, `reformed gateway run` also serves the local
+desktop over loopback. For an existing profile, run
+`reformed gateway ensure --json` to start the gateway if needed. It serves
+one profile and issues a fresh one-use ticket for each connection. See
+[how to keep a turn running](#keep-a-turn-running-after-closing-the-window).
+
+On Windows the control channel is a local named pipe. Use a local profile
+directory and run both programs under the same Windows sign-in and elevation.
+On Linux and macOS the gateway holds `gateway.lock`, answers on `gateway.sock`
+(mode 0600) and writes `gateway_state.json`. It warns and disables local mode
+if the socket path is too long or it cannot safely lock the home. SIGTERM
+stops it as Ctrl+C does. The local protocol also serves [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/apps/desktop)
+on Unix. Creating, renaming and deleting profiles from the desktop remains
+unsupported.
 
 Deep diagnostics bundle:
 
