@@ -1,5 +1,5 @@
 //! Source guard banning non-test production `std::env::set_var` and
-//! `std::env::remove_var` calls across `crates/`.
+//! `std::env::remove_var` calls (including aliased imports) across `crates/`.
 //!
 //! Production code must mutate runtime overrides via `hermes_core::runtime_env`
 //! instead of mutating the OS process environment in a multithreaded process.
@@ -59,10 +59,26 @@ fn production_rust_files(root: &Path) -> Vec<String> {
 }
 
 #[derive(Default)]
-struct LexState {
+struct ScanState {
+    in_line_comment: bool,
     block_comment_depth: u32,
     raw_string_hashes: Option<usize>,
     in_string: bool,
+    skip_pending: bool,
+    brace_depth: u32,
+}
+
+impl ScanState {
+    fn in_non_code(&self) -> bool {
+        self.in_line_comment
+            || self.block_comment_depth > 0
+            || self.raw_string_hashes.is_some()
+            || self.in_string
+    }
+
+    fn is_skipping(&self) -> bool {
+        self.skip_pending || self.brace_depth > 0
+    }
 }
 
 fn try_start_raw_string(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
@@ -79,140 +95,177 @@ fn try_start_raw_string(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
     (j < bytes.len() && bytes[j] == b'"').then_some((hashes, j + 1))
 }
 
-fn skip_char_literal(bytes: &[u8], i: usize) -> Option<usize> {
+fn char_literal_len(bytes: &[u8], i: usize) -> Option<usize> {
     if bytes[i] != b'\'' {
         return None;
     }
     if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-        return Some(i + 4);
+        return Some(4);
     }
     if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
-        return Some(i + 3);
+        return Some(3);
     }
     None
 }
 
-fn advance_multiline_state(bytes: &[u8], i: &mut usize, lex: &mut LexState) -> bool {
-    if let Some(hashes) = lex.raw_string_hashes {
+fn push_bytes(out: &mut Vec<u8>, slice: &[u8], blank: bool) {
+    for &b in slice {
+        out.push(if blank && b != b'\n' { b' ' } else { b });
+    }
+}
+
+fn step_non_code(bytes: &[u8], i: &mut usize, st: &mut ScanState, out: &mut Vec<u8>) -> bool {
+    if st.in_line_comment {
+        let b = bytes[*i];
+        if b == b'\n' {
+            st.in_line_comment = false;
+        }
+        out.push(if st.is_skipping() && b != b'\n' {
+            b' '
+        } else {
+            b
+        });
+        *i += 1;
+        return true;
+    }
+    if let Some(hashes) = st.raw_string_hashes {
         if bytes[*i] == b'"'
             && *i + hashes < bytes.len()
             && bytes[*i + 1..=*i + hashes].iter().all(|&b| b == b'#')
         {
-            lex.raw_string_hashes = None;
+            push_bytes(out, &bytes[*i..=*i + hashes], st.is_skipping());
+            st.raw_string_hashes = None;
             *i += 1 + hashes;
         } else {
+            push_bytes(out, &bytes[*i..=*i], st.is_skipping());
             *i += 1;
         }
         return true;
     }
-    if lex.in_string {
-        if bytes[*i] == b'\\' {
-            *i += 2;
-        } else if bytes[*i] == b'"' {
-            lex.in_string = false;
-            *i += 1;
+    if st.in_string {
+        let len = if bytes[*i] == b'\\' && *i + 1 < bytes.len() {
+            2
         } else {
-            *i += 1;
-        }
+            if bytes[*i] == b'"' {
+                st.in_string = false;
+            }
+            1
+        };
+        push_bytes(out, &bytes[*i..*i + len], st.is_skipping());
+        *i += len;
         return true;
     }
-    if lex.block_comment_depth > 0 {
-        if *i + 1 < bytes.len() && bytes[*i] == b'/' && bytes[*i + 1] == b'*' {
-            lex.block_comment_depth += 1;
-            *i += 2;
+    if st.block_comment_depth > 0 {
+        let len = if *i + 1 < bytes.len() && bytes[*i] == b'/' && bytes[*i + 1] == b'*' {
+            st.block_comment_depth += 1;
+            2
         } else if *i + 1 < bytes.len() && bytes[*i] == b'*' && bytes[*i + 1] == b'/' {
-            lex.block_comment_depth -= 1;
-            *i += 2;
+            st.block_comment_depth -= 1;
+            2
         } else {
-            *i += 1;
-        }
+            1
+        };
+        push_bytes(out, &bytes[*i..*i + len], st.is_skipping());
+        *i += len;
         return true;
     }
     false
 }
 
-/// Counts `{` / `}` braces on a single Rust source line while skipping
-/// line comments, block comments, string literals, multi-line raw strings, and char literals.
-fn count_code_braces(line: &str, lex: &mut LexState) -> (i32, i32) {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    let mut opens = 0i32;
-    let mut closes = 0i32;
-
-    while i < bytes.len() {
-        if advance_multiline_state(bytes, &mut i, lex) {
-            continue;
-        }
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            break;
-        }
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            lex.block_comment_depth += 1;
-            i += 2;
-            continue;
-        }
-        if let Some((hashes, next)) = try_start_raw_string(bytes, i) {
-            lex.raw_string_hashes = Some(hashes);
-            i = next;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            lex.in_string = true;
-            i += 1;
-            continue;
-        }
-        if let Some(next) = skip_char_literal(bytes, i) {
-            i = next;
-            continue;
-        }
-        match bytes[i] {
-            b'{' => opens += 1,
-            b'}' => closes += 1,
-            _ => {}
-        }
-        i += 1;
+fn enter_literal_or_comment(
+    bytes: &[u8],
+    i: &mut usize,
+    st: &mut ScanState,
+    out: &mut Vec<u8>,
+) -> bool {
+    if *i + 1 < bytes.len() && bytes[*i] == b'/' && bytes[*i + 1] == b'/' {
+        st.in_line_comment = true;
+        push_bytes(out, &bytes[*i..*i + 2], st.is_skipping());
+        *i += 2;
+        return true;
     }
-    (opens, closes)
+    if *i + 1 < bytes.len() && bytes[*i] == b'/' && bytes[*i + 1] == b'*' {
+        st.block_comment_depth = 1;
+        push_bytes(out, &bytes[*i..*i + 2], st.is_skipping());
+        *i += 2;
+        return true;
+    }
+    if let Some((hashes, next)) = try_start_raw_string(bytes, *i) {
+        st.raw_string_hashes = Some(hashes);
+        push_bytes(out, &bytes[*i..next], st.is_skipping());
+        *i = next;
+        return true;
+    }
+    if bytes[*i] == b'"' {
+        st.in_string = true;
+        push_bytes(out, &bytes[*i..=*i], st.is_skipping());
+        *i += 1;
+        return true;
+    }
+    if let Some(len) = char_literal_len(bytes, *i) {
+        push_bytes(out, &bytes[*i..*i + len], st.is_skipping());
+        *i += len;
+        return true;
+    }
+    false
 }
 
-/// Scans `text` for production `env::set_var` / `env::remove_var` calls,
-/// skipping only `#[cfg(test)]` items/blocks (string/comment/brace-depth aware)
-/// so production code after an inline `#[cfg(test)] mod tests { ... }` is still checked.
-fn find_mutations_in_source(path: &str, text: &str, pattern: &Regex) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut in_cfg_test = false;
-    let mut waiting_for_item = false;
-    let mut brace_depth: i32 = 0;
-    let mut lex = LexState::default();
+/// Blanks out `#[cfg(test)]` items/blocks byte-by-byte with `' '` while
+/// preserving `\n` (exact line numbers) and any production code on the same
+/// line after a test block's closing `}`.
+fn strip_cfg_test_blocks(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut st = ScanState::default();
+    let mut i = 0;
 
-    for (index, line) in text.lines().enumerate() {
+    while i < bytes.len() {
+        if st.in_non_code() && step_non_code(bytes, &mut i, &mut st, &mut out) {
+            continue;
+        }
+        if enter_literal_or_comment(bytes, &mut i, &mut st, &mut out) {
+            continue;
+        }
+        if !st.is_skipping() && bytes[i..].starts_with(b"#[cfg(test)]") {
+            st.skip_pending = true;
+            push_bytes(&mut out, &bytes[i..i + 12], true);
+            i += 12;
+            continue;
+        }
+        let b = bytes[i];
+        let blank_this = st.is_skipping();
+        if st.skip_pending {
+            if b == b'{' {
+                st.skip_pending = false;
+                st.brace_depth = 1;
+            } else if b == b';' {
+                st.skip_pending = false;
+            }
+        } else if st.brace_depth > 0 {
+            if b == b'{' {
+                st.brace_depth += 1;
+            } else if b == b'}' {
+                st.brace_depth -= 1;
+            }
+        }
+        out.push(if blank_this && b != b'\n' { b' ' } else { b });
+        i += 1;
+    }
+    String::from_utf8(out).expect("valid UTF-8")
+}
+
+fn mutation_pattern() -> Regex {
+    Regex::new(
+        r"(?:\b[A-Za-z_][A-Za-z0-9_]*\s*::\s*(?:set_var|remove_var)\s*\(|\buse\s+[^;]*\benv\s*::[^;]*\b(?:set_var|remove_var)\b)",
+    )
+    .unwrap()
+}
+
+fn find_mutations_in_source(path: &str, text: &str, pattern: &Regex) -> Vec<String> {
+    let stripped = strip_cfg_test_blocks(text);
+    let mut found = Vec::new();
+    for (index, line) in stripped.lines().enumerate() {
         let trimmed = line.trim();
-        let (opens, closes) = count_code_braces(line, &mut lex);
-        if !in_cfg_test && !waiting_for_item && trimmed.starts_with("#[cfg(test)]") {
-            waiting_for_item = true;
-            continue;
-        }
-        if waiting_for_item {
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-                continue;
-            }
-            if opens > 0 {
-                brace_depth = opens - closes;
-                waiting_for_item = false;
-                in_cfg_test = brace_depth > 0;
-            } else if trimmed.ends_with(';') {
-                waiting_for_item = false;
-            }
-            continue;
-        }
-        if in_cfg_test {
-            brace_depth += opens - closes;
-            if brace_depth <= 0 {
-                in_cfg_test = false;
-                brace_depth = 0;
-            }
-            continue;
-        }
         if trimmed.starts_with("//") {
             continue;
         }
@@ -224,7 +277,7 @@ fn find_mutations_in_source(path: &str, text: &str, pattern: &Regex) -> Vec<Stri
 }
 
 fn find_production_env_mutations(root: &Path, files: &[String]) -> Vec<String> {
-    let pattern = Regex::new(r"\b(?:std::)?env::(?:set_var|remove_var)\s*\(").unwrap();
+    let pattern = mutation_pattern();
     let mut found = Vec::new();
     for path in files {
         let bytes = match fs::read(root.join(path)) {
@@ -251,29 +304,32 @@ fn production_rust_uses_no_process_env_mutation() {
 }
 
 #[test]
-fn guard_catches_production_mutation_after_inline_cfg_test_with_brace_literals() {
-    let pattern = Regex::new(r"\b(?:std::)?env::(?:set_var|remove_var)\s*\(").unwrap();
+fn guard_catches_same_line_trailing_code_comment_semicolons_and_aliases() {
+    let pattern = mutation_pattern();
     let sample = r##"
 #[cfg(test)]
+// comment with ; must not clear skip_pending
 mod tests {
     const OPEN: &str = "{";
     const RAW: &str = r#"
         { multiline raw brace
     "#;
     const CH: char = '{';
-    // comment with {
-    /* block { comment */
-    #[test]
     fn allowed_in_test() {
         std::env::set_var("ALLOWED_IN_TEST", OPEN);
     }
-}
+} fn same_line_after() { std::env::set_var("SAME_LINE_PROD", "1"); }
 
-pub fn production_after_tests() {
-    std::env::set_var("FORBIDDEN_IN_PROD", "1");
+use std::env as process_env;
+use std::env::set_var as sv;
+pub fn aliased_prod() {
+    process_env::set_var("ALIASED_PROD", "1");
+    sv("IMPORTED_ALIAS", "1");
 }
 "##;
     let hits = find_mutations_in_source("sample.rs", sample, &pattern);
-    assert_eq!(hits.len(), 1, "expected exactly 1 hit: {hits:?}");
-    assert!(hits[0].contains("FORBIDDEN_IN_PROD"));
+    assert_eq!(hits.len(), 3, "expected 3 hits: {hits:?}");
+    assert!(hits.iter().any(|h| h.contains("SAME_LINE_PROD")));
+    assert!(hits.iter().any(|h| h.contains("set_var as sv")));
+    assert!(hits.iter().any(|h| h.contains("ALIASED_PROD")));
 }

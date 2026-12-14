@@ -8,20 +8,43 @@
 use std::collections::HashMap;
 use std::env::VarError;
 use std::ffi::{OsStr, OsString};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
-type OverrideMap = HashMap<OsString, Option<OsString>>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OverrideEntry {
+    value: Option<OsString>,
+    version: u64,
+}
+
+type OverrideMap = HashMap<OsString, OverrideEntry>;
 
 static OVERRIDES: OnceLock<RwLock<OverrideMap>> = OnceLock::new();
+static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
 
 fn store() -> &'static RwLock<OverrideMap> {
     OVERRIDES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+fn next_version() -> u64 {
+    NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
 fn normalize_key(key: &OsStr) -> OsString {
     #[cfg(windows)]
     {
-        key.to_string_lossy().to_ascii_uppercase().into()
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = key
+            .encode_wide()
+            .map(|u| {
+                if (u16::from(b'a')..=u16::from(b'z')).contains(&u) {
+                    u - 32
+                } else {
+                    u
+                }
+            })
+            .collect();
+        OsString::from_wide(&wide)
     }
     #[cfg(not(windows))]
     {
@@ -30,14 +53,14 @@ fn normalize_key(key: &OsStr) -> OsString {
 }
 
 /// Reads `key` from the in-process override store first, falling back to `std::env::var_os`.
-/// A tombstone (`Some(None)`) returns `None` even if the process environment has `key`.
+/// A tombstone (`None`) returns `None` even if the process environment has `key`.
 #[must_use]
 pub fn var_os(key: impl AsRef<OsStr>) -> Option<OsString> {
     let raw = key.as_ref();
     let norm = normalize_key(raw);
     let guard = store().read().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = guard.get(&norm) {
-        return entry.clone();
+        return entry.value.clone();
     }
     drop(guard);
     std::env::var_os(raw)
@@ -54,15 +77,23 @@ pub fn var(key: impl AsRef<OsStr>) -> Result<String, VarError> {
 /// Sets an in-process override for `key` without mutating the OS process environment.
 pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
     let norm = normalize_key(key.as_ref());
+    let entry = OverrideEntry {
+        value: Some(value.as_ref().to_os_string()),
+        version: next_version(),
+    };
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    guard.insert(norm, Some(value.as_ref().to_os_string()));
+    guard.insert(norm, entry);
 }
 
 /// Records a removal tombstone for `key` so subsequent [`var`] / [`var_os`] calls see it as absent.
 pub fn remove(key: impl AsRef<OsStr>) {
     let norm = normalize_key(key.as_ref());
+    let entry = OverrideEntry {
+        value: None,
+        version: next_version(),
+    };
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    guard.insert(norm, None);
+    guard.insert(norm, entry);
 }
 
 /// Clears any in-process override or tombstone for `key`, restoring pass-through to `std::env`.
@@ -79,7 +110,7 @@ pub fn set_if_blank(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> bool {
     let norm = normalize_key(raw);
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
     let current = match guard.get(&norm) {
-        Some(entry) => entry.clone(),
+        Some(entry) => entry.value.clone(),
         None => std::env::var_os(raw),
     };
     let is_blank = current
@@ -87,7 +118,13 @@ pub fn set_if_blank(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> bool {
         .and_then(OsStr::to_str)
         .is_none_or(|s| s.trim().is_empty());
     if is_blank {
-        guard.insert(norm, Some(value.as_ref().to_os_string()));
+        guard.insert(
+            norm,
+            OverrideEntry {
+                value: Some(value.as_ref().to_os_string()),
+                version: next_version(),
+            },
+        );
         true
     } else {
         false
@@ -105,13 +142,12 @@ pub fn snapshot_for_child(allowed_keys: &[&str]) -> Vec<(OsString, Option<OsStri
     for &key in allowed_keys {
         let norm = normalize_key(OsStr::new(key));
         if let Some(entry) = guard.get(&norm) {
-            out.push((OsString::from(key), entry.clone()));
+            out.push((OsString::from(key), entry.value.clone()));
         }
     }
     out
 }
 
-/// Applies allowlisted in-process overrides and tombstones to a child [`std::process::Command`].
 /// Atomically applies a batch of overrides and tombstones under a single write lock,
 /// preventing concurrent readers from observing a half-switched profile.
 pub fn apply_batch<I, K, V>(updates: I)
@@ -123,15 +159,22 @@ where
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
     for (key, value) in updates {
         let norm = normalize_key(key.as_ref());
-        guard.insert(norm, value.map(|v| v.as_ref().to_os_string()));
+        guard.insert(
+            norm,
+            OverrideEntry {
+                value: value.map(|v| v.as_ref().to_os_string()),
+                version: next_version(),
+            },
+        );
     }
 }
 
-/// RAII guard that sets an in-process override and restores the exact prior override
-/// state (value, tombstone, or pass-through) when dropped.
+/// RAII guard that sets an in-process override and restores the prior override
+/// state when dropped, provided no newer concurrent write superseded it.
 pub struct ScopedOverride {
     norm_key: OsString,
-    previous: Option<Option<OsString>>,
+    version: u64,
+    previous: Option<OverrideEntry>,
 }
 
 impl ScopedOverride {
@@ -139,15 +182,29 @@ impl ScopedOverride {
     #[must_use]
     pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         let norm_key = normalize_key(key.as_ref());
+        let version = next_version();
         let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-        let previous = guard.insert(norm_key.clone(), Some(value.as_ref().to_os_string()));
-        Self { norm_key, previous }
+        let previous = guard.insert(
+            norm_key.clone(),
+            OverrideEntry {
+                value: Some(value.as_ref().to_os_string()),
+                version,
+            },
+        );
+        Self {
+            norm_key,
+            version,
+            previous,
+        }
     }
 }
 
 impl Drop for ScopedOverride {
     fn drop(&mut self) {
         let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
+        if guard.get(&self.norm_key).map(|e| e.version) != Some(self.version) {
+            return;
+        }
         match self.previous.take() {
             Some(entry) => {
                 guard.insert(self.norm_key.clone(), entry);
@@ -159,7 +216,8 @@ impl Drop for ScopedOverride {
     }
 }
 
-/// Applies allowlisted in-process overrides and tombstones to a child [`std::process::Command`].
+/// Applies allowlisted in-process override deltas and tombstones onto a child
+/// [`std::process::Command`] without clearing inherited OS environment variables.
 pub fn apply_to_command(cmd: &mut std::process::Command, allowed_keys: &[&str]) {
     for (key, value) in snapshot_for_child(allowed_keys) {
         match value {
@@ -169,6 +227,19 @@ pub fn apply_to_command(cmd: &mut std::process::Command, allowed_keys: &[&str]) 
             None => {
                 cmd.env_remove(key);
             }
+        }
+    }
+}
+
+/// Clears the child [`std::process::Command`]'s inherited OS environment and
+/// populates strictly the keys listed in `allowed_keys` using [`var_os`]
+/// (honouring in-process overrides and tombstones so unlisted OS or runtime
+/// secrets are never inherited).
+pub fn apply_allowlisted_to_command(cmd: &mut std::process::Command, allowed_keys: &[&str]) {
+    cmd.env_clear();
+    for &key in allowed_keys {
+        if let Some(val) = var_os(key) {
+            cmd.env(key, val);
         }
     }
 }
@@ -206,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_for_child_enforces_explicit_allowlist_and_tombstones() {
+    fn snapshot_and_strict_allowlist_command_block_unlisted_os_and_runtime_secrets() {
         let allowed = "HERMES_RUNTIME_ENV_TEST_ALLOWED";
         let tomb = "HERMES_RUNTIME_ENV_TEST_TOMBSTONE";
         let secret = "HERMES_RUNTIME_ENV_TEST_SECRET_KEY";
@@ -223,12 +294,20 @@ mod tests {
             ]
         );
 
-        let mut cmd = std::process::Command::new("echo");
-        apply_to_command(&mut cmd, &[allowed, tomb]);
-        let envs: Vec<_> = cmd.get_envs().collect();
+        let mut delta_cmd = std::process::Command::new("echo");
+        apply_to_command(&mut delta_cmd, &[allowed, tomb]);
+        let envs: Vec<_> = delta_cmd.get_envs().collect();
         assert!(envs.contains(&(OsStr::new(allowed), Some(OsStr::new("1")))));
         assert!(envs.contains(&(OsStr::new(tomb), None)));
         assert!(!envs.iter().any(|(k, _)| *k == OsStr::new(secret)));
+
+        let mut strict_cmd = std::process::Command::new("echo");
+        apply_allowlisted_to_command(&mut strict_cmd, &[allowed, tomb]);
+        let strict_envs: Vec<_> = strict_cmd.get_envs().collect();
+        assert_eq!(
+            strict_envs,
+            vec![(OsStr::new(allowed), Some(OsStr::new("1")))]
+        );
 
         clear_override(allowed);
         clear_override(tomb);
@@ -253,7 +332,6 @@ mod tests {
         }
         assert!(var(key).is_ok());
 
-        // Verify poison-safe recovery on a dedicated RwLock matching store()'s pattern.
         let lock = RwLock::new(HashMap::<OsString, Option<OsString>>::new());
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut g = lock.write().unwrap();
@@ -270,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn scoped_override_and_atomic_batch_restore_prior_state() {
+    fn scoped_override_preserves_newer_concurrent_writes_and_batch_is_atomic() {
         let k1 = "HERMES_RUNTIME_ENV_TEST_SCOPED_1";
         let k2 = "HERMES_RUNTIME_ENV_TEST_SCOPED_2";
         clear_override(k1);
@@ -287,6 +365,13 @@ mod tests {
         }
         assert_eq!(var(k1), Err(VarError::NotPresent));
 
+        // Dropping an older ScopedOverride must NOT clobber a newer write.
+        {
+            let _older = ScopedOverride::set(k1, "older");
+            set(k1, "newer-concurrent-write");
+        }
+        assert_eq!(var(k1).as_deref(), Ok("newer-concurrent-write"));
+
         apply_batch([(k1, Some("profile-a")), (k2, Some("mode-a"))]);
         assert_eq!(var(k1).as_deref(), Ok("profile-a"));
         assert_eq!(var(k2).as_deref(), Ok("mode-a"));
@@ -297,5 +382,18 @@ mod tests {
 
         clear_override(k1);
         clear_override(k2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_normalize_key_preserves_unpaired_surrogates_without_lossy_collapse() {
+        use std::os::windows::ffi::OsStringExt;
+        let k_a = OsString::from_wide(&[0xD800, b'a' as u16]);
+        let k_b = OsString::from_wide(&[0xD801, b'a' as u16]);
+        assert_ne!(normalize_key(&k_a), normalize_key(&k_b));
+        assert_eq!(
+            normalize_key(&OsString::from_wide(&[0xD800, b'a' as u16])),
+            normalize_key(&OsString::from_wide(&[0xD800, b'A' as u16]))
+        );
     }
 }
