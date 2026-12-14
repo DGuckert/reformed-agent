@@ -3,7 +3,9 @@
 //! Ensures that tool output doesn't overwhelm the context window by
 //! truncating individual results and enforcing aggregate size limits.
 
-use hermes_core::{BudgetConfig, ToolResult};
+use std::collections::HashSet;
+
+use hermes_core::{BudgetConfig, ToolCall, ToolResult};
 
 /// Truncate a single result string to a UTF-8 boundary within `max_chars` bytes.
 ///
@@ -31,20 +33,57 @@ pub fn truncate_result(content: &str, max_chars: usize) -> String {
 /// `session_id` will see it, so a file read counts only if it survived these
 /// cuts whole.
 pub fn enforce_budget(results: &mut [ToolResult], budget: &BudgetConfig, session_id: Option<&str>) {
-    cut_to_budget(results, budget);
+    enforce_budget_with_exempt(results, budget, session_id, &HashSet::new());
+}
+
+/// Enforce budget on a batch of tool results while keeping `skill_view`
+/// results whole, matching `hermes -s` preloads, so a large skill neither
+/// truncates itself nor crowds out small sibling results.
+pub fn enforce_budget_for_calls(
+    results: &mut [ToolResult],
+    tool_calls: &[ToolCall],
+    budget: &BudgetConfig,
+    session_id: Option<&str>,
+) {
+    let exempt: HashSet<&str> = tool_calls
+        .iter()
+        .filter(|call| call.function.name == "skill_view")
+        .map(|call| call.id.as_str())
+        .collect();
+    enforce_budget_with_exempt(results, budget, session_id, &exempt);
+}
+
+fn enforce_budget_with_exempt(
+    results: &mut [ToolResult],
+    budget: &BudgetConfig,
+    session_id: Option<&str>,
+    exempt_call_ids: &HashSet<&str>,
+) {
+    cut_to_budget(results, budget, exempt_call_ids);
     for result in results.iter() {
         hermes_core::file_edit::settle_view(session_id, &result.tool_call_id, &result.content);
     }
 }
 
-fn cut_to_budget(results: &mut [ToolResult], budget: &BudgetConfig) {
-    // Step 1: Per-result truncation
+fn cut_to_budget(
+    results: &mut [ToolResult],
+    budget: &BudgetConfig,
+    exempt_call_ids: &HashSet<&str>,
+) {
+    // Step 1: Per-result truncation (exempt tools load whole)
     for result in results.iter_mut() {
+        if exempt_call_ids.contains(result.tool_call_id.as_str()) {
+            continue;
+        }
         result.content = truncate_result(&result.content, budget.max_result_size_chars);
     }
 
-    // Step 2: Aggregate truncation
-    let total_chars: usize = results.iter().map(|r| r.content.len()).sum();
+    // Step 2: Aggregate truncation across non-exempt results only
+    let total_chars: usize = results
+        .iter()
+        .filter(|r| !exempt_call_ids.contains(r.tool_call_id.as_str()))
+        .map(|r| r.content.len())
+        .sum();
     if total_chars <= budget.max_aggregate_chars {
         return;
     }
@@ -52,6 +91,9 @@ fn cut_to_budget(results: &mut [ToolResult], budget: &BudgetConfig) {
     let ratio = budget.max_aggregate_chars as f64 / total_chars as f64;
 
     for result in results.iter_mut() {
+        if exempt_call_ids.contains(result.tool_call_id.as_str()) {
+            continue;
+        }
         let target_len = ((result.content.len() as f64) * ratio) as usize;
         result.content = truncate_result(&result.content, target_len.max(200));
     }
@@ -175,5 +217,62 @@ mod tests {
     fn test_check_aggregate_budget_fail() {
         let results = vec![ToolResult::ok("1", "x".repeat(500))];
         assert!(!check_aggregate_budget(&results, 100));
+    }
+
+    fn make_call(id: &str, name: &str, arguments: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            function: hermes_core::FunctionCall {
+                name: name.into(),
+                arguments: arguments.into(),
+            },
+            extra_content: None,
+        }
+    }
+
+    #[test]
+    fn skill_view_loads_whole_without_spilling_small_siblings() {
+        let skill = "s".repeat(25_000);
+        let calls = vec![
+            make_call("sk", "skill_view", r#"{"name":"big"}"#),
+            make_call("ok", "terminal", r#"{"command":"echo ok"}"#),
+            make_call("b1", "terminal", r#"{"command":"cat a"}"#),
+            make_call("b2", "terminal", r#"{"command":"cat b"}"#),
+        ];
+        let mut results = vec![
+            ToolResult::ok("sk", skill.clone()),
+            ToolResult::ok("ok", "done"),
+            ToolResult::ok("b1", "x".repeat(600)),
+            ToolResult::ok("b2", "y".repeat(600)),
+        ];
+        let budget = BudgetConfig {
+            max_result_size_chars: 1_000,
+            max_aggregate_chars: 1_000,
+        };
+        enforce_budget_for_calls(&mut results, &calls, &budget, None);
+        assert_eq!(results[0].content, skill);
+        assert_eq!(results[1].content, "done");
+        assert!(results[2].content.contains("truncated"));
+        assert!(results[3].content.contains("truncated"));
+    }
+
+    #[test]
+    fn skill_view_alone_over_aggregate_leaves_small_sibling_untouched() {
+        let skill = "s".repeat(25_000);
+        let calls = vec![
+            make_call("sk", "skill_view", r#"{"name":"big"}"#),
+            make_call("ok", "terminal", r#"{"command":"echo ok"}"#),
+        ];
+        let mut results = vec![
+            ToolResult::ok("sk", skill.clone()),
+            ToolResult::ok("ok", "a".repeat(500)),
+        ];
+        let budget = BudgetConfig {
+            max_result_size_chars: 1_000,
+            max_aggregate_chars: 1_000,
+        };
+        enforce_budget_for_calls(&mut results, &calls, &budget, None);
+        assert_eq!(results[0].content, skill);
+        assert_eq!(results[1].content, "a".repeat(500));
     }
 }

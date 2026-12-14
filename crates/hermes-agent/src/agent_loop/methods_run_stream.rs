@@ -1296,8 +1296,9 @@ impl AgentLoop {
             self.notify_memory_writes(&tool_calls, &results);
             self.notify_delegations(&tool_calls, &results);
 
-            budget::enforce_budget(
+            budget::enforce_budget_for_calls(
                 &mut results,
+                &tool_calls,
                 &self.config.budget,
                 self.config.session_id.as_deref(),
             );

@@ -308,6 +308,9 @@ pub fn prune_tool_results(
                 .get(call_id)
                 .copied()
                 .unwrap_or((m.name.as_deref().unwrap_or("tool"), ""));
+            if name == "skill_view" {
+                return None;
+            }
             let chars = body.chars().count();
             let paging = if chars > PAGED_RESULT_CHARS {
                 "; read it in parts with offset and limit"

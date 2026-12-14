@@ -9,10 +9,12 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use hermes_core::types::Skill;
 use hermes_skills::SkillGuard;
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 // ---------------------------------------------------------------------------
 // Skill scaffolding extraction
@@ -128,8 +130,52 @@ pub fn parse_frontmatter(content: &str) -> (SkillFrontmatter, &str) {
     }
 }
 
-/// Minimal YAML frontmatter parser (no full YAML dependency needed).
+const FRONTMATTER_MEMO_MAX: usize = 2_048;
+
+static FRONTMATTER_MEMO: LazyLock<Mutex<HashMap<[u8; 32], SkillFrontmatter>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Drop all cached `SKILL.md` frontmatter parses (called on skill reload).
+pub fn clear_frontmatter_parse_memo() {
+    FRONTMATTER_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+fn insert_frontmatter_memo(
+    cache: &mut HashMap<[u8; 32], SkillFrontmatter>,
+    digest: [u8; 32],
+    fm: SkillFrontmatter,
+    max_entries: usize,
+) {
+    if cache.len() >= max_entries {
+        cache.clear();
+    }
+    cache.insert(digest, fm);
+}
+
+/// Minimal YAML frontmatter parser (no full YAML dependency needed),
+/// memoized by exact YAML block digest with cloned caller-isolated values.
 fn parse_yaml_frontmatter(yaml: &str) -> SkillFrontmatter {
+    let digest: [u8; 32] = Sha256::digest(yaml.as_bytes()).into();
+    {
+        let cache = FRONTMATTER_MEMO
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = cache.get(&digest) {
+            return hit.clone();
+        }
+    }
+    let fm = parse_yaml_frontmatter_uncached(yaml);
+    let mut cache = FRONTMATTER_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    insert_frontmatter_memo(&mut cache, digest, fm.clone(), FRONTMATTER_MEMO_MAX);
+    fm
+}
+
+fn parse_yaml_frontmatter_uncached(yaml: &str) -> SkillFrontmatter {
     let mut fm = SkillFrontmatter::default();
 
     for line in yaml.lines() {
@@ -251,6 +297,7 @@ impl SkillOrchestrator {
     /// Returns a reference to the updated commands map.
     pub fn scan_skill_commands(&mut self) -> &HashMap<String, SkillCommandInfo> {
         self.commands.clear();
+        clear_frontmatter_parse_memo();
 
         if !self.skills_dir.exists() {
             return &self.commands;
@@ -900,5 +947,38 @@ mod tests {
         let (_, loaded, missing) = orch.build_preloaded_skills_prompt(&["mutable".to_string()]);
         assert!(loaded.is_empty());
         assert_eq!(missing, vec!["mutable".to_string()]);
+    }
+
+    #[test]
+    fn frontmatter_parse_memo_reuses_exact_content_and_isolates_callers() {
+        clear_frontmatter_parse_memo();
+        let doc = "---\nname: memo-skill\ndescription: Original description\n---\nBody text\n";
+        let (mut first, body1) = parse_frontmatter(doc);
+        assert_eq!(first.name.as_deref(), Some("memo-skill"));
+        assert_eq!(first.description.as_deref(), Some("Original description"));
+        assert_eq!(body1, "Body text\n");
+
+        // Mutating the returned copy must not leak into subsequent memo hits.
+        first.description = Some("Mutated".to_string());
+        let (second, _) = parse_frontmatter(doc);
+        assert_eq!(second.description.as_deref(), Some("Original description"));
+
+        // Changed content misses the memo and parses fresh.
+        let updated = "---\nname: memo-skill\ndescription: Updated description\n---\nBody text\n";
+        let (third, _) = parse_frontmatter(updated);
+        assert_eq!(third.description.as_deref(), Some("Updated description"));
+
+        clear_frontmatter_parse_memo();
+        let (after_clear, _) = parse_frontmatter(doc);
+        assert_eq!(
+            after_clear.description.as_deref(),
+            Some("Original description")
+        );
+
+        let mut bounded = HashMap::new();
+        insert_frontmatter_memo(&mut bounded, [1u8; 32], after_clear.clone(), 1);
+        insert_frontmatter_memo(&mut bounded, [2u8; 32], after_clear, 1);
+        assert_eq!(bounded.len(), 1);
+        assert!(bounded.contains_key(&[2u8; 32]));
     }
 }

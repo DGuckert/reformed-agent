@@ -479,3 +479,24 @@ fn archive_edge_cases_cover_shallow_path_and_exhausted_attempts() {
     let dir = tempfile::tempdir().unwrap();
     assert!(write_archive_attempts(dir.path(), "s", "tool", "call", "body", 0).is_none());
 }
+
+#[test]
+fn skill_view_results_are_exempt_from_pruning() {
+    let home = tempfile::tempdir().unwrap();
+    let archive_dir = home.path().join(PRUNED_SUBDIR);
+    let big_skill = "rulebook line\n".repeat(1_000);
+    let mut messages = vec![
+        Message::tool_result_with_name("c_skill", "skill_view", big_skill.clone()),
+        Message::tool_result_with_name("c_term", "terminal", "x".repeat(MIN_RESULT_CHARS + 500)),
+    ];
+    for i in 0..PROTECT_LAST_N {
+        messages.push(Message::user(format!("turn {i}")));
+    }
+    let turn_start = messages.len();
+    let outcome = prune_tool_results(&mut messages, turn_start, &archive_dir, "s-skill", 1);
+    assert_eq!(outcome.pruned, 1);
+    assert_eq!(messages[0].content.as_deref(), Some(big_skill.as_str()));
+    assert!(has_archive_pointer(
+        messages[1].content.as_deref().unwrap_or("")
+    ));
+}
