@@ -840,6 +840,27 @@ fn headers_include_agent_and_bearer_key() {
 }
 
 #[test]
+fn viking_headers_ignores_invalid_header_values_without_panicking() {
+    let st = VikingState {
+        client: Client::new(),
+        endpoint: DEFAULT_ENDPOINT.to_string(),
+        api_key: "bad\r\nkey".to_string(),
+        account: "acct\nnewline".to_string(),
+        user: "valid-user".to_string(),
+        agent: "valid-agent".to_string(),
+        session_id: "session".to_string(),
+        turn_count: 0,
+    };
+    let headers = viking_headers(&st);
+    assert_eq!(headers["content-type"], "application/json");
+    assert!(!headers.contains_key("x-openviking-account"));
+    assert_eq!(headers["x-openviking-user"], "valid-user");
+    assert_eq!(headers["x-openviking-agent"], "valid-agent");
+    assert!(!headers.contains_key("x-api-key"));
+    assert!(!headers.contains_key("authorization"));
+}
+
+#[test]
 fn content_write_body_uses_user_scoped_create_uri() {
     let st = VikingState {
         client: Client::new(),

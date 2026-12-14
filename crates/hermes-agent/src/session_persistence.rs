@@ -871,9 +871,10 @@ impl SessionPersistence {
 
     /// Ensure the SQLite database and tables exist.
     fn ensure_db_inner(&self) -> Result<(), AgentError> {
-        let parent = self.db_path.parent().expect("sessions db path has parent");
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
+        if let Some(parent) = self.db_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
+        }
 
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
@@ -1213,7 +1214,7 @@ impl SessionPersistence {
             })
         });
         // Committed batches stay deleted whatever happened later, so their caches go too.
-        let home = self.sessions_dir.parent().expect("sessions dir has parent");
+        let home = self.sessions_dir.parent().unwrap_or(&self.sessions_dir);
         let archives = home.join(crate::context::tool_result_prune::PRUNED_SUBDIR);
         for sid in &deleted {
             crate::context::cache_keep_alive::forget(sid);

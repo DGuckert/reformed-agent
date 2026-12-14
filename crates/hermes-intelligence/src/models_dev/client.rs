@@ -163,7 +163,7 @@ impl ModelsDevClient {
             Ok(resp) => {
                 if resp.status().is_success() {
                     match resp.json::<Value>().await {
-                        Ok(v) if v.is_object() && !v.as_object().unwrap().is_empty() => {
+                        Ok(v) if v.as_object().is_some_and(|obj| !obj.is_empty()) => {
                             let mut state = self.state.write().expect("cache lock poisoned");
                             state.data = v.clone();
                             let now = Instant::now();

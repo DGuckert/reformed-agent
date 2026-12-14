@@ -433,21 +433,16 @@ pub(crate) fn compute_top_sessions(sessions: &[SessionRow]) -> Vec<TopSessionRow
     }
 
     // Longest by duration.
-    let with_duration: Vec<&SessionRow> = sessions
+    if let Some((longest, start, dur)) = sessions
         .iter()
-        .filter(|s| s.started_at.is_some() && s.ended_at.is_some())
-        .collect();
-    if let Some(longest) = with_duration.iter().max_by(|a, b| {
-        let da = a.ended_at.unwrap() - a.started_at.unwrap();
-        let db = b.ended_at.unwrap() - b.started_at.unwrap();
-        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-    }) {
-        let dur = longest.ended_at.unwrap() - longest.started_at.unwrap();
+        .filter_map(|s| Some((s, s.started_at?, s.ended_at? - s.started_at?)))
+        .max_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+    {
         top.push(TopSessionRow {
             label: "Longest session".into(),
             session_id: short_id(&longest.id),
             value: crate::usage_pricing::format_duration_compact(dur),
-            date: format_short_date(longest.started_at.unwrap()),
+            date: format_short_date(start),
         });
     }
 

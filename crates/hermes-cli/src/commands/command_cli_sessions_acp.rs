@@ -1627,8 +1627,11 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 if has_token { "present" } else { "missing" }
             );
 
-            if has_token {
-                let token = wa_cfg.get("access_token").unwrap().as_str().unwrap();
+            if let Some(token) = wa_cfg
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 let url = format!("https://graph.facebook.com/v21.0/{}/messages", phone_id);
                 print!("  API Connectivity: ");
                 let connectivity = reqwest::Client::new()

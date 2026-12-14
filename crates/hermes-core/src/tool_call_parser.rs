@@ -197,15 +197,28 @@ impl ToolCallParser for HermesToolCallParser {
         let tool_use_name_re = Regex::new(r#"(?s)<name>\s*([^<]+?)\s*</name>"#).unwrap();
 
         for fc_caps in func_calls_re.captures_iter(content) {
-            let block = fc_caps.get(1).unwrap().as_str();
+            let block = fc_caps.get(1).map(|m| m.as_str()).unwrap_or_default();
             for inv_caps in invoke_re.captures_iter(block) {
-                let name = inv_caps.get(1).unwrap().as_str().to_string();
-                let params_block = inv_caps.get(2).unwrap().as_str();
+                let name = inv_caps
+                    .get(1)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let params_block = inv_caps.get(2).map(|m| m.as_str()).unwrap_or_default();
 
                 let mut args = serde_json::Map::new();
                 for param_caps in param_re.captures_iter(params_block) {
-                    let pname = param_caps.get(1).unwrap().as_str().to_string();
-                    let pval = param_caps.get(2).unwrap().as_str().trim().to_string();
+                    let pname = param_caps
+                        .get(1)
+                        .map(|m| m.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let pval = param_caps
+                        .get(2)
+                        .map(|m| m.as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
                     let val: serde_json::Value =
                         serde_json::from_str(&pval).unwrap_or(serde_json::Value::String(pval));
                     args.insert(pname, val);
@@ -224,11 +237,19 @@ impl ToolCallParser for HermesToolCallParser {
 
         if calls.is_empty() {
             for call_caps in tool_call_re.captures_iter(content) {
-                let name = call_caps.get(1).unwrap().as_str().to_string();
-                let args_block = call_caps.get(2).unwrap().as_str();
+                let name = call_caps
+                    .get(1)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let args_block = call_caps.get(2).map(|m| m.as_str()).unwrap_or_default();
                 let mut args = serde_json::Map::new();
                 if let Some(arguments_caps) = arguments_re.captures(args_block) {
-                    let raw_value = arguments_caps.get(1).unwrap().as_str().trim();
+                    let raw_value = arguments_caps
+                        .get(1)
+                        .map(|m| m.as_str())
+                        .unwrap_or_default()
+                        .trim();
                     let parsed_value = serde_json::from_str(raw_value)
                         .unwrap_or_else(|_| serde_json::Value::String(raw_value.to_string()));
                     let arguments = if let serde_json::Value::Object(map) = parsed_value {
@@ -249,8 +270,16 @@ impl ToolCallParser for HermesToolCallParser {
                     continue;
                 }
                 for arg_caps in argument_re.captures_iter(args_block) {
-                    let arg_name = arg_caps.get(1).unwrap().as_str().to_string();
-                    let raw_value = arg_caps.get(2).unwrap().as_str().trim();
+                    let arg_name = arg_caps
+                        .get(1)
+                        .map(|m| m.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let raw_value = arg_caps
+                        .get(2)
+                        .map(|m| m.as_str())
+                        .unwrap_or_default()
+                        .trim();
                     let parsed = serde_json::from_str(raw_value)
                         .unwrap_or_else(|_| serde_json::Value::String(raw_value.to_string()));
                     args.insert(arg_name, parsed);
@@ -268,16 +297,25 @@ impl ToolCallParser for HermesToolCallParser {
 
         if calls.is_empty() {
             for use_caps in tool_use_re.captures_iter(content) {
-                let block = use_caps.get(1).unwrap().as_str();
+                let block = use_caps.get(1).map(|m| m.as_str()).unwrap_or_default();
                 let Some(name_caps) = tool_use_name_re.captures(block) else {
                     continue;
                 };
-                let name = name_caps.get(1).unwrap().as_str().trim().to_string();
+                let name = name_caps
+                    .get(1)
+                    .map(|m| m.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
                 if name.is_empty() {
                     continue;
                 }
                 let arguments = if let Some(arguments_caps) = arguments_re.captures(block) {
-                    let raw = arguments_caps.get(1).unwrap().as_str().trim();
+                    let raw = arguments_caps
+                        .get(1)
+                        .map(|m| m.as_str())
+                        .unwrap_or_default()
+                        .trim();
                     let parsed_value = serde_json::from_str(raw)
                         .unwrap_or_else(|_| serde_json::Value::String(raw.to_string()));
                     if let serde_json::Value::Object(map) = parsed_value {

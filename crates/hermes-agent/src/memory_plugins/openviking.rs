@@ -168,9 +168,31 @@ pub struct OpenVikingMemoryPlugin {
     inflight_writers: Arc<Mutex<HashMap<String, Vec<JoinHandle<()>>>>>,
 }
 
+fn insert_header_if_valid(
+    headers: &mut reqwest::header::HeaderMap,
+    name: reqwest::header::HeaderName,
+    value: &str,
+) {
+    match reqwest::header::HeaderValue::from_str(value) {
+        Ok(parsed) => {
+            headers.insert(name, parsed);
+        }
+        Err(err) => {
+            tracing::warn!(
+                header = %name,
+                error = %err,
+                "ignoring invalid OpenViking header value"
+            );
+        }
+    }
+}
+
 fn viking_headers(st: &VikingState) -> reqwest::header::HeaderMap {
     let mut h = reqwest::header::HeaderMap::new();
-    h.insert("Content-Type", "application/json".parse().expect("mime"));
+    h.insert(
+        reqwest::header::CONTENT_TYPE,
+        reqwest::header::HeaderValue::from_static("application/json"),
+    );
     append_viking_tenant_headers(&mut h, st);
     h
 }
@@ -182,15 +204,29 @@ fn viking_multipart_headers(st: &VikingState) -> reqwest::header::HeaderMap {
 }
 
 fn append_viking_tenant_headers(h: &mut reqwest::header::HeaderMap, st: &VikingState) {
-    h.insert("X-OpenViking-Account", st.account.parse().expect("account"));
-    h.insert("X-OpenViking-User", st.user.parse().expect("user"));
-    h.insert("X-OpenViking-Agent", st.agent.parse().expect("agent"));
+    insert_header_if_valid(
+        h,
+        reqwest::header::HeaderName::from_static("x-openviking-account"),
+        &st.account,
+    );
+    insert_header_if_valid(
+        h,
+        reqwest::header::HeaderName::from_static("x-openviking-user"),
+        &st.user,
+    );
+    insert_header_if_valid(
+        h,
+        reqwest::header::HeaderName::from_static("x-openviking-agent"),
+        &st.agent,
+    );
     if !st.api_key.is_empty() {
-        h.insert("X-API-Key", st.api_key.parse().expect("key"));
-        h.insert(
-            "Authorization",
-            format!("Bearer {}", st.api_key).parse().expect("bearer"),
+        insert_header_if_valid(
+            h,
+            reqwest::header::HeaderName::from_static("x-api-key"),
+            &st.api_key,
         );
+        let bearer = format!("Bearer {}", st.api_key);
+        insert_header_if_valid(h, reqwest::header::AUTHORIZATION, &bearer);
     }
 }
 

@@ -139,7 +139,9 @@ pub fn record_terminal_result(
     };
 
     let path = verification_ledger_path();
-    fs::create_dir_all(path.parent().expect("ledger path has parent"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     serde_json::to_writer(&mut file, &evidence).map_err(std::io::Error::other)?;
     file.write_all(b"\n")?;
