@@ -1091,9 +1091,58 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["status"], "timed_out", "{parsed}");
 
-        interrupt.trigger();
-        let out = timed.execute(request(None)).await;
+        // Cancel an already-running uncapped child mid-flight well before a 5 s timeout.
+        let live_interrupt = InterruptController::new();
+        let live_provider = TestProvider(|_: &[Message], _: &[ToolSchema]| async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok(LlmResponse {
+                message: Message::assistant_with_tool_calls(
+                    None,
+                    vec![hermes_core::ToolCall {
+                        id: "call-1".into(),
+                        function: hermes_core::FunctionCall {
+                            name: "missing_tool".into(),
+                            arguments: "{}".into(),
+                        },
+                        extra_content: None,
+                    }],
+                ),
+                usage: None,
+                model: "claude-haiku-5-5".into(),
+                finish_reason: Some("tool_calls".into()),
+            })
+        });
+        let live = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
+            parent_config: AgentConfig {
+                model: "anthropic:claude-haiku-5-5".into(),
+                hermes_home: Some(tmp.path().display().to_string()),
+                skip_memory: true,
+                skip_context_files: true,
+                ..AgentConfig::default()
+            },
+            tool_registry: Arc::new(ToolRegistry::new()),
+            llm_provider: Arc::new(live_provider),
+            parent_credential_pool: None,
+            parent_interrupt: live_interrupt.clone(),
+            hermes_home: tmp.path().to_path_buf(),
+            parent_session_id: Some("parent".into()),
+            timeout: Duration::from_secs(5),
+            background_delegation_callback: None,
+            code_index: None,
+        }));
+        let started = std::time::Instant::now();
+        let trigger = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            live_interrupt.trigger();
+        });
+        let out = live.execute(request(None)).await;
+        trigger.await.unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "must stop before 5s timeout"
+        );
+        assert_ne!(parsed["status"], "timed_out", "{parsed}");
         assert_eq!(parsed["finished_naturally"], false, "{parsed}");
     }
 
