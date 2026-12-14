@@ -84,12 +84,14 @@ fn fake_whisper_cli(exe: &Path, args: &[String]) {
         "sleep" => std::thread::sleep(Duration::from_secs(60)),
         "sleep-with-child" => {
             let beat = beside_me("heartbeat.txt");
-            std::process::Command::new(exe)
+            let mut child = std::process::Command::new(exe)
                 .arg("--heartbeat")
                 .arg(&beat)
                 .spawn()
                 .expect("child");
             std::thread::sleep(Duration::from_secs(60));
+            let _ = child.kill();
+            let _ = child.wait();
         }
         "no-output" => {}
         "big-output" => {
