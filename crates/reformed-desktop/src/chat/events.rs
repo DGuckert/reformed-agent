@@ -210,27 +210,38 @@ impl ChatState {
         None
     }
 
-    /// Admits a reply frame before it changes the transcript. Replay can give a late frame a new
-    /// sequence number: the cursor still advances, but a visible or recently closed row is never
-    /// reopened, so a finished reply returns `false` and changes nothing.
-    fn admit_reply_event(&mut self, admission: Option<&str>, turn: Option<&str>) -> bool {
+    fn apply_event_kind(&mut self, kind: GatewayEventKind, seq: Option<u64>) {
+        let (admission, turn) = match &kind {
+            GatewayEventKind::MessageStart {
+                admission_id,
+                turn_id,
+            }
+            | GatewayEventKind::MessageDelta {
+                admission_id,
+                turn_id,
+                ..
+            }
+            | GatewayEventKind::MessageComplete {
+                admission_id,
+                turn_id,
+                ..
+            } => (admission_id.as_deref(), turn_id.as_deref()),
+            GatewayEventKind::Other => return,
+        };
+        // Replay can give a late frame a new sequence number. Still advance
+        // the cursor, but never let it reopen a visible or recently closed row.
         if admission.or(turn).is_some_and(|id| self.reply_finished(id)) {
-            return false;
+            return;
         }
         self.promote_pending_submission(admission);
         if let Some(id) = admission {
             push_bounded(&mut self.seen_admissions, id.to_owned());
         }
-        true
-    }
-
-    fn apply_event_kind(&mut self, kind: GatewayEventKind, seq: Option<u64>) {
-        // Each guard runs only for its own variant, so a frame is admitted once.
         match kind {
             GatewayEventKind::MessageStart {
                 turn_id,
                 admission_id,
-            } if self.admit_reply_event(admission_id.as_deref(), turn_id.as_deref()) => {
+            } => {
                 let msg_id = admission_id
                     .or(turn_id)
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
@@ -241,7 +252,7 @@ impl ChatState {
                 turn_id,
                 admission_id,
                 text,
-            } if self.admit_reply_event(admission_id.as_deref(), turn_id.as_deref()) => {
+            } => {
                 let msg_id = admission_id
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
@@ -254,7 +265,7 @@ impl ChatState {
                 text,
                 status,
                 error,
-            } if self.admit_reply_event(admission_id.as_deref(), turn_id.as_deref()) => {
+            } => {
                 let dismissed = admission_id
                     .as_deref()
                     .is_some_and(|aid| self.dismissed_admissions.iter().any(|c| c == aid));
@@ -277,8 +288,7 @@ impl ChatState {
                     self.fail_reply(&msg_id, &text, reason, show_failure);
                 }
             }
-            // Other events, and frames of a finished reply, change nothing.
-            _ => {}
+            GatewayEventKind::Other => {}
         }
     }
 
