@@ -25,7 +25,8 @@ struct KeyOverrides {
 
 impl KeyOverrides {
     fn effective(&self) -> Option<&Option<OsString>> {
-        match (&self.base, self.scoped.last()) {
+        let best_scoped = self.scoped.iter().max_by_key(|e| e.version);
+        match (&self.base, best_scoped) {
             (Some(b), Some(s)) => Some(if s.version > b.version {
                 &s.value
             } else {
@@ -108,23 +109,22 @@ pub fn var(key: impl AsRef<OsStr>) -> Result<String, VarError> {
 /// Sets an in-process override for `key` without mutating the OS process environment.
 pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
     let norm = normalize_key(key.as_ref());
-    let entry = OverrideEntry {
-        version: next_version(),
-        value: Some(value.as_ref().to_os_string()),
-    };
+    let val = value.as_ref().to_os_string();
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    guard.entry(norm).or_default().base = Some(entry);
+    guard.entry(norm).or_default().base = Some(OverrideEntry {
+        version: next_version(),
+        value: Some(val),
+    });
 }
 
 /// Records a removal tombstone for `key` so subsequent [`var`] / [`var_os`] calls see it as absent.
 pub fn remove(key: impl AsRef<OsStr>) {
     let norm = normalize_key(key.as_ref());
-    let entry = OverrideEntry {
+    let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
+    guard.entry(norm).or_default().base = Some(OverrideEntry {
         version: next_version(),
         value: None,
-    };
-    let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    guard.entry(norm).or_default().base = Some(entry);
+    });
 }
 
 /// Clears any in-process override or tombstone for `key`, restoring pass-through to `std::env`.
@@ -207,15 +207,16 @@ impl ScopedOverride {
     #[must_use]
     pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         let norm_key = normalize_key(key.as_ref());
-        let version = next_version();
+        let val = value.as_ref().to_os_string();
         let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
+        let version = next_version();
         guard
             .entry(norm_key.clone())
             .or_default()
             .scoped
             .push(OverrideEntry {
                 version,
-                value: Some(value.as_ref().to_os_string()),
+                value: Some(val),
             });
         Self { norm_key, version }
     }
@@ -411,6 +412,25 @@ mod tests {
                 Some(OsString::from("v-199"))
             );
         }
+
+        // Verify effective() selects the highest version even if scoped entries are reversed.
+        let reversed = KeyOverrides {
+            base: Some(OverrideEntry {
+                version: 5,
+                value: Some(OsString::from("base")),
+            }),
+            scoped: vec![
+                OverrideEntry {
+                    version: 10,
+                    value: Some(OsString::from("newer")),
+                },
+                OverrideEntry {
+                    version: 7,
+                    value: Some(OsString::from("older")),
+                },
+            ],
+        };
+        assert_eq!(reversed.effective(), Some(&Some(OsString::from("newer"))));
 
         clear_override(k1);
         clear_override(k2);

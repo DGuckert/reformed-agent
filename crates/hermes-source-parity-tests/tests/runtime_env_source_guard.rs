@@ -83,11 +83,18 @@ impl ScanState {
 
 fn try_start_raw_string(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
     let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-    if !prev_ok || bytes[i] != b'r' || i + 1 >= bytes.len() {
+    if !prev_ok || i + 1 >= bytes.len() {
         return None;
     }
+    let r_pos = if bytes[i] == b'r' {
+        i
+    } else if (bytes[i] == b'b' || bytes[i] == b'c') && bytes[i + 1] == b'r' {
+        i + 1
+    } else {
+        return None;
+    };
     let mut hashes = 0usize;
-    let mut j = i + 1;
+    let mut j = r_pos + 1;
     while j < bytes.len() && bytes[j] == b'#' {
         hashes += 1;
         j += 1;
@@ -326,6 +333,7 @@ use std::env::{
 };
 pub fn aliased_prod() {
     let _in_string = "std::env::set_var(\"NOT_CODE\", \"1\")";
+    let _in_byte_raw = br#"std::env::set_var("IN_BYTE_RAW", "1")"#;
     // std::env::set_var("IN_COMMENT", "1");
     /* std::env::remove_var("IN_BLOCK_COMMENT"); */
     process_env::set_var("ALIASED_PROD", "1");
