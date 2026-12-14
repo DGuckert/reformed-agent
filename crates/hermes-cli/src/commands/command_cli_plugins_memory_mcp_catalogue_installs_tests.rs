@@ -356,8 +356,12 @@ async fn exercise_catalogue_installs(root: &Path, home: &Path) {
         dir: stage_dir,
     };
     let err = super::place_plugin(&staged, &existing_empty).unwrap_err();
-    assert!(err.to_string().contains("destination already exists"), "{err}");
+    assert!(
+        err.to_string().contains("Failed to move the plugin into"),
+        "{err}"
+    );
     assert!(existing_empty.is_dir());
+    assert!(staged.dir.is_dir());
     let leftovers: Vec<_> = fs::read_dir(home)
         .unwrap()
         .flatten()

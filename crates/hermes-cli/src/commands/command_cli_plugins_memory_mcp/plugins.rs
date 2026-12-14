@@ -608,16 +608,63 @@ async fn staged_commit(dir: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Move a staged plugin to `target`, refusing if `target` already exists
-/// (including an empty directory or symlink).
-fn place_plugin(staged: &StagedPlugin, target: &Path) -> Result<(), AgentError> {
-    if std::fs::symlink_metadata(target).is_ok() {
-        return Err(AgentError::Io(format!(
-            "Failed to move the plugin into {}: destination already exists",
-            target.display()
-        )));
+/// Atomically rename `src` to `dst` without replacing an existing destination.
+#[cfg(target_os = "linux")]
+fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_src = CString::new(src.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let c_dst = CString::new(dst.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: c_src and c_dst are valid NUL-terminated paths; RENAME_NOREPLACE fails atomically with EEXIST.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            c_src.as_ptr(),
+            libc::AT_FDCWD,
+            c_dst.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
-    std::fs::rename(&staged.dir, target).map_err(|e| {
+}
+
+#[cfg(target_os = "macos")]
+fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_src = CString::new(src.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let c_dst = CString::new(dst.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: c_src and c_dst are valid NUL-terminated paths; RENAME_EXCL fails atomically with EEXIST.
+    if unsafe { libc::renamex_np(c_src.as_ptr(), c_dst.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(dst).is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        ));
+    }
+    std::fs::rename(src, dst)
+}
+
+/// Move a staged plugin to `target`, atomically refusing if `target` already exists.
+fn place_plugin(staged: &StagedPlugin, target: &Path) -> Result<(), AgentError> {
+    rename_no_replace(&staged.dir, target).map_err(|e| {
         AgentError::Io(format!(
             "Failed to move the plugin into {}: {e}",
             target.display()
