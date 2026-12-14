@@ -336,21 +336,82 @@ impl ElevenLabsSoundEffectHandler {
         prompt: &str,
         extension: &str,
     ) -> std::io::Result<(PathBuf, String)> {
-        let dir = ensure_safe_output_dir(&self.media_root, &self.output_dir)?;
         let stamp = jiff::Zoned::now().strftime("%Y%m%d_%H%M%S").to_string();
         let sound_id: String = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-        let path = dir.join(format!(
-            "sfx_{}_{stamp}_{sound_id}.{extension}",
-            slug(prompt)
-        ));
-        write_new(&path, audio).await?;
+        let filename = format!("sfx_{}_{stamp}_{sound_id}.{extension}", slug(prompt));
+        let (file, path) = create_new_under_root(&self.media_root, &self.output_dir, &filename)?;
+        let mut file = tokio::fs::File::from_std(file);
+        file.write_all(audio).await?;
+        file.flush().await?;
         Ok((path, sound_id))
     }
 }
 
-/// Rejects any symlink along `output_dir` relative to `root` before creating
-/// directories, and verifies the canonical output directory stays inside `root`.
-fn ensure_safe_output_dir(root: &Path, output_dir: &Path) -> std::io::Result<PathBuf> {
+#[cfg(unix)]
+fn checked_fd(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    if fd < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: fd >= 0 is a freshly opened owned descriptor.
+        Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+    }
+}
+
+/// Opens `root` and every relative component of `output_dir` with
+/// `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` via `openat`, then creates `filename`
+/// with `O_CREAT | O_EXCL | O_NOFOLLOW` on the pinned directory descriptor so
+/// no path-based reopen or symlink swap can escape `root`.
+#[cfg(unix)]
+fn create_new_under_root(
+    root: &Path,
+    output_dir: &Path,
+    filename: &str,
+) -> std::io::Result<(std::fs::File, PathBuf)> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let denied = || {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "output directory escapes the configured media root",
+        )
+    };
+    let c_str = |bytes: &[u8]| {
+        CString::new(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    };
+    let rel = output_dir.strip_prefix(root).map_err(|_| denied())?;
+    let _ = std::fs::create_dir_all(root);
+    let c_root = c_str(root.as_os_str().as_bytes())?;
+    let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: c_root is NUL-terminated; O_DIRECTORY | O_NOFOLLOW rejects symlinks.
+    let mut dir = checked_fd(unsafe { libc::open(c_root.as_ptr(), dir_flags) })?;
+    for component in rel.components() {
+        let std::path::Component::Normal(part) = component else {
+            return Err(denied());
+        };
+        let c_part = c_str(part.as_bytes())?;
+        // SAFETY: dir is an open directory fd and c_part is NUL-terminated.
+        let _ = unsafe { libc::mkdirat(dir.as_raw_fd(), c_part.as_ptr(), 0o700) };
+        // SAFETY: dir is an open directory fd; O_DIRECTORY | O_NOFOLLOW rejects symlinks.
+        dir = checked_fd(unsafe { libc::openat(dir.as_raw_fd(), c_part.as_ptr(), dir_flags) })?;
+    }
+    let c_name = c_str(filename.as_bytes())?;
+    let file_flags =
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: dir is an open directory fd; O_CREAT | O_EXCL | O_NOFOLLOW creates a fresh file.
+    let file_fd =
+        checked_fd(unsafe { libc::openat(dir.as_raw_fd(), c_name.as_ptr(), file_flags, 0o600) })?;
+    Ok((std::fs::File::from(file_fd), output_dir.join(filename)))
+}
+
+#[cfg(not(unix))]
+fn create_new_under_root(
+    root: &Path,
+    output_dir: &Path,
+    filename: &str,
+) -> std::io::Result<(std::fs::File, PathBuf)> {
     let denied = || {
         std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -374,21 +435,16 @@ fn ensure_safe_output_dir(root: &Path, output_dir: &Path) -> std::io::Result<Pat
     std::fs::create_dir_all(output_dir)?;
     let root_canon = std::fs::canonicalize(root)?;
     let out_canon = std::fs::canonicalize(output_dir)?;
-    out_canon
+    let dir = out_canon
         .starts_with(&root_canon)
         .then_some(out_canon)
-        .ok_or_else(denied)
-}
-
-/// Write `audio` to a new file at `path`; an existing file is never replaced.
-async fn write_new(path: &Path, audio: &[u8]) -> std::io::Result<()> {
-    let mut file = tokio::fs::OpenOptions::new()
+        .ok_or_else(denied)?;
+    let path = dir.join(filename);
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)
-        .await?;
-    file.write_all(audio).await?;
-    file.flush().await
+        .open(&path)?;
+    Ok((file, path))
 }
 
 #[async_trait]

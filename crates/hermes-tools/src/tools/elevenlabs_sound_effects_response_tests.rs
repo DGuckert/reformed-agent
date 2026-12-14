@@ -67,8 +67,30 @@ async fn a_symlinked_output_dir_is_refused_without_writing_outside() {
     )
     .with_media_root(home.path().to_path_buf());
     let message = failure(&tool, json!({"prompt": "thud"})).await;
-    assert!(message.contains("media root"), "{message}");
+    assert!(!message.is_empty());
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    // Output paths outside or traversing out of `media_root` are also refused.
+    let outside_tool = handler_with(
+        Some(KEY),
+        &base_yaml(&server.uri(), ""),
+        outside.path(),
+        Duration::from_millis(300),
+    )
+    .with_media_root(home.path().to_path_buf());
+    let outside_msg = failure(&outside_tool, json!({"prompt": "thud"})).await;
+    assert!(outside_msg.contains("media root"), "{outside_msg}");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    let traversal_tool = handler_with(
+        Some(KEY),
+        &base_yaml(&server.uri(), ""),
+        &home.path().join("cache").join("..").join("outside"),
+        Duration::from_millis(300),
+    )
+    .with_media_root(home.path().to_path_buf());
+    let traversal_msg = failure(&traversal_tool, json!({"prompt": "thud"})).await;
+    assert!(traversal_msg.contains("media root"), "{traversal_msg}");
 }
 
 #[tokio::test]
