@@ -202,10 +202,13 @@ impl ModelCapabilityLookup for DefaultCapabilityLookup {
         ) {
             return Some(profile);
         }
-        if let Some(profile) = lookup_core_capabilities(base_model) {
-            return Some(profile);
+        if !canonical_provider.is_empty()
+            && (canonical_provider == "custom" || !is_registry_provider(&canonical_provider))
+        {
+            return None;
         }
-        lookup_builtin_degrade_capabilities(base_model)
+        lookup_core_capabilities(base_model)
+            .or_else(|| lookup_builtin_degrade_capabilities(base_model))
     }
 }
 
@@ -323,6 +326,16 @@ pub fn strip_terminal_free_suffix(model: &str) -> &str {
     trimmed
 }
 
+fn is_registry_provider(lower: &str) -> bool {
+    canonical_store_provider_id(lower).is_some()
+        || canonical_provider_profile_id(lower).is_some()
+        || provider_default_base_url(lower).is_some()
+        || hermes_core::providers::provider_for_alias(lower).is_some()
+        || hermes_core::providers::known_providers()
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(lower))
+}
+
 fn is_known_provider_prefix(
     candidate: &str,
     default_provider: &str,
@@ -334,14 +347,8 @@ fn is_known_provider_prefix(
         || known_runtime_providers
             .iter()
             .any(|p| p.trim().eq_ignore_ascii_case(&lower))
-        || canonical_store_provider_id(&lower).is_some()
-        || canonical_provider_profile_id(&lower).is_some()
-        || provider_default_base_url(&lower).is_some()
+        || is_registry_provider(&lower)
         || local_backend_spec(&lower).is_some()
-        || hermes_core::providers::provider_for_alias(&lower).is_some()
-        || hermes_core::providers::known_providers()
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(&lower))
         || normalize_runtime_provider_name(&lower) != lower
 }
 

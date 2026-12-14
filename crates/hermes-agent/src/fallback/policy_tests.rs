@@ -489,4 +489,8 @@ fn regional_provider_identities_and_registry_prefixes_are_preserved() {
     assert_eq!(parsed.provider, "minimax-cn");
     assert_eq!(parsed.model, "free");
     assert!(!parsed.is_free);
+    assert!(DefaultCapabilityLookup.lookup("custom", "gpt-4o").is_none());
+    assert!(DefaultCapabilityLookup
+        .lookup("my-gateway", "gpt-4o")
+        .is_none());
 }
