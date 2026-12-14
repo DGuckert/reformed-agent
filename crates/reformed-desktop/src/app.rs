@@ -415,6 +415,11 @@ impl DesktopApp {
                         let _ = bridge.update_session_defaults(patch);
                     }
                 }
+                UiAction::StopTurn => {
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.stop_turn();
+                    }
+                }
             }
         }
     }

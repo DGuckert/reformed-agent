@@ -60,6 +60,17 @@ select **Refresh** and check the current state before trying again.
 
 Older gateways may show a single list without these controls.
 
+## Stop a reply
+
+Whilst the reply to your message is streaming, select **Stop** beside
+**Send** or press Esc. The reply so far stays in the chat with a **Stopped**
+note, your draft is kept and you can send the next message straight away.
+
+Stop ends the turn the chat is running. If another window is using the same
+chat, Stop can end its turn. Stop does not undo a command that has already
+run. If the stop fails, the reply carries on and the window says why. Select
+**Stop** again to retry.
+
 ## Try another answer from an earlier reply
 
 Select **Branch** beside the original chat. Choose **Branch at reply** under

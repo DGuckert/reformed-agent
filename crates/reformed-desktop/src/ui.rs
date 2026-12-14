@@ -62,6 +62,8 @@ pub enum UiAction {
     },
     ProposalReview(crate::proposal_review::ProposalReviewAction),
     UpdateSessionDefaults(SessionDefaultsPatch),
+    /// Stop this window's streaming turn.
+    StopTurn,
 }
 
 #[derive(Debug, Default)]
@@ -307,6 +309,14 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
                 .any(|m| m.status == MessageStatus::Streaming);
         (&chat.defaults, interactive, streaming)
     });
+    // Offered only for this window's own streaming turn; disabled whilst a stop is pending.
+    let stop = state.chat.as_ref().and_then(|chat| {
+        let own_turn = !state.onboarding.is_active()
+            && matches!(chat.lifecycle, SessionLifecycle::Ready { .. })
+            && matches!(chat.submit, SubmitState::Streaming { .. });
+        own_turn.then_some(!chat.stopping)
+    });
+    let mut stop_clicked = false;
     let submitted = composer::show_composer_with_controls(
         ui,
         &mut state.composer,
@@ -315,6 +325,12 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
         state.ime_active_this_frame,
         chat_ready,
         |ui| {
+            if let Some(enabled) = stop {
+                let response = ui.add_enabled(enabled, styled_button("Stop"));
+                ui.ctx()
+                    .accesskit_node_builder(response.id, |node| node.set_label("Stop the reply"));
+                stop_clicked = response.clicked();
+            }
             if let Some((defaults, interactive, streaming)) = controls_state {
                 defaults_patch = session_controls::show_session_controls(
                     ui,
@@ -332,6 +348,14 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some(text) = submitted {
         state.actions.push(UiAction::Submit(text));
+    }
+    // Plain Esc only, and not from behind a dialog (the modal layer is the last frame's).
+    let escape = stop == Some(true)
+        && !state.ime_active_this_frame
+        && ui.memory(|m| m.top_modal_layer().is_none())
+        && composer::consume_plain_key(ui, Key::Escape);
+    if stop_clicked || escape {
+        state.actions.push(UiAction::StopTurn);
     }
 }
 
