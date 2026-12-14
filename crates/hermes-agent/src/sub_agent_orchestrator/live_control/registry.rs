@@ -208,6 +208,19 @@ fn mark_finished(id: &str, retained: Option<Box<Retained>>) {
     evict_oldest(&mut children, FINISHED_KEPT, None);
 }
 
+impl SubAgentOrchestrator {
+    /// Number of currently running children owned by this orchestrator.
+    pub(crate) fn running_children_count(&self) -> u32 {
+        let count = children()
+            .values()
+            .filter(|child| {
+                child.owner == self.owner && matches!(child.state, State::Running { .. })
+            })
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+}
+
 /// Remove the oldest finished children beyond `keep`: `owner`'s, or with
 /// `None` everyone's. Running children stay.
 pub(super) fn evict_oldest(
@@ -223,8 +236,11 @@ pub(super) fn evict_oldest(
             State::Running { .. } => None,
         })
         .collect();
+    if finished.len() <= keep {
+        return;
+    }
     finished.sort_unstable();
-    for (_, id) in &finished[..finished.len().saturating_sub(keep)] {
+    for (_, id) in &finished[..finished.len() - keep] {
         children.remove(id);
     }
 }

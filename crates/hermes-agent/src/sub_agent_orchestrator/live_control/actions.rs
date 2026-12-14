@@ -42,6 +42,20 @@ pub(crate) fn starts_run(arguments: &str) -> bool {
         .is_none_or(|args| matches!(action_of(&args).as_str(), "" | "spawn" | "continue"))
 }
 
+/// Shared UTF-8 byte-length cap for steering and continuation messages.
+pub(super) const MAX_CONTROL_MESSAGE_BYTES: usize = 32 * 1024;
+
+pub(super) fn check_message_size(action: &str, message: &str) -> Result<(), String> {
+    if message.len() > MAX_CONTROL_MESSAGE_BYTES {
+        return Err(format!(
+            "action='{action}' message exceeds the {MAX_CONTROL_MESSAGE_BYTES}-byte limit ({} \
+             bytes).",
+            message.len()
+        ));
+    }
+    Ok(())
+}
+
 fn text_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -147,6 +161,7 @@ impl SubAgentOrchestrator {
             "action='steer' requires a non-empty 'message' describing the course correction."
                 .to_string()
         })?;
+        check_message_size("steer", message)?;
         if !interrupt.steer(message) {
             return Err(format!(
                 "Subagent '{id}' is no longer accepting steering (finishing or already \

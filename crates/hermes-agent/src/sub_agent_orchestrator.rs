@@ -170,6 +170,9 @@ pub struct SubAgentOrchestrator {
     /// Whose children this orchestrator controls: the parent session id or,
     /// without one, this orchestrator alone. See [`live_control`].
     owner: String,
+    /// Weak handle to the parent `AgentLoop`; when all parent clones drop,
+    /// active background children observe it and terminate.
+    parent_liveness: Option<std::sync::Weak<()>>,
 }
 
 /// Failed parent runs carrying recovered results after which this process
@@ -184,6 +187,7 @@ impl SubAgentOrchestrator {
             handed: Mutex::default(),
             recovering: AtomicBool::new(false),
             failed_recoveries: AtomicU32::new(0),
+            parent_liveness: None,
         }
     }
 
@@ -214,6 +218,7 @@ impl SubAgentOrchestrator {
             recovering: AtomicBool::new(false),
             failed_recoveries: AtomicU32::new(0),
             owner: live_control::owner_for(parent.config.session_id.as_deref()),
+            parent_liveness: Some(Arc::downgrade(&parent.liveness)),
         }
     }
 
@@ -352,27 +357,43 @@ impl SubAgentOrchestrator {
         }
     }
 
+    fn spawn_parent_watcher(
+        &self,
+        child_ctrl: InterruptController,
+    ) -> (
+        Arc<std::sync::atomic::AtomicBool>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let parent_ctrl = self.cfg.parent_interrupt.clone();
+        let parent_liveness = self.parent_liveness.clone();
+        let watcher_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = watcher_stop.clone();
+        let handle = tokio::spawn(async move {
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                if parent_ctrl.is_interrupted() {
+                    child_ctrl.interrupt(Some("parent cancelled".to_string()));
+                    return;
+                }
+                if parent_liveness
+                    .as_ref()
+                    .is_some_and(|weak| weak.upgrade().is_none())
+                {
+                    child_ctrl.interrupt(Some("parent dropped".to_string()));
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        (watcher_stop, handle)
+    }
+
     async fn run_child(
         &self,
         req: &SubAgentRequest,
         live: &live_control::LiveRun,
     ) -> Result<hermes_core::AgentResult, SubAgentError> {
         let child_interrupt = live.interrupt.clone();
-
-        // Forward parent cancellation to child via a light watcher task.
-        let parent_ctrl = self.cfg.parent_interrupt.clone();
-        let child_ctrl = child_interrupt.clone();
-        let watcher_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let watcher_stop_clone = watcher_stop.clone();
-        let watcher = tokio::spawn(async move {
-            while !watcher_stop_clone.load(std::sync::atomic::Ordering::Acquire) {
-                if parent_ctrl.is_interrupted() {
-                    child_ctrl.interrupt(Some("parent cancelled".to_string()));
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
+        let (watcher_stop, watcher) = self.spawn_parent_watcher(child_interrupt.clone());
 
         let child_config = live.retained.config.clone();
         let child_provider = self.child_llm_provider(&child_config)?;
@@ -390,7 +411,7 @@ impl SubAgentOrchestrator {
         // call). `tokio::spawn` requires `Send + 'static`, which forces child
         // `AgentLoop::run` to already be Send — this is also what the existing
         // `spawn_background_review` relies on.
-        let join = tokio::spawn(async move {
+        let mut join = tokio::spawn(async move {
             let mut child_agent = AgentLoop::with_interrupt(
                 child_config,
                 tool_registry,
@@ -404,10 +425,15 @@ impl SubAgentOrchestrator {
             child_agent.run(initial, inherited_tools).await
         });
 
-        let result = match timeout(self.cfg.timeout, join).await {
+        let result = match timeout(self.cfg.timeout, &mut join).await {
             // Stopped by its parent: its partial answer is its result.
             Ok(Ok(Ok(result))) if live.stop_requested() => Ok(result),
-            joined => classify_child_run_outcome(joined, &child_interrupt),
+            Ok(joined) => classify_child_run_outcome(Ok(joined), &child_interrupt),
+            Err(elapsed) => {
+                join.abort();
+                let _ = join.await;
+                classify_child_run_outcome(Err(elapsed), &child_interrupt)
+            }
         };
 
         watcher_stop.store(true, std::sync::atomic::Ordering::Release);

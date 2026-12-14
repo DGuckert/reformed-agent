@@ -110,7 +110,11 @@ impl AgentLoop {
         }
         let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
         if self.tool_registry.get(canonical).is_some() {
-            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tracing::info!(
+                "Resolved v1.0 tool name '{}' → '{}'",
+                tc.function.name,
+                canonical
+            );
             tc.function.name = canonical.to_string();
             return true;
         }
@@ -1095,7 +1099,7 @@ impl AgentLoop {
     /// With an orchestrator, `list`, `steer` and `stop` act on children
     /// already running and always pass (see
     /// [`crate::sub_agent_orchestrator::live_control::starts_run`]).
-    fn cap_delegates(&self, tool_calls: &mut Vec<ToolCall>) {
+    pub(crate) fn cap_delegates(&self, tool_calls: &mut Vec<ToolCall>) {
         let paused = delegation_spawning_paused();
         let limit = if paused {
             0
@@ -1103,7 +1107,10 @@ impl AgentLoop {
             self.config.max_concurrent_delegates
         };
         let unmanaged = self.sub_agent_orchestrator.is_none();
-        let mut started = 0u32;
+        let mut started = self
+            .sub_agent_orchestrator
+            .as_ref()
+            .map_or(0u32, |orch| orch.running_children_count());
         tool_calls.retain(|tc| {
             let starts_run = tc.function.name == "delegate_task"
                 && (unmanaged

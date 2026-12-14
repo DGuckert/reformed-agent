@@ -34,6 +34,7 @@ impl SubAgentOrchestrator {
                     .to_string(),
             );
         };
+        super::actions::check_message_size("continue", message)?;
         let mut children = children();
         let child = children
             .get_mut(id)
