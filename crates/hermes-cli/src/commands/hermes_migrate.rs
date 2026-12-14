@@ -650,6 +650,25 @@ mod coverage_gen_commands_hermes_migrate;
 mod hermes_migrate_unit_tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_migration_resolves_local_app_data_and_fallback() {
+        let _lock = crate::test_env_lock::lock();
+        let _env =
+            crate::test_env_lock::EnvGuard::capture(&["LOCALAPPDATA", "HERMES_DATA_DIR_SUFFIX"]);
+        std::env::set_var("HERMES_DATA_DIR_SUFFIX", "-work");
+        std::env::set_var("LOCALAPPDATA", r" C:\profile data ");
+        assert_eq!(
+            default_hermes_home(),
+            Path::new(r"C:\profile data\hermes-work")
+        );
+        std::env::set_var("LOCALAPPDATA", "  ");
+        assert_eq!(
+            default_hermes_home(),
+            hermes_config::user_home_dir().join("AppData/Local/hermes-work")
+        );
+    }
+
     #[test]
     fn rollback_and_failed_migration_report_leftover_entries() {
         let dir = tempfile::tempdir().unwrap();

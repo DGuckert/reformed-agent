@@ -425,16 +425,7 @@ impl McpServer {
                     "id": id,
                 }),
                 Err(e) => {
-                    let (code, message) = match &e {
-                        McpError::MethodNotFound(m) => (-32601, format!("Method not found: {}", m)),
-                        McpError::InvalidParams(msg) => (-32602, msg.clone()),
-                        McpError::Forbidden(msg) => (-32600, format!("Forbidden: {}", msg)),
-                        McpError::NotConfigured(msg) => {
-                            (-32001, format!("Not configured: {}", msg))
-                        }
-                        McpError::Protocol { code, message } => (*code, message.clone()),
-                        other => (-32603, other.to_string()),
-                    };
+                    let (code, message) = rpc_error_from_mcp(&e);
                     serde_json::json!({
                         "jsonrpc": "2.0",
                         "error": {
@@ -540,6 +531,17 @@ pub(crate) async fn fetch_bounded_resource_response(
         "mimeType": mime,
         "text": text,
     })])
+}
+
+fn rpc_error_from_mcp(e: &McpError) -> (i64, String) {
+    match e {
+        McpError::MethodNotFound(m) => (-32601, format!("Method not found: {}", m)),
+        McpError::InvalidParams(msg) => (-32602, msg.clone()),
+        McpError::Forbidden(msg) => (-32600, format!("Forbidden: {}", msg)),
+        McpError::NotConfigured(msg) => (-32001, format!("Not configured: {}", msg)),
+        McpError::Protocol { code, message } => (*code, message.clone()),
+        other => (-32603, other.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -1154,5 +1156,21 @@ mod tests {
         .await;
         assert_eq!(replies[0]["error"]["code"], -32600);
         assert_eq!(replies[1]["error"]["code"], -32603);
+        for (err, expected) in [
+            (crate::McpError::MethodNotFound("m".into()), -32601),
+            (crate::McpError::InvalidParams("p".into()), -32602),
+            (crate::McpError::Forbidden("f".into()), -32600),
+            (crate::McpError::NotConfigured("n".into()), -32001),
+            (
+                crate::McpError::Protocol {
+                    code: -32099,
+                    message: "proto".into(),
+                },
+                -32099,
+            ),
+            (crate::McpError::Io("io".into()), -32603),
+        ] {
+            assert_eq!(super::rpc_error_from_mcp(&err).0, expected);
+        }
     }
 }

@@ -215,7 +215,8 @@ pub async fn handle_cli_chat(
             .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
         // An agent job runs its own loop, which the run limits do not count, so under either flag
         // no due job is polled and the tool's `run` is refused.
-        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler));
+        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler))
+            .with_creator(crate::runtime_tool_wiring::local_cron_owner(&config));
         let cron_backend = if run_limits.any() {
             cron_backend.refusing_run(
                 "`run` is refused under --max-turns or --max-cost: an agent job runs its own \
@@ -387,14 +388,18 @@ fn run_limit_stop(
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.
-fn repo_root_for_skill_sync() -> PathBuf {
-    discover_repo_root_for_about().unwrap_or_else(|| {
+fn repo_root_for_skill_sync_from(discovered: Option<PathBuf>) -> PathBuf {
+    discovered.unwrap_or_else(|| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf()
     })
+}
+
+fn repo_root_for_skill_sync() -> PathBuf {
+    repo_root_for_skill_sync_from(discover_repo_root_for_about())
 }
 
 fn env_path_or_default(env_key: &str, default: PathBuf) -> PathBuf {
@@ -1066,6 +1071,21 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+        assert!(
+            handle_cli_chat(None, None, false, Some("list".into()), None, false,)
+                .await
+                .is_err()
+        );
+        assert!(handle_cli_chat(
+            Some("hello".into()),
+            None,
+            false,
+            Some("openai:dynamic".into()),
+            None,
+            false,
+        )
+        .await
+        .is_err());
 
         std::env::set_var("HERMES_SKILLS_TIER_BYPASS", "1");
         handle_cli_skills(Some("browse".into()), None, None, false, false, false)
@@ -1233,5 +1253,11 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+    }
+
+    #[test]
+    fn repo_root_for_skill_sync_from_falls_back_to_manifest_workspace_root() {
+        let fallback = repo_root_for_skill_sync_from(None);
+        assert!(fallback.join("Cargo.toml").is_file());
     }
 }

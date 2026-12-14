@@ -47,6 +47,9 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_admissions (
         reasoning_effort TEXT, settings_revision INTEGER NOT NULL DEFAULT 0);
     CREATE UNIQUE INDEX IF NOT EXISTS desktop_admissions_input
         ON desktop_admissions (session_id, input_id);
+    CREATE TABLE IF NOT EXISTS desktop_session_policy (
+        session_id TEXT PRIMARY KEY,
+        allow_workspace_instructions INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS desktop_session_defaults (
         session_id TEXT PRIMARY KEY,
         model TEXT,
@@ -66,6 +69,10 @@ const COLUMNS: &str = "SELECT admission_id, session_id, input_id, canonical, seq
 /// left waiting longer is not run after a restart.
 pub(super) const KEEP_SECONDS: i64 = 7 * 24 * 60 * 60;
 pub(super) const KEEP_RECEIPTS: i64 = 1024;
+
+/// A completed model call whose transcript did not commit. Never store the
+/// storage error or the reply itself in the admission journal.
+pub(super) const UNSAVED_REPLY: &str = "reply_not_saved";
 
 /// Drops settled rows past [`KEEP_SECONDS`] (`?1`) at time `?3`, or beyond [`KEEP_RECEIPTS`]
 /// (`?2`).
@@ -141,7 +148,7 @@ pub(super) struct Row {
     pub(super) reasoning_effort: Option<String>,
     /// The session settings revision captured at prompt admission.
     pub(super) settings_revision: u64,
-    /// Why a prompt settled at start-up was not run.
+    /// A reason for a failed admission or a completed but unsaved reply.
     pub(super) error: Option<String>,
     /// The highest generation recorded for its session in any state, settled ones included.
     pub(super) highest: u64,
@@ -196,6 +203,10 @@ pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
     }
     open(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .and_then(|db| {
+            let _ = db.execute(
+                "DELETE FROM desktop_session_policy WHERE session_id = ?1",
+                [session_id],
+            );
             db.execute(
                 "DELETE FROM desktop_admissions WHERE session_id = ?1",
                 [session_id],
@@ -269,6 +280,34 @@ impl Admissions {
             })
             .and_then(|db| work(&db))
             .map_err(|e| e.to_string())
+    }
+
+    /// Persists the creator's workspace-instruction capability for `session_id` so restarts never
+    /// escalate a restricted session.
+    pub(super) fn set_workspace_policy(&self, session_id: &str, allow: bool) {
+        let _ = self.with(|db| {
+            db.execute(
+                "INSERT OR REPLACE INTO desktop_session_policy (session_id, allow_workspace_instructions)
+                 VALUES (?1, ?2)",
+                params![session_id, i64::from(allow)],
+            )
+        });
+    }
+
+    /// Reads the persisted workspace-instruction capability for `session_id`, failing closed
+    /// (`false`) for unknown or unreadable sessions.
+    pub(super) fn workspace_policy(&self, session_id: &str) -> bool {
+        self.with(|db| {
+            db.query_row(
+                "SELECT allow_workspace_instructions FROM desktop_session_policy WHERE session_id = ?1",
+                [session_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .is_some_and(|v| v != 0)
     }
 
     /// Loads durable defaults for `session_id`, if any have been persisted.
@@ -421,6 +460,7 @@ impl Admissions {
         receipt: &str,
         status: &str,
         generation: Option<u64>,
+        reason: Option<&str>,
     ) -> Result<(), String> {
         let settled = status != "started";
         let changed = self.with(|db| {
@@ -432,7 +472,7 @@ impl Admissions {
                     generation.map(|g| g as i64),
                     (self.now)(),
                     settled,
-                    None::<String>
+                    reason
                 ],
             )
         })?;
@@ -574,4 +614,30 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         reasoning_effort: row.get(13)?,
         settings_revision: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u64,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alter_table_non_duplicate_error_propagates() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Admissions::claim(home.path()).unwrap();
+        let noop = |_: &Connection| Ok(());
+        store.with(noop).unwrap();
+        let conn = Connection::open(&store.db).unwrap();
+        conn.execute("DROP TABLE desktop_admissions", []).unwrap();
+        let extra_cols: String = (0..1998).map(|i| format!(", c{i} INTEGER")).collect();
+        conn.execute(
+            &format!(
+                "CREATE TABLE desktop_admissions (session_id TEXT, input_id TEXT{extra_cols})"
+            ),
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let err = store.with(noop).unwrap_err();
+        assert!(err.contains("too many columns"), "{err}");
+    }
 }

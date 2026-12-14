@@ -2,6 +2,7 @@
 use hermes_core::subprocess::CommandNoWindowExt;
 
 include!("doctor_routes/elite_gate_lookup.rs");
+include!("doctor_routes/gateway_pid.rs");
 include!("doctor_routes/install_paths.rs");
 
 fn build_elite_doctor_diagnostics(cli: &Cli) -> serde_json::Value {
@@ -496,19 +497,7 @@ async fn append_deep_doctor_checks(
         "detail": svc
     }));
 
-    let pid_path = gateway_pid_path_for_cli(cli);
-    let pid = read_gateway_pid(&pid_path);
-    let pid_alive = pid.map(gateway_pid_is_alive).unwrap_or(false);
-    println!(
-        "  gateway pid... {}",
-        if pid_alive { "✓" } else { "(not running)" }
-    );
-    checks.push(serde_json::json!({
-        "name": "gateway_pid",
-        "ok": pid_alive,
-        "pid": pid,
-        "pid_path": pid_path.display().to_string()
-    }));
+    append_gateway_check(cli, checks);
 
     let cl_health = reqwest::Client::new()
         .get(contextlattice_health_url)
@@ -615,31 +604,7 @@ fn run_doctor_self_heal(cli: &Cli) -> Vec<serde_json::Value> {
         }
     }
 
-    let pid_path = gateway_pid_path_for_cli(cli);
-    if pid_path.exists() {
-        match read_gateway_pid(&pid_path) {
-            Some(pid) if !gateway_pid_is_alive(pid) => push_self_heal_io_result(
-                &mut actions,
-                std::fs::remove_file(&pid_path),
-                format!(
-                    "removed stale gateway pid file {} (pid {})",
-                    pid_path.display(),
-                    pid
-                ),
-                &format!("remove stale pid {} failed", pid_path.display()),
-            ),
-            Some(pid) => actions.push(serde_json::json!({
-                "ok": true,
-                "status": "noop",
-                "detail": format!("gateway pid {} is active", pid),
-            })),
-            None => actions.push(serde_json::json!({
-                "ok": true,
-                "status": "noop",
-                "detail": format!("pid file {} is unreadable; left unchanged", pid_path.display()),
-            })),
-        }
-    }
+    check_gateway_pid_file(cli, &mut actions);
 
     let vault_path = secret_vault_path_for_cli(cli);
     #[cfg(unix)]

@@ -183,7 +183,7 @@ fn status_only_output_distinguishes_blank_output_from_execution_evidence() {
     ));
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn objective_pid_probe_reports_the_current_process_alive() {
     if run_isolated("objective_pid_probe_reports_the_current_process_alive") {
@@ -191,6 +191,18 @@ fn objective_pid_probe_reports_the_current_process_alive() {
     }
 
     assert!(App::objective_pid_is_alive(std::process::id()));
+}
+
+#[cfg(windows)]
+#[test]
+fn objective_pid_probe_rejects_invalid_and_exited_processes() {
+    assert!(!App::objective_pid_is_alive(0));
+    let mut child = std::process::Command::new("cmd.exe")
+        .args(["/D", "/C", "exit 0"])
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(!App::objective_pid_is_alive(child.id()));
 }
 
 #[cfg(target_os = "linux")]

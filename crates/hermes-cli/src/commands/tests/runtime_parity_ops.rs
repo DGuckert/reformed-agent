@@ -1012,9 +1012,9 @@ async fn autopilot_probe_command_times_out_instead_of_hanging() {
 async fn native_slo_auto_rollback_runs_rollback_on_violation() {
     let repo = tempdir().expect("repo");
     let rollback_marker = repo.path().join("rollback.marker");
-    let rollback_cmd = format!("printf rolled-back > {}", rollback_marker.display());
+    let rollback_cmd = "printf rolled-back > rollback.marker";
     let (report, path) =
-        run_slo_auto_rollback_native(repo.path(), "false", &rollback_cmd, false, None)
+        run_slo_auto_rollback_native(repo.path(), "false", rollback_cmd, false, None)
             .await
             .expect("run slo");
     assert!(!report["ok"].as_bool().expect("ok bool"));

@@ -324,7 +324,7 @@ fn handle_tools_toggle_command(app: &mut App, args: &[&str]) -> Result<CommandRe
     }
 
     let cfg_path = app.state_root.join("config.yaml");
-    let mut disk = hermes_config::load_user_config_file(&cfg_path)
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
         .map_err(|e| AgentError::Config(e.to_string()))?;
     if action == "enable" {
         if !disk.tools_config.enabled.iter().any(|t| t == tool_name) {
@@ -337,7 +337,7 @@ fn handle_tools_toggle_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         }
         disk.tools_config.enabled.retain(|t| t != tool_name);
     }
-    hermes_config::save_config_yaml(&cfg_path, &disk)
+    edit.save(&disk)
         .map_err(|e| AgentError::Config(e.to_string()))?;
 
     {

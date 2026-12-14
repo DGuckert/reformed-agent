@@ -707,18 +707,22 @@ async fn run_charge_command(args: &[String]) -> Result<String, AgentError> {
         }
         billing_error_to_agent_error(error)
     })?;
-    let charge_id = payload
-        .get("chargeId")
-        .or_else(|| payload.get("charge_id"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-        AgentError::ToolExecution("Billing charge submission could not be confirmed. Check the charge in Nous Portal before submitting again.".to_string())
-    })?;
+    let charge_id = extract_confirmed_charge_id(&payload)?;
     let charge_id = render_billing_reference(charge_id);
     let idempotency_key = render_billing_reference(&idempotency_key);
     Ok(format!(
         "Billing charge submitted\n  charge_id: {charge_id}\n  idempotency_key: {idempotency_key}\nPoll with: hermes billing charge-status {charge_id}"
     ))
+}
+
+fn extract_confirmed_charge_id(payload: &Value) -> Result<&str, AgentError> {
+    payload
+        .get("chargeId")
+        .or_else(|| payload.get("charge_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            AgentError::ToolExecution("Billing charge submission could not be confirmed. Check the charge in Nous Portal before submitting again.".to_string())
+        })
 }
 
 fn is_plain_billing_reference_byte(byte: u8) -> bool {
@@ -2127,6 +2131,63 @@ mod tests {
             .await
             .expect("charge");
         assert!(out.contains("without `--confirm`"));
+    }
+
+    #[tokio::test]
+    async fn handle_charge_reports_unconfirmed_when_response_lacks_charge_id() {
+        let _guard = test_env_lock::lock_async().await;
+        let _no_proxy = EnvVarGuard::set("NO_PROXY", "127.0.0.1");
+        let tmp = tempdir().expect("tempdir");
+        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvVarGuard::set("HOME", tmp.path());
+        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _nous_oauth =
+            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+        let server = MockServer::start().await;
+        let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
+        save_nous_auth_state(&sample_state(
+            scoped_jwt(json!(BILLING_MANAGE_SCOPE)),
+            server.uri(),
+        ))
+        .expect("save state");
+        Mock::given(method("POST"))
+            .and(path("/api/billing/charge"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+
+        let err = handle_billing_args(&[
+            "charge".into(),
+            "50".into(),
+            "--confirm".into(),
+            "--idempotency-key=key-missing-id".into(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Billing charge submission could not be confirmed."));
+    }
+
+    #[test]
+    fn extract_confirmed_charge_id_rejects_payload_without_id() {
+        assert_eq!(
+            extract_confirmed_charge_id(&json!({"chargeId": "chg_1"})).unwrap(),
+            "chg_1"
+        );
+        assert_eq!(
+            extract_confirmed_charge_id(&json!({"charge_id": "chg_2"})).unwrap(),
+            "chg_2"
+        );
+        let err = extract_confirmed_charge_id(&json!({})).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                AgentError::ToolExecution(msg)
+                    if msg == "Billing charge submission could not be confirmed. Check the charge in Nous Portal before submitting again."
+            ),
+            "{err:?}"
+        );
     }
 }
 

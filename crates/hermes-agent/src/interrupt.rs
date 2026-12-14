@@ -13,6 +13,12 @@ use std::sync::{Arc, Mutex};
 
 use hermes_core::AgentError;
 
+// Tests can schedule a second consumer precisely after the first observes an interrupt.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static AFTER_INTERRUPT_OBSERVED: Box<dyn Fn(&InterruptController) + Send + Sync>;
+}
+
 /// Thread-safe interrupt controller for the agent loop.
 ///
 /// Clone-friendly: all clones share the same underlying state via `Arc`.
@@ -164,6 +170,8 @@ impl InterruptController {
             // still wakes this waiter.
             notified.as_mut().enable();
             if self.is_interrupted() {
+                #[cfg(test)]
+                let _ = AFTER_INTERRUPT_OBSERVED.try_with(|observed| observed(self));
                 return;
             }
             notified.await;

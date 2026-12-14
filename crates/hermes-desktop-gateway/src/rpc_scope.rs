@@ -20,6 +20,7 @@ pub enum RpcScope {
     ConfigRead,
     ConfigManage,
     ProviderManage,
+    SkillProposalManage,
 }
 
 /// Whether an RPC method targets a specific session that must also be authorized.
@@ -66,6 +67,7 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     // Session lifecycle & reads
     p!("session.create", S::SessionCreate, NO_SID),
     p!("session.list", S::SessionRead, NO_SID),
+    p!("session.most_recent", S::SessionRead, NO_SID),
     p!("session.resume", S::SessionRead, REQ_SID),
     p!("session.title", S::SessionRead, REQ_SID),
     p!("session.status", S::SessionRead, REQ_SID),
@@ -102,6 +104,11 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("model.save_key", S::ProviderManage, NO_SID),
     p!("model.disconnect", S::ProviderManage, NO_SID),
     p!("provider.verify_key", S::ProviderManage, NO_SID),
+    // Local-native skill proposal review & promotion (never granted to SessionWrite/Webapp)
+    p!("skills.proposals.list", S::SkillProposalManage, NO_SID),
+    p!("skills.proposals.get", S::SkillProposalManage, NO_SID),
+    p!("skills.proposals.approve", S::SkillProposalManage, NO_SID),
+    p!("skills.proposals.reject", S::SkillProposalManage, NO_SID),
 ];
 
 /// Looks up the explicit authorization declaration for `method`, or `None` if unknown.

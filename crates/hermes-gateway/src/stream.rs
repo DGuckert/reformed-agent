@@ -280,6 +280,15 @@ impl StreamManager {
         streams.remove(stream_id).map(|h| h.content)
     }
 
+    #[cfg(test)]
+    pub(crate) async fn has_buffered_preview(&self, preview: &str) -> bool {
+        self.streams
+            .read()
+            .await
+            .values()
+            .any(|stream| stream.content == preview)
+    }
+
     /// Get the current content of a stream without finishing it.
     pub async fn get_stream_content(&self, stream_id: &str) -> Option<String> {
         let streams = self.streams.read().await;

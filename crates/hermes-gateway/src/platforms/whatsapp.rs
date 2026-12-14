@@ -655,7 +655,7 @@ impl PlatformAdapter for WhatsAppAdapter {
         let part = reqwest::multipart::Part::bytes(file_bytes)
             .file_name(file_name.to_string())
             .mime_str(mime)
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type is valid");
         let form = reqwest::multipart::Form::new()
             .text("messaging_product", "whatsapp")
             .part("file", part);

@@ -63,9 +63,9 @@ Hermes Agent RS
 
 Hermes Agent Ultra is a fork of Lumio Research's Hermes Agent RS
 (https://github.com/Lumio-Research/hermes-agent-rs), as the notice at the top
-records. LICENSE notes that the repository had published no licence on
-20 April 2026. It has carried the MIT License since 8 July 2026 (commit
-9a145877). Its notice, as published in that repository:
+records. Hermes Agent RS had not published a root licence file on 20 April 2026;
+it has carried the MIT License since 8 July 2026 (commit 9a145877). Its notice,
+as published in that repository:
 
 MIT License
 

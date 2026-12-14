@@ -15,6 +15,24 @@ fn write_manifest_replace_atomic_and_sync_collision_non_quiet() {
     replace_dir_atomic(&src, &dst).unwrap();
     assert!(dst.join("SKILL.md").exists());
 
+    // Rollback restores original dst and cleans staging if swapping staging into dst fails.
+    let src_v2 = dir.path().join("src_v2");
+    fs::create_dir_all(&src_v2).unwrap();
+    fs::write(src_v2.join("SKILL.md"), "# Updated\n").unwrap();
+    let mut call = 0usize;
+    let rollback_err = replace_dir_atomic_with_rename(&src_v2, &dst, |from, to| {
+        call += 1;
+        if call == 2 {
+            return Err(std::io::Error::other("simulated swap failure"));
+        }
+        fs::rename(from, to)
+    });
+    assert!(rollback_err.is_err());
+    assert_eq!(
+        fs::read_to_string(dst.join("SKILL.md")).unwrap(),
+        "# Skill\n"
+    );
+
     let bundled = dir.path().join("bundled");
     let optional = dir.path().join("optional");
     let skills = dir.path().join("skills");

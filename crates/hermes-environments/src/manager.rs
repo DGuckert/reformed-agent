@@ -292,9 +292,14 @@ mod tests {
             manager.configured_backend_type(),
             TerminalBackendType::Local
         );
-        assert!(UnavailableBackend::new(TerminalBackendType::Local)
-            .reason
-            .contains("`local`"));
+        for (backend, name) in [
+            (TerminalBackendType::Local, "local"),
+            (TerminalBackendType::Docker, "docker"),
+        ] {
+            assert!(UnavailableBackend::new(backend)
+                .reason
+                .contains(&format!("`{name}`")));
+        }
     }
 
     /// Backends this build lacks, with their Cargo feature names.

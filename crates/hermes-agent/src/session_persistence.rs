@@ -1104,7 +1104,14 @@ impl SessionPersistence {
         self.ensure_db()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        if let Err(err) = Self::optimize_fts_on_conn(&conn) {
+        Self::vacuum_on_conn_with_fts_opt(&conn, Self::optimize_fts_on_conn)
+    }
+
+    fn vacuum_on_conn_with_fts_opt(
+        conn: &rusqlite::Connection,
+        optimize: fn(&rusqlite::Connection) -> Result<u32, AgentError>,
+    ) -> Result<(), AgentError> {
+        if let Err(err) = optimize(conn) {
             tracing::warn!("FTS optimize before VACUUM failed: {}", err);
         }
         conn.execute_batch("VACUUM")
@@ -1132,12 +1139,6 @@ impl SessionPersistence {
             tracing::warn!(
                 "sessions.db WAL checkpoint could not truncate immediately: busy={}, log_frames={}, checkpointed_frames={}",
                 busy,
-                log_frames,
-                checkpointed_frames
-            );
-        } else if log_frames > 0 {
-            tracing::debug!(
-                "sessions.db WAL checkpoint truncated {} frame(s); checkpointed={}",
                 log_frames,
                 checkpointed_frames
             );
@@ -1613,8 +1614,8 @@ mod coverage_extra {
         SessionPersistence::install_fts_delete_triggers(&conn, &sp.db_path).unwrap();
         worker.join().unwrap();
 
-        // Corrupt messages_fts_data so optimize_fts_on_conn fails inside vacuum() while VACUUM succeeds
-        conn.execute_batch("DELETE FROM messages_fts_data;")
+        // Replace messages_fts with a plain table so optimize_fts_on_conn fails inside vacuum() while VACUUM succeeds
+        conn.execute_batch("DROP TABLE messages_fts; CREATE TABLE messages_fts (id INTEGER);")
             .unwrap();
         drop(conn);
         sp.vacuum().unwrap();
@@ -1656,23 +1657,54 @@ mod coverage_extra {
                  VALUES ('role-sess', 'weird', 'hi', '2026-01-01T00:00:00Z', 1);",
             )
             .unwrap();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(std::io::sink)
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
-            io_sp.truncate_wal_checkpoint().unwrap();
-        });
         drop(io_conn);
 
         assert!(io_sp.get_session_model("blob-sess").is_err());
         assert!(io_sp.get_system_prompt("blob-sess").is_err());
         assert!(io_sp.list_recent_user_messages("blob-sess", 5).is_err());
+
         assert!(io_sp
             .rewind_active_user_turns_checked_with("blob-sess", None, None, 1, |_, _, _| Ok(()))
             .is_err());
         let loaded = io_sp.load_session("role-sess").unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].role, MessageRole::User);
+
+        // Vacuum tolerates an FTS optimize error (logs warning and still runs VACUUM).
+        let vac_dir = tempfile::tempdir().unwrap();
+        let vac_sp = SessionPersistence::new(vac_dir.path().join("sessions.db"));
+        vac_sp.ensure_db().unwrap();
+        let vac_conn = SessionPersistence::connect(&vac_sp.db_path).unwrap();
+        SessionPersistence::vacuum_on_conn_with_fts_opt(&vac_conn, |_| {
+            Err(AgentError::Io("fts optimize unavailable".into()))
+        })
+        .unwrap();
+        drop(vac_conn);
+        vac_sp.vacuum().unwrap();
+
+        // Missing messages table triggers the prepare error in rewind_active_user_turns_on_conn.
+        fn noop_rewind_record(
+            _: &rusqlite::Transaction<'_>,
+            _: &str,
+            _: i64,
+        ) -> Result<(), AgentError> {
+            Ok(())
+        }
+        let mut bare_conn = rusqlite::Connection::open_in_memory().unwrap();
+        let tx = bare_conn.transaction().unwrap();
+        noop_rewind_record(&tx, "s1", 0).unwrap();
+        drop(tx);
+        let err = SessionPersistence::rewind_active_user_turns_on_conn(
+            &mut bare_conn,
+            "s1",
+            None,
+            None,
+            1,
+            noop_rewind_record,
+        )
+        .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Failed to prepare rewind target query"));
     }
 }

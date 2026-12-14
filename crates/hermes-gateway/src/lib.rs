@@ -59,7 +59,7 @@ pub use agent_cache::{
 pub use session_control::{
     build_session_key, ActiveSessionControl, AgentActivitySummary, BusyInputMode,
     BusyMessageDecision, BusySessionCoordinator, MessageEvent, MessageType, ProcessingOutcome,
-    SessionSource,
+    SessionFencePermit, SessionFenceWaiter, SessionSource, TurnAdmission,
 };
 
 // Re-export session management
@@ -242,6 +242,7 @@ pub(crate) mod test_child {
     fn kill_process_tree(pid: u32) -> bool {
         Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
     }

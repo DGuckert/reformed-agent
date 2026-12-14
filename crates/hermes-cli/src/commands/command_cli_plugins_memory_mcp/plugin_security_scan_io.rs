@@ -75,22 +75,8 @@ impl ScanState {
     }
 }
 
-fn is_link_or_reparse(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
-
 pub(super) fn classify_metadata(meta: &Metadata) -> EntryKind {
-    if is_link_or_reparse(meta) {
+    if crate::source_tree::is_symlink_or_reparse(meta) {
         EntryKind::LinkOrReparse
     } else if meta.file_type().is_dir() {
         EntryKind::Dir
@@ -265,7 +251,7 @@ pub(super) fn rel_display(root: &Path, path: &Path) -> String {
 }
 
 pub(super) fn check_opened_regular(meta: &Metadata) -> std::io::Result<()> {
-    if is_link_or_reparse(meta) || !meta.file_type().is_file() {
+    if crate::source_tree::is_symlink_or_reparse(meta) || !meta.file_type().is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "not a regular file",

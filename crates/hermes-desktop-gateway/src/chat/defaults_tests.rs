@@ -288,6 +288,7 @@ async fn admission_captures_immutable_turn_model_config_isolated_from_later_upda
         admission: None,
         receipt: "r1".into(),
         turn_config: Box::default(),
+        allow_workspace_instructions: false,
     };
     let admitted1 = session
         .admit(take_slot, p1, |q, seq, gen| {
@@ -320,6 +321,7 @@ async fn admission_captures_immutable_turn_model_config_isolated_from_later_upda
         admission: None,
         receipt: "r2".into(),
         turn_config: Box::default(),
+        allow_workspace_instructions: false,
     };
     assert!(matches!(
         session.admit(take_slot, p2, |q, seq, gen| {
@@ -353,6 +355,7 @@ async fn admission_captures_immutable_turn_model_config_isolated_from_later_upda
         admission: None,
         receipt: "r3".into(),
         turn_config: Box::default(),
+        allow_workspace_instructions: false,
     };
     assert!(matches!(
         session.admit(take_slot, p3, |q, seq, gen| {

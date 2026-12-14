@@ -679,6 +679,7 @@ impl CronRunner {
         // so job trajectories stay deterministic and non-user-specific. Per-job
         // workdir intentionally re-enables workspace context for that directory.
         config.skip_context_files = workdir.is_none();
+        config.code_index_enabled = workdir.is_some();
         if let Some(ref model_cfg) = job.model {
             if let Some(ref model) = model_cfg.model {
                 config.model = model.clone();
@@ -803,6 +804,7 @@ impl CronRunner {
             command.env("TERMINAL_CWD", workdir);
         }
 
+        command.kill_on_drop(true);
         let timeout_secs = script_timeout_secs(job);
         let output = timeout(StdDuration::from_secs(timeout_secs), command.output())
             .await

@@ -93,18 +93,24 @@ pub(super) fn check_hooks_dir(dir: &Path) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.to_string()),
         };
-        if !meta.is_dir() {
+        if !meta.is_dir() || is_windows_reparse_point(&meta) {
             return Err("hooks directory contains a link or non-directory".into());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes() & 0x400 != 0 {
-                return Err("hooks directory contains a reparse point".into());
-            }
         }
     }
     Ok(())
+}
+
+fn is_windows_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
 pub(super) fn inspect_hook_file(path: &Path, name: &str) -> Result<Option<DetectedHook>, String> {
@@ -127,15 +133,8 @@ pub(super) fn inspect_hook_file(path: &Path, name: &str) -> Result<Option<Detect
         Err(e) => return Err(format!("cannot open hook {}: {e}", path.display())),
     };
     let meta = file.metadata().map_err(|e| e.to_string())?;
-    if !meta.is_file() {
+    if !meta.is_file() || is_windows_reparse_point(&meta) {
         return Err(format!("hook {} is not a regular file", path.display()));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err("hook is a reparse point".into());
-        }
     }
     #[cfg(unix)]
     {

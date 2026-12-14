@@ -21,6 +21,7 @@ pub enum Screen {
     #[default]
     Home,
     About,
+    Proposals,
 }
 
 /// User action emitted during UI painting and executed off-paint by the shell.
@@ -31,6 +32,8 @@ pub enum UiAction {
     Reconnect,
     RestartEngine,
     VerifyProvider(ProviderVerificationInput),
+    RefreshProposals,
+    ProposalReview(crate::proposal_review::ProposalReviewAction),
     UpdateSessionDefaults(SessionDefaultsPatch),
 }
 
@@ -49,6 +52,8 @@ pub struct AppState {
     pub composer: String,
     /// First-run provider onboarding modal state machine (Desktop D3c).
     pub onboarding: OnboardingFlow,
+    /// Pending skill proposal review panel state (PR M2).
+    pub proposals: crate::proposal_review::ProposalReviewState,
     /// Off-paint actions requested by the user on the current frame.
     pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
@@ -103,12 +108,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         match state.screen {
             Screen::Home => home(ui, state),
             Screen::About => about(ui, state),
+            Screen::Proposals => proposals(ui, state),
         }
     });
 }
 
 fn home(ui: &mut Ui, state: &mut AppState) {
-    ui.heading(TITLE);
+    ui.horizontal(|ui| {
+        ui.heading(TITLE);
+        if button(ui, "Proposals").clicked() {
+            go(state, Screen::Proposals);
+            state.actions.push(UiAction::RefreshProposals);
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         let (name, next) = match state.theme {
             ThemePreference::System => ("Match system", ThemePreference::Light),
@@ -175,7 +187,7 @@ fn chat_status_banner(ui: &mut Ui, state: &mut AppState) {
         SubmitState::Uncertain { reason, .. } => {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
-                    "Submission outcome uncertain ({reason}). Reconnect to reconcile or dismiss to retry."
+                    "Outcome unknown. {reason} Dismiss only after checking the result."
                 ));
                 if button(ui, "Dismiss").clicked() {
                     state.actions.push(UiAction::ResolveUncertainty);
@@ -272,6 +284,22 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some(text) = submitted {
         state.actions.push(UiAction::Submit(text));
+    }
+}
+
+fn proposals(ui: &mut Ui, state: &mut AppState) {
+    ui.horizontal(|ui| {
+        let back = button(ui, "Back");
+        focus_once(state, &back);
+        if back.clicked() {
+            go(state, Screen::Home);
+        }
+        if button(ui, "Refresh").clicked() {
+            state.actions.push(UiAction::RefreshProposals);
+        }
+    });
+    if let Some(action) = crate::proposal_review::show_proposal_review_panel(ui, &state.proposals) {
+        state.actions.push(UiAction::ProposalReview(action));
     }
 }
 

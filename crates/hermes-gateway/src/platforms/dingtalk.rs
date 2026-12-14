@@ -920,5 +920,20 @@ mod dingtalk_ack_tests {
         // Cover stream_loop exit when already stopped
         inner_stop.base.mark_stopped();
         DingTalkAdapter::stream_loop(inner_stop).await;
+
+        // Cover PlatformAdapter::start() spawned task exiting cleanly when stopped.
+        let adapter_start = DingTalkAdapter::new(DingTalkConfig {
+            openapi_endpoint: server.uri(),
+            ..sample_cfg()
+        })
+        .unwrap();
+        adapter_start.start().await.unwrap();
+        adapter_start.inner.base.mark_stopped();
+        adapter_start.inner.stop.notify_waiters();
+        let handle = adapter_start.run_task.write().await.take().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("start task timed out")
+            .unwrap();
     }
 }

@@ -5,7 +5,7 @@
 /// every platform runs the runtime on a thread with the Linux and macOS size.
 const MAIN_RUNTIME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-fn main() {
+fn main() -> ExitCode {
     let runtime_thread = std::thread::Builder::new()
         .name("hermes-main".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
@@ -17,29 +17,24 @@ fn main() {
                 .block_on(run_main())
         })
         .expect("failed to spawn the main runtime thread");
-    if let Err(panic) = runtime_thread.join() {
-        std::panic::resume_unwind(panic);
+    join_main(runtime_thread)
+}
+
+/// A panic on the runtime thread ends the process as one on the main thread would.
+fn join_main(runtime_thread: std::thread::JoinHandle<ExitCode>) -> ExitCode {
+    match runtime_thread.join() {
+        Ok(code) => code,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
-async fn run_main() {
-    run_main_with_cli(Cli::parse()).await;
+async fn run_main() -> ExitCode {
+    run_main_with_cli(Cli::parse()).await
 }
 
-async fn run_main_with_cli(mut cli: Cli) {
+async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
     let effective_command = cli.effective_command();
-    // These run before the one-shot branch below, so `-z` does not make them a query run.
-    let runs_before_oneshot = matches!(
-        effective_command,
-        CliCommand::ImportHermesSessions(_)
-            | CliCommand::Audit(_)
-            | CliCommand::Migrate(_)
-            | CliCommand::ImportAgent(_)
-            | CliCommand::Bench(_)
-            | CliCommand::SloRollback(_)
-            | CliCommand::SessionEval(_)
-            | CliCommand::Policy(_)
-    );
+    let runs_before_oneshot = runs_before_oneshot(&effective_command);
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
             &effective_command,
@@ -178,7 +173,7 @@ async fn run_main_with_cli(mut cli: Cli) {
 
         if let Some(prompt) = cli.oneshot.clone() {
             match handle_local_slash_query(cli.clone(), &prompt).await {
-                Ok(true) => return,
+                Ok(true) => return ExitCode::SUCCESS,
                 Ok(false) => {}
                 Err(err) => {
                     eprintln!("Error: {}", err);
@@ -205,7 +200,7 @@ async fn run_main_with_cli(mut cli: Cli) {
                     std::process::exit(1);
                 }
                 print_app_oneshot_result(&app);
-                return;
+                return ExitCode::SUCCESS;
             }
             let mut result = hermes_cli::commands::handle_cli_chat(
                 Some(prompt),
@@ -258,48 +253,50 @@ async fn run_main_with_cli(mut cli: Cli) {
                         global_allow_tools_override,
                     )
                     .await;
-                    if let Err(retry_err) = &result {
-                        if let Some(login_provider) = oneshot_auto_verify_oauth_provider(
-                            retry_err,
-                            Some(provider.as_str()),
-                            oneshot_auth_model_hint.as_deref(),
-                        ) {
-                            // Every provider that reaches here supports `auth login`.
-                            if !oneshot_login_prompt_available() {
-                                eprintln!(
-                                    "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed auth login {}` in a real terminal, then retry.",
-                                    login_provider, login_provider
-                                );
-                            } else {
-                                let force_fresh = oneshot_auth_requires_fresh_login(retry_err);
-                                let freshness = if force_fresh { "fresh " } else { "" };
-                                eprintln!(
-                                    "OAuth still invalid for provider '{}'; launching `reformed auth login {}` for a {}login and retrying once...",
-                                    login_provider, login_provider, freshness
-                                );
-                                let login_result = run_oneshot_oauth_login_repair(
-                                    cli.clone(),
-                                    &login_provider,
-                                    force_fresh,
-                                )
-                                .await;
-                                let retry_fut = hermes_cli::commands::handle_cli_chat(
-                                    Some(cli.oneshot.clone().unwrap_or_default()),
-                                    None,
-                                    false,
-                                    global_model_override.clone(),
-                                    global_provider_override.clone(),
-                                    global_allow_tools_override,
-                                );
-                                result = finish_oneshot_oauth_login_repair(
-                                    &cli,
-                                    &login_provider,
-                                    login_result,
-                                    result,
-                                    retry_fut,
-                                )
-                                .await;
-                            }
+                    if let Some((login_provider, force_fresh)) =
+                        result.as_ref().err().and_then(|retry_err| {
+                            oneshot_auto_verify_oauth_provider(
+                                retry_err,
+                                Some(provider.as_str()),
+                                oneshot_auth_model_hint.as_deref(),
+                            )
+                            .map(|p| (p, oneshot_auth_requires_fresh_login(retry_err)))
+                        })
+                    {
+                        // Every provider that reaches here supports `auth login`.
+                        if !oneshot_login_prompt_available() {
+                            eprintln!(
+                                "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed auth login {}` in a real terminal, then retry.",
+                                login_provider, login_provider
+                            );
+                        } else {
+                            let freshness = if force_fresh { "fresh " } else { "" };
+                            eprintln!(
+                                "OAuth still invalid for provider '{}'; launching `reformed auth login {}` for a {}login and retrying once...",
+                                login_provider, login_provider, freshness
+                            );
+                            let login_result = run_oneshot_oauth_login_repair(
+                                cli.clone(),
+                                &login_provider,
+                                force_fresh,
+                            )
+                            .await;
+                            let retry_fut = hermes_cli::commands::handle_cli_chat(
+                                Some(cli.oneshot.clone().unwrap_or_default()),
+                                None,
+                                false,
+                                global_model_override.clone(),
+                                global_provider_override.clone(),
+                                global_allow_tools_override,
+                            );
+                            result = finish_oneshot_oauth_login_repair(
+                                &cli,
+                                &login_provider,
+                                login_result,
+                                result,
+                                retry_fut,
+                            )
+                            .await;
                         }
                     }
                 }
@@ -308,7 +305,7 @@ async fn run_main_with_cli(mut cli: Cli) {
                 eprintln!("Error: {}", e);
                 std::process::exit(1);
             }
-            return;
+            return ExitCode::SUCCESS;
         }
     }
 
@@ -410,7 +407,7 @@ async fn run_main_with_cli(mut cli: Cli) {
         }
         CliCommand::Gateway(GatewayArgs {
             action, timeout, ..
-        }) if action.as_deref() == Some("ensure") => run_gateway_ensure(&timeout),
+        }) if action.as_deref() == Some("ensure") => return run_gateway_ensure(&timeout),
         CliCommand::Gateway(GatewayArgs {
             action,
             platform,
@@ -768,7 +765,7 @@ async fn run_main_with_cli(mut cli: Cli) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         CliCommand::Audit(AuditArgs {
             command:
@@ -787,7 +784,7 @@ async fn run_main_with_cli(mut cli: Cli) {
             if code != 0 {
                 std::process::exit(code);
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         CliCommand::ImportHermesSessions(ImportHermesSessionsArgs {
             export,
@@ -811,7 +808,7 @@ async fn run_main_with_cli(mut cli: Cli) {
                     std::process::exit(1);
                 }
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         CliCommand::Migrate(MigrateArgs {
             from,
@@ -841,7 +838,7 @@ async fn run_main_with_cli(mut cli: Cli) {
                     std::process::exit(1);
                 }
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         CliCommand::ImportAgent(ImportAgentArgs {
             agent,
@@ -857,7 +854,7 @@ async fn run_main_with_cli(mut cli: Cli) {
             if code != 0 {
                 std::process::exit(code);
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         CliCommand::Bench(BenchArgs { iterations, json }) => {
             match hermes_cli::commands::run_offline_bench(iterations)
@@ -869,7 +866,7 @@ async fn run_main_with_cli(mut cli: Cli) {
                     std::process::exit(2);
                 }
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         CliCommand::SloRollback(args) => {
             let options = hermes_cli::commands::SloRollbackOptions {
@@ -881,7 +878,7 @@ async fn run_main_with_cli(mut cli: Cli) {
                 json: args.json,
             };
             match hermes_cli::commands::run_slo_rollback_cli(options).await {
-                Ok(false) => return,
+                Ok(false) => return ExitCode::SUCCESS,
                 Ok(true) => std::process::exit(1),
                 Err(error) => {
                     eprintln!("Error: {error}");
@@ -900,7 +897,7 @@ async fn run_main_with_cli(mut cli: Cli) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         CliCommand::Version => hermes_cli::commands::handle_cli_version(),
         CliCommand::Cron(CronArgs {
@@ -1059,6 +1056,7 @@ async fn run_main_with_cli(mut cli: Cli) {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }
+    ExitCode::SUCCESS
 }
 
 async fn finish_oneshot_oauth_login_repair<T>(

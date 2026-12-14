@@ -35,11 +35,19 @@ use crate::guard::{SkillGuard, MAX_SINGLE_SKILL_FILE_BYTES};
 mod edge_tests;
 #[path = "proposals_fs.rs"]
 mod fs_ops;
+#[path = "proposals_review.rs"]
+mod review;
 #[cfg(test)]
 #[path = "proposals_tests.rs"]
 mod tests;
 #[path = "proposals_types.rs"]
 mod types;
+
+pub use review::{
+    compute_proposal_revision_sha256, ProposalDetail, ProposalPage, ProposalSummary,
+    DEFAULT_PROPOSAL_DIFF_MAX_BYTES, DEFAULT_PROPOSAL_PAGE_LIMIT, MAX_PROPOSAL_DIFF_MAX_BYTES,
+    MAX_PROPOSAL_PAGE_LIMIT,
+};
 
 pub(crate) use fs_ops::acquire_skill_mutation_lock;
 use fs_ops::{
@@ -56,7 +64,7 @@ pub use types::{
     SkillProposal,
 };
 
-fn consumption_status(
+pub(crate) fn consumption_status(
     locks_dir: &File,
     proposal: &SkillProposal,
 ) -> Result<Option<ProposalStatus>, ProposalError> {
@@ -136,7 +144,7 @@ fn verify_proposal_integrity(
     Ok(())
 }
 
-fn verify_loaded_identity(
+pub(super) fn verify_loaded_identity(
     proposal: &SkillProposal,
     proposal_id: &str,
     target_skill_id: &str,
@@ -286,6 +294,16 @@ impl SkillProposalStore {
             &bytes,
         )?;
         Ok(proposal)
+    }
+
+    pub(crate) fn observed_consumption_status(
+        &self,
+        proposal: &SkillProposal,
+    ) -> Result<Option<ProposalStatus>, ProposalError> {
+        let Some(locks_dir) = open_subdir_at(&self.skills_root_dir, LOCKS_SUBDIR, false)? else {
+            return Ok(None);
+        };
+        consumption_status(&locks_dir, proposal)
     }
 
     /// Lists all currently pending proposals after verifying complete byte-faithful diff integrity.

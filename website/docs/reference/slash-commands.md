@@ -28,7 +28,8 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | `/retry` | Retry the last message (resend to agent) |
 | `/undo` | Remove the last user/assistant exchange |
 | `/title` | Set a title for the current session (usage: /title My Session Name) |
-| `/compress [focus topic]` | Manually compress conversation context (flush memories + summarize). Optional focus topic narrows what the summary preserves. |
+| `/compress [focus topic]` | Compress earlier turns and keep recent messages. A topic prioritises up to 3 excerpts containing that phrase, ignoring case. |
+| `/context` | Show context use. When a known prompt cache is estimated to expire within 30 seconds, the CLI flags the cost of compacting early. Compaction stays manual during that window. |
 | `/rollback` | List or restore filesystem checkpoints (usage: /rollback [number]) |
 | `/snapshot [create\|restore <id>\|prune]` (alias: `/snap`) | Create or restore state snapshots of Hermes config/state. `create [label]` saves a snapshot, `restore <id>` reverts to it, `prune [N]` removes old snapshots, or list all with no args. |
 | `/stop` | Kill all running background processes |
@@ -184,7 +185,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/retry` | Retry the last message. |
 | `/undo` | Remove the last exchange. |
 | `/sethome` (alias: `/set-home`) | Mark the current chat as the platform home channel for deliveries. |
-| `/compress [focus topic]` | Manually compress conversation context. Optional focus topic narrows what the summary preserves. |
+| `/compress` | Summarise earlier turns and keep recent messages. Focus topics are available in the CLI only. |
 | `/topic [off\|help\|session-id]` | **Telegram DM only.** Inspect Rust-native topic sessions. `/topic off` is an idempotent no-op because this fork has no Python topic binding tables; `/topic help` shows usage; `/topic <session-id>` restores a previous session into the current topic. See [Multi-session DM mode](/docs/user-guide/messaging/telegram#multi-session-dm-mode-topic). |
 | `/title [name]` | Set or show the session title. |
 | `/resume [name]` | Resume a previously named session. |

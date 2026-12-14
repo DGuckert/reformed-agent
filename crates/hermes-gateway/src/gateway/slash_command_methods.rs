@@ -360,20 +360,13 @@ impl Gateway {
         if matches!(result, GatewayCommandResult::Unknown(_)) {
             match self.resolve_skill_slash_command(command_text) {
                 Ok(Some(message)) => {
-                    if let Some(command_name) = Self::extract_command_name(command_text) {
-                        self.emit_hook_event(
-                            &format!("command:{}", command_name),
-                            serde_json::json!({
-                                "platform": incoming.platform,
-                                "chat_id": incoming.chat_id,
-                                "user_id": incoming.user_id,
-                                "session_id": session_key,
-                                "command": command_name,
-                                "kind": "skill"
-                            }),
-                        )
-                        .await;
-                    }
+                    self.emit_slash_command_hook(
+                        incoming,
+                        session_key,
+                        command_text,
+                        Some("skill"),
+                    )
+                    .await;
                     return Ok(SlashCommandOutcome::ForwardToAgent { message });
                 }
                 Ok(None) => {}
@@ -390,19 +383,8 @@ impl Gateway {
             }
         }
         if !matches!(result, GatewayCommandResult::Unknown(_)) {
-            if let Some(command_name) = Self::extract_command_name(command_text) {
-                self.emit_hook_event(
-                    &format!("command:{}", command_name),
-                    serde_json::json!({
-                        "platform": incoming.platform,
-                        "chat_id": incoming.chat_id,
-                        "user_id": incoming.user_id,
-                        "session_id": session_key,
-                        "command": command_name
-                    }),
-                )
+            self.emit_slash_command_hook(incoming, session_key, command_text, None)
                 .await;
-            }
         }
         if let GatewayCommandResult::ForwardPrompt { prompt } = result {
             return Ok(SlashCommandOutcome::ForwardToAgent { message: prompt });
@@ -416,22 +398,34 @@ impl Gateway {
                 .resolve_command_approval(incoming, session_key, generation, choice, resolve_all)
                 .await;
         }
-        let handled = self
+        let _ = self
             .apply_command_result(incoming, session_key, result, browser, generation)
             .await?;
-        Ok(if handled {
-            SlashCommandOutcome::Handled
-        } else {
-            SlashCommandOutcome::ForwardToAgent {
-                message: command_text.to_string(),
+        Ok(SlashCommandOutcome::Handled)
+    }
+
+    fn approval_rejection_reply(
+        resolution: Option<hermes_tools::gateway_approval::Resolution>,
+    ) -> Option<&'static str> {
+        use hermes_tools::gateway_approval::Resolution;
+        match resolution {
+            None => {
+                Some("The conversation changed. Check the pending command before replying again.")
             }
-        })
+            Some(Resolution::NothingPending) => {
+                Some("No command is waiting for approval in this chat.")
+            }
+            Some(Resolution::NotRequester) => {
+                Some("Only the user who asked for this command can approve or deny it.")
+            }
+            Some(Resolution::Resolved) => None,
+        }
     }
 
     /// `/approve` and `/deny`: answer the session's pending terminal command
     /// (see `hermes_tools::gateway_approval`). Only the user who asked may
-    /// answer, and only once scope exists here; an approval forwards the turn
-    /// that retries the command.
+    /// answer, and only once scope exists here; `/approve` defers resolution
+    /// until the caller holds the session turn fence exclusively.
     async fn resolve_command_approval(
         &self,
         incoming: &IncomingMessage,
@@ -441,41 +435,33 @@ impl Gateway {
         resolve_all: bool,
     ) -> Result<SlashCommandOutcome, GatewayError> {
         use hermes_tools::approval::ApprovalChoice;
-        use hermes_tools::gateway_approval::{self, Resolution};
+        use hermes_tools::gateway_approval;
 
         let deny = choice == ApprovalChoice::Deny;
         let reply = if !deny && (resolve_all || choice != ApprovalChoice::Once) {
             "Only one-time approval is available here: reply /approve."
+        } else if !deny {
+            let pending = self
+                .session_manager
+                .with_current_generation(session_key, generation, || {
+                    gateway_approval::pending_request_id(session_key, &incoming.user_id)
+                })
+                .await;
+            match pending {
+                Some(Ok(request_id)) => {
+                    return Ok(SlashCommandOutcome::ApproveAndRetry { request_id });
+                }
+                other => Self::approval_rejection_reply(other.and_then(Result::err))
+                    .expect("non-resolved approval status yields reply"),
+            }
         } else {
             let resolution = self
                 .session_manager
                 .with_current_generation(session_key, generation, || {
-                    if deny {
-                        gateway_approval::deny(session_key, &incoming.user_id)
-                    } else {
-                        gateway_approval::approve(session_key, &incoming.user_id)
-                    }
+                    gateway_approval::deny(session_key, &incoming.user_id)
                 })
                 .await;
-            match resolution {
-                None => {
-                    "The conversation changed. Check the pending command before replying again."
-                }
-                Some(Resolution::NothingPending) => {
-                    "No command is waiting for approval in this chat."
-                }
-                Some(Resolution::NotRequester) => {
-                    "Only the user who asked for this command can approve or deny it."
-                }
-                Some(Resolution::Resolved) if deny => "Denied. The command will not run.",
-                // Nothing is sent first: a failed send must not leave a grant
-                // without the turn that uses or revokes it.
-                Some(Resolution::Resolved) => {
-                    return Ok(SlashCommandOutcome::ForwardToAgent {
-                        message: gateway_approval::APPROVED_RETRY_MESSAGE.to_string(),
-                    });
-                }
-            }
+            Self::approval_rejection_reply(resolution).unwrap_or("Denied. The command will not run.")
         };
         self.send_message_threaded(
             &incoming.platform,
@@ -557,10 +543,7 @@ impl Gateway {
             .map(|warning| format!("⚠️ {warning}"))
     }
 
-    fn persist_gateway_default_model_to_config(
-        &self,
-        model: &str,
-    ) -> Result<Option<PathBuf>, String> {
+    async fn persist_gateway_default_model_to_config(&self, model: &str) -> String {
         let Some(path) = self
             .config
             .model_switch_config_path
@@ -568,14 +551,35 @@ impl Gateway {
             .map(str::trim)
             .filter(|path| !path.is_empty())
         else {
-            return Ok(None);
+            *self.default_model.write().await = Some(model.to_owned());
+            return "Saved as the gateway default for this process; no config path was configured."
+                .to_string();
         };
+        // The writer owns its place in the queue even if the requesting session
+        // disconnects. Other sessions can read the last default during disk I/O.
+        let permit = Arc::clone(&self.model_writer).lock_owned().await;
+        let default_model = Arc::clone(&self.default_model);
         let path = PathBuf::from(path);
-        let mut disk = load_user_config_file(&path)
-            .map_err(|err| format!("load {}: {err}", path.display()))?;
-        disk.model = Some(model.to_string());
-        save_config_yaml(&path, &disk).map_err(|err| format!("save {}: {err}", path.display()))?;
-        Ok(Some(path))
+        let model = model.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let note = match hermes_config::persist_model_selection(&path, &model) {
+                Ok(_) => format!("Saved to {}.", path.display()),
+                // Keep the existing process-only fallback on a file or syntax error.
+                // Never send the underlying error, which can quote profile values.
+                Err(hermes_config::ConfigError::ParseError(_)) => {
+                    warn!("Cannot read or save the gateway default model");
+                    "⚠️ Config save failed. The switch remains active for this gateway process.".into()
+                }
+                Err(_) => {
+                    return "⚠️ Config save failed. Session only. Check managed settings and concurrent edits.".into();
+                }
+            };
+            *default_model.blocking_write() = Some(model);
+            note
+        })
+        .await
+        .unwrap_or_else(|_| "⚠️ Config save failed. The configuration writer stopped.".into())
     }
 
     async fn apply_model_switch_command(
@@ -610,20 +614,7 @@ impl Gateway {
         }
 
         if persist {
-            *self.default_model.write().await = Some(request.model.clone());
-            match self.persist_gateway_default_model_to_config(&request.model) {
-                Ok(Some(path)) => lines.push(format!("Saved to {}.", path.display())),
-                Ok(None) => lines.push(
-                    "Saved as the gateway default for this process; no config path was configured."
-                        .to_string(),
-                ),
-                Err(err) => {
-                    warn!(error = %err, "Failed to persist gateway model switch");
-                    lines.push(format!(
-                        "⚠️ Config save failed: {err}. The switch remains active for this gateway process."
-                    ));
-                }
-            }
+            lines.push(self.persist_gateway_default_model_to_config(&request.model).await);
         } else {
             lines.push("Session only. Use `/model <name> --global` to persist.".to_string());
         }
@@ -648,6 +639,155 @@ impl Gateway {
         Ok(())
     }
 
+    fn format_compression_outcome(outcome: CompressionOutcome) -> String {
+        match outcome {
+            CompressionOutcome::HistoryChanged => {
+                "Conversation changed during compression. Run `/compress` again.".to_string()
+            }
+            CompressionOutcome::Unchanged => {
+                "📦 Context compressed. Removed 0 old messages.".to_string()
+            }
+            CompressionOutcome::Compressed {
+                removed_messages,
+                summary_warning,
+            } => {
+                let mut reply =
+                    format!("📦 Context compressed. Removed {removed_messages} old messages.");
+                if let Some(warning) = summary_warning {
+                    reply.push_str("\n\n");
+                    reply.push_str(&warning);
+                }
+                reply
+            }
+        }
+    }
+
+    async fn emit_slash_command_hook(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+        command_text: &str,
+        kind: Option<&str>,
+    ) {
+        if let Some(command_name) = Self::extract_command_name(command_text) {
+            let mut payload = serde_json::json!({
+                "platform": incoming.platform,
+                "chat_id": incoming.chat_id,
+                "user_id": incoming.user_id,
+                "session_id": session_key,
+                "command": command_name
+            });
+            if let Some(kind) = kind {
+                payload["kind"] = serde_json::json!(kind);
+            }
+            self.emit_hook_event(&format!("command:{}", command_name), payload)
+                .await;
+        }
+    }
+
+    async fn send_compress_refusal_if_current(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+        generation: &SessionGeneration,
+    ) -> Result<(), GatewayError> {
+        let is_current = self
+            .session_manager
+            .with_current_generation(session_key, Some(generation.clone()), || ())
+            .await
+            .is_some();
+        if is_current {
+            self.send_message(
+                &incoming.platform,
+                &incoming.chat_id,
+                COMPRESS_BUSY_OR_RECOVERY_REFUSAL,
+                None,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn apply_compress_command(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+        generation: Option<&SessionGeneration>,
+    ) -> Result<bool, GatewayError> {
+        let Some(generation) = generation else {
+            return Ok(true);
+        };
+        let permit = {
+            let mut busy = self.busy_sessions.write().await;
+            busy.try_claim_compress(session_key)
+        };
+        let Some(permit) = permit else {
+            self.send_compress_refusal_if_current(incoming, session_key, generation)
+                .await?;
+            return Ok(true);
+        };
+        if self.has_unresolved_reply_recovery(session_key).await {
+            drop(permit);
+            self.send_compress_refusal_if_current(incoming, session_key, generation)
+                .await?;
+            return Ok(true);
+        }
+        let reply = self
+            .compress_context(session_key, generation, 24)
+            .await
+            .map(Self::format_compression_outcome);
+        drop(permit);
+        if let Some(reply) = reply {
+            self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
+                .await?;
+        }
+        Ok(true)
+    }
+
+    async fn run_committed_reset(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+    ) -> Result<(), GatewayError> {
+        let registry = self.hook_registry.read().await.clone();
+        let reset = self
+            .session_manager
+            .reset_session_for_command(
+                &incoming.platform,
+                &incoming.chat_id,
+                &incoming.user_id,
+                self.browser_retirer.as_ref(),
+            )
+            .await
+            .map_err(|error| GatewayError::Platform(error.to_owned()))?;
+        let busy_sessions = Arc::clone(&self.busy_sessions);
+        let session_key_owned = session_key.to_owned();
+        let incoming_owned = incoming.clone();
+        // Once reset commits, generation-scoped busy-queue invalidation and
+        // reset hooks run in a spawned task with zero intervening `.await`s so
+        // caller cancellation cannot skip invalidation while replacement-
+        // generation work admitted in the window survives.
+        let _ = tokio::spawn(async move {
+            busy_sessions.write().await.invalidate_pending_on_reset(
+                &session_key_owned,
+                reset.old_generation.as_ref(),
+                &reset.replacement_generation,
+            );
+            if let Some(registry) = registry {
+                Self::run_reset_lifecycle(
+                    &registry,
+                    &incoming_owned,
+                    &session_key_owned,
+                    reset.old_session,
+                    reset.reset_session,
+                )
+                .await;
+            }
+        })
+        .await;
+        Ok(())
+    }
+
     async fn apply_command_result(
         &self,
         incoming: &IncomingMessage,
@@ -665,28 +805,7 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::ResetSession(reply) => {
-                let registry = self.hook_registry.read().await.clone();
-                let (old_session, reset_session) = self
-                    .session_manager
-                    .reset_session_for_command(
-                        &incoming.platform,
-                        &incoming.chat_id,
-                        &incoming.user_id,
-                        self.browser_retirer.as_ref(),
-                    )
-                    .await
-                    .map_err(|error| GatewayError::Platform(error.to_owned()))?;
-                if let Some(registry) = registry {
-                    let session_key = session_key.to_owned();
-                    let incoming = incoming.clone();
-                    // A committed reset owns its complete lifecycle even if
-                    // the adapter request stops waiting for the reply.
-                    if let Err(error) = tokio::spawn(async move {
-                        Self::run_reset_lifecycle(&registry, &incoming, &session_key, old_session, reset_session).await;
-                    }).await {
-                        tracing::warn!(%error, "Gateway reset lifecycle task failed");
-                    }
-                }
+                self.run_committed_reset(incoming, session_key).await?;
                 self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                     .await?;
                 Ok(true)
@@ -829,29 +948,8 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::CompressContext(_) => {
-                let Some(generation) = generation.as_ref() else {
-                    return Ok(true);
-                };
-                let reply = match self.compress_context(session_key, generation, 24).await {
-                    None => return Ok(true),
-                    Some(CompressionOutcome::HistoryChanged) => {
-                        "Conversation changed during compression. Run `/compress` again.".to_string()
-                    }
-                    Some(CompressionOutcome::Unchanged) => {
-                        "📦 Context compressed. Removed 0 old messages.".to_string()
-                    }
-                    Some(CompressionOutcome::Compressed { removed_messages, summary_warning }) => {
-                        let mut reply = format!("📦 Context compressed. Removed {removed_messages} old messages.");
-                        if let Some(warning) = summary_warning {
-                            reply.push_str("\n\n");
-                            reply.push_str(&warning);
-                        }
-                        reply
-                    }
-                };
-                self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
-                    .await?;
-                Ok(true)
+                self.apply_compress_command(incoming, session_key, generation.as_ref())
+                    .await
             }
             GatewayCommandResult::ShowInsights(text) => {
                 self.send_message(&incoming.platform, &incoming.chat_id, &text, None)
@@ -1136,10 +1234,15 @@ impl Gateway {
                     .await?;
                     return Ok(true);
                 }
-                self.route_non_streaming(
-                    incoming, messages, session_key, browser.cloned(), generation,
-                )
-                    .await?;
+                self.route_non_streaming(TurnDeliveryContext {
+                    incoming,
+                    messages,
+                    session_key,
+                    browser: browser.cloned(),
+                    generation,
+                    fence: None,
+                })
+                .await?;
                 Ok(true)
             }
             GatewayCommandResult::Undo => {

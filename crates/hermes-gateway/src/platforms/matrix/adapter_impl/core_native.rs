@@ -16,10 +16,12 @@ impl MatrixAdapter {
         base.validate_token()?;
         let client = base.build_client()?;
         if let Some(cfg) = &decrypt_ffi {
+            let args_len = cfg.args.len();
+            let timeout_ms = cfg.timeout.as_millis() as u64;
             info!(
                 command = %cfg.command,
-                args_len = cfg.args.len(),
-                timeout_ms = cfg.timeout.as_millis() as u64,
+                args_len,
+                timeout_ms,
                 "Matrix decrypt FFI bridge enabled"
             );
         }
@@ -448,9 +450,11 @@ impl MatrixAdapter {
             .receive_sync_changes(sync_changes, &runtime.decryption_settings)
             .await
             .map_err(|e| Self::native_err("receive_sync_changes failed", e))?;
+        let to_device_events = to_device.len();
+        let room_key_updates_count = room_key_updates.len();
         debug!(
-            to_device_events = to_device.len(),
-            room_key_updates = room_key_updates.len(),
+            to_device_events,
+            room_key_updates = room_key_updates_count,
             "Processed Matrix native crypto sync changes"
         );
         Ok(())

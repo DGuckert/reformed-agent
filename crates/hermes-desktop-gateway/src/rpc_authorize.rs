@@ -39,6 +39,7 @@ impl RpcCallerPolicy {
         ]);
         if allow_host_exec {
             scopes.insert(RpcScope::HostExec);
+            scopes.insert(RpcScope::SkillProposalManage);
         }
         Self {
             scopes,

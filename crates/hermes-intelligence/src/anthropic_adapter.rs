@@ -403,17 +403,18 @@ pub fn convert_messages_to_anthropic(
                     cache_control: m.get("cache_control").cloned(),
                 };
 
-                if let Some(last) = result.last_mut() {
-                    if last.role == "user" {
-                        if let AnthropicContent::Blocks(ref mut blocks) = last.content {
-                            let has_tool_result = blocks.first().is_some_and(|b| {
-                                matches!(b, AnthropicContentBlock::ToolResult { .. })
-                            });
-                            if has_tool_result {
-                                blocks.push(tool_result);
-                                continue;
-                            }
-                        }
+                if let Some(AnthropicMessage {
+                    role,
+                    content: AnthropicContent::Blocks(blocks),
+                }) = result.last_mut()
+                {
+                    if role == "user"
+                        && blocks
+                            .first()
+                            .is_some_and(|b| matches!(b, AnthropicContentBlock::ToolResult { .. }))
+                    {
+                        blocks.push(tool_result);
+                        continue;
                     }
                 }
 

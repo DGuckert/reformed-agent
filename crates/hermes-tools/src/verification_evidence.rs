@@ -203,7 +203,7 @@ pub fn verification_status(session_id: Option<&str>, cwd: Option<&Path>) -> Veri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::TEST_ENV_LOCK;
+    use crate::test_env::lock_env;
 
     struct EnvGuard {
         key: &'static str,
@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn records_and_reads_passive_verification_status() {
         let _global = hermes_config::managed_gateway::test_lock::lock();
-        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = lock_env();
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let repo = tmp.path().join("repo");
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn reports_not_applicable_outside_workspace() {
         let _global = hermes_config::managed_gateway::test_lock::lock();
-        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = lock_env();
         let tmp = tempdir_outside_workspaces();
         let home = tmp.path().join("home");
         let plain = tmp.path().join("plain");
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn covers_truncation_filters_failure_and_unknown_status() {
         let _global = hermes_config::managed_gateway::test_lock::lock();
-        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _guard = lock_env();
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let repo_a = tmp.path().join("repo_a");

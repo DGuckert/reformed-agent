@@ -107,6 +107,26 @@ mod coverage_agent_loop_part5 {
                 ))
                 .is_ok());
 
+            // Stream unauthorized error when OAuth retry declines -> falls through line 1134
+            let unauth_stream = QueueProvider::from_streams(vec![vec![Err(AgentError::LlmApi(
+                "401 Unauthorized".into(),
+            ))]]);
+            let unauth_agent = AgentLoop::new(
+                base_cfg(home.path()),
+                Arc::new(ToolRegistry::new()),
+                unauth_stream,
+            );
+            assert!(rt
+                .block_on(unauth_agent.collect_stream_llm_response(
+                    &ctx,
+                    &[],
+                    None,
+                    "gpt-4o",
+                    None,
+                    &|_| {},
+                ))
+                .is_err());
+
             // LSP context note + rollback without checkpoint + poisoned evolution_counters (both run & run_stream)
             let src_dir = home.path().join("src");
             std::fs::create_dir_all(&src_dir).unwrap();
@@ -219,8 +239,15 @@ mod coverage_agent_loop_part5 {
             ]
             .join("\n");
             for streaming in [false, true] {
+                let mut cfg = base_cfg(ledger_home.path());
+                cfg.stored_system_prompt = Some(format!(
+                    "{SESSION_OBJECTIVE_PREFIX}Exponentiate Solana wallet via trading."
+                ));
+                if streaming {
+                    cfg.max_turns = 0;
+                }
                 let agent = AgentLoop::new(
-                    base_cfg(ledger_home.path()),
+                    cfg,
                     Arc::new(ToolRegistry::new()),
                     QueueProvider::from_responses(vec![Ok(resp(
                         Some(&deep_reply),
@@ -229,7 +256,6 @@ mod coverage_agent_loop_part5 {
                     ))]),
                 );
                 let msgs = vec![
-                    Message::system("[SESSION_OBJECTIVE] Exponentiate Solana wallet via trading."),
                     Message::user("deep end-to-end review repo /tmp/algotraderv2_rust and produce complete patch plan"),
                 ];
                 let res = if streaming {

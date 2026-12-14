@@ -456,6 +456,21 @@ impl SkillStore for FileSkillStore {
 
     #[instrument(skip(self), fields(name = %name))]
     async fn delete(&self, name: &str) -> Result<(), SkillError> {
+        self.delete_with_canonicalize(name, |dir| async move { fs::canonicalize(dir).await })
+            .await
+    }
+}
+
+impl FileSkillStore {
+    async fn delete_with_canonicalize<F, Fut>(
+        &self,
+        name: &str,
+        canonicalize: F,
+    ) -> Result<(), SkillError>
+    where
+        F: Fn(PathBuf) -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<PathBuf>>,
+    {
         let safe_name = Self::validate_segment(name, "name", false)?;
         let root = self.canonical_root().await?;
         let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
@@ -465,7 +480,7 @@ impl SkillStore for FileSkillStore {
         for dir in candidates {
             let path = dir.join("SKILL.md");
             if fs::try_exists(&path).await.unwrap_or(false) {
-                let real = fs::canonicalize(&dir)
+                let real = canonicalize(dir.clone())
                     .await
                     .map_err(|e| SkillError::Io(e.to_string()))?;
                 if !real.starts_with(&root) {
@@ -485,9 +500,6 @@ impl SkillStore for FileSkillStore {
         // Idempotent: deleting a non-existent skill is fine.
         Ok(())
     }
-}
-
-impl FileSkillStore {
     /// The real path of `dir/SKILL.md` when it resolves inside its boundary:
     /// the link target when the skill folder `dir` is itself a symlink or
     /// junction (std reports a junction as a symlink), otherwise the
@@ -509,10 +521,8 @@ impl FileSkillStore {
             .await
             .map_err(|e| SkillError::Io(e.to_string()))?;
         if !real.starts_with(&boundary) {
-            tracing::warn!(
-                "Skipping skill file outside its boundary: {}",
-                dir.display()
-            );
+            let dir_display = dir.display();
+            tracing::warn!("Skipping skill file outside its boundary: {dir_display}");
             return Ok(None);
         }
         Ok(Some(real))
@@ -525,46 +535,44 @@ impl FileSkillStore {
         let root = self.canonical_root().await?;
         let mut dirs = vec![self.skills_dir.join(&safe_name)];
 
-        if self.skills_dir.exists() {
-            let mut entries = fs::read_dir(&self.skills_dir)
+        let mut entries = fs::read_dir(&self.skills_dir)
+            .await
+            .map_err(|e| SkillError::Io(e.to_string()))?;
+
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|e| SkillError::Io(e.to_string()))?
+        {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if Self::is_hidden_name(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
                 .await
                 .map_err(|e| SkillError::Io(e.to_string()))?;
-
-            while let Some(entry) = entries
-                .next_entry()
+            if !file_type.is_dir() && !file_type.is_symlink() {
+                continue;
+            }
+            let canonical = fs::canonicalize(&path)
+                .await
+                .map_err(|e| SkillError::Io(e.to_string()))?;
+            if !fs::metadata(&canonical)
                 .await
                 .map_err(|e| SkillError::Io(e.to_string()))?
+                .is_dir()
             {
-                let file_name = entry.file_name();
-                let name = file_name.to_string_lossy();
-                if Self::is_hidden_name(&name) {
-                    continue;
-                }
-                let path = entry.path();
-                let file_type = entry
-                    .file_type()
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
-                if !file_type.is_dir() && !file_type.is_symlink() {
-                    continue;
-                }
-                let canonical = fs::canonicalize(&path)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
-                if !fs::metadata(&canonical)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?
-                    .is_dir()
-                {
-                    continue;
-                }
-                if !canonical.starts_with(&root) {
-                    tracing::warn!("Skipping category outside root: {}", path.display());
-                    continue;
-                }
-                let candidate = path.join(&safe_name);
-                dirs.push(candidate);
+                continue;
             }
+            if !canonical.starts_with(&root) {
+                tracing::warn!("Skipping category outside root: {}", path.display());
+                continue;
+            }
+            let candidate = path.join(&safe_name);
+            dirs.push(candidate);
         }
 
         Ok(dirs)
@@ -775,6 +783,29 @@ mod tests {
 
         let result = store.load("temp").await.unwrap();
         assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_reports_canonicalize_io_error() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let skill = Skill {
+            name: "vanished".to_string(),
+            content: "Temporary".to_string(),
+            category: None,
+            description: None,
+        };
+        store.save(&skill).await.unwrap();
+
+        let err = store
+            .delete_with_canonicalize("vanished", |_| async {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SkillError::Io(_)));
+        let saved = store.load(&skill.name).await.unwrap().unwrap();
+        assert_eq!(saved.content, skill.content);
     }
 
     #[tokio::test]
@@ -1141,7 +1172,33 @@ mod tests {
         )
         .unwrap();
 
-        assert!(store.load("sneaky").await.unwrap().is_none());
+        struct EnableAllTrace;
+        impl tracing::Subscriber for EnableAllTrace {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        assert!(tracing::instrument::WithSubscriber::with_subscriber(
+            async {
+                let span = tracing::info_span!("t", k = tracing::field::Empty);
+                span.record("k", 1u64);
+                span.follows_from(&span);
+                tracing::Instrument::instrument(store.load("sneaky"), span).await
+            },
+            EnableAllTrace,
+        )
+        .await
+        .unwrap()
+        .is_none());
         let metas = store.list().await.unwrap();
         assert!(!metas.iter().any(|m| m.name == "sneaky"));
     }

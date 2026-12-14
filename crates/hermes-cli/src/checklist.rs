@@ -108,10 +108,11 @@ pub fn curses_checklist(
         };
     }
 
-    if atty_is_tty() {
-        if let Ok(result) = curses_checklist_inner(title, items, selected, status_fn) {
-            return result;
-        }
+    if let Some(result) = atty_is_tty()
+        .then(|| curses_checklist_inner(title, items, selected, status_fn).ok())
+        .flatten()
+    {
+        return result;
     }
     numbered_fallback(title, items, selected, status_fn)
 }
@@ -195,6 +196,13 @@ fn render_header_line(
     let shown = truncate_for_terminal(text, max_x);
     execute!(stdout, cursor::MoveTo(0, y))?;
     write!(stdout, "\x1b[1;38;5;213m{shown}\x1b[0m")
+}
+
+fn render_select_hint(stdout: &mut impl Write, count: usize) -> io::Result<()> {
+    write!(
+        stdout,
+        "\x1b[38;5;245m  ↑↓ navigate  ENTER confirm  ESC cancel  •  {count} option(s)\x1b[0m"
+    )
 }
 
 fn adjust_scroll(cursor_pos: usize, scroll_offset: &mut usize, visible_rows: usize) {
@@ -473,11 +481,7 @@ fn curses_select_inner(
         let title_text = format!("✦ {title}");
         render_header_line(&mut stdout, 0, &title_text, max_x)?;
         execute!(stdout, cursor::MoveTo(0, 1))?;
-        let count = items.len();
-        write!(
-            stdout,
-            "\x1b[38;5;245m  ↑↓ navigate  ENTER confirm  ESC cancel  •  {count} option(s)\x1b[0m"
-        )?;
+        render_select_hint(&mut stdout, items.len())?;
 
         for (draw_i, i) in
             (scroll_offset..items.len().min(scroll_offset + visible_rows)).enumerate()

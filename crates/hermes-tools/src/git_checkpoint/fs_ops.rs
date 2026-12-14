@@ -68,6 +68,10 @@ pub(super) fn open_regular_nofollow(
         }
         Err(e) => return Err(CheckpointError::Io(e)),
     };
+    verify_opened_regular(file, rel).map(Some)
+}
+
+fn verify_opened_regular(file: File, rel: &str) -> Result<File, CheckpointError> {
     let meta = file.metadata()?;
     #[cfg(windows)]
     {
@@ -80,7 +84,7 @@ pub(super) fn open_regular_nofollow(
     if !meta.file_type().is_file() {
         return Err(CheckpointError::SymlinkOrSpecialFile(rel.to_owned()));
     }
-    Ok(Some(file))
+    Ok(file)
 }
 
 /// Ensures parent directories for `rel` exist under `worktree_root`, verifying
@@ -343,4 +347,39 @@ where
     }
     sync_dir_durable(parent)?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod win_tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    use super::*;
+
+    #[test]
+    fn verify_opened_regular_rejects_reparse_point_handle() {
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = tmp.path().join("junc");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&link)
+            .unwrap();
+        assert!(matches!(
+            verify_opened_regular(file, "junc"),
+            Err(CheckpointError::SymlinkOrSpecialFile(_))
+        ));
+    }
 }

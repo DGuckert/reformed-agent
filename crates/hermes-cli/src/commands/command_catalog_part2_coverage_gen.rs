@@ -474,6 +474,8 @@ fn run_isolated(test: &str) -> bool {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
+        .env_remove("HERMES_SKILL_GUARD_MODE")
+        .env_remove("HERMES_GUARD_MODE")
         .output()
         .expect("run the isolated test");
     let stdout = String::from_utf8_lossy(&out.stdout);

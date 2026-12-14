@@ -224,26 +224,30 @@ impl DiskCleanup {
             return None;
         }
 
-        if let Ok(abs) = normalized_path(path) {
-            let home = fs::canonicalize(&self.hermes_home).unwrap_or_else(|_| {
-                absolute_path(&self.hermes_home).unwrap_or(self.hermes_home.clone())
-            });
-            if let Ok(rel) = abs.strip_prefix(&home) {
-                let mut parts = rel.components().filter_map(|c| c.as_os_str().to_str());
-                let top = parts.next().unwrap_or("");
-                if PROTECTED_AUTO_TOP_LEVEL.contains(&top) {
-                    return None;
-                }
-                if top == "cron" || top == "cronjobs" {
-                    return match parts.next() {
-                        Some("output") => Some("cron-output"),
-                        _ => None,
-                    };
-                }
-                if top == "cache" {
-                    return Some("temp");
-                }
-            }
+        let home = fs::canonicalize(&self.hermes_home).unwrap_or_else(|_| {
+            absolute_path(&self.hermes_home).unwrap_or(self.hermes_home.clone())
+        });
+        let parts: Vec<String> = normalized_path(path)
+            .ok()
+            .and_then(|abs| abs.strip_prefix(&home).ok().map(Path::to_path_buf))
+            .map(|rel| {
+                rel.components()
+                    .filter_map(|c| c.as_os_str().to_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let top = parts.first().map(String::as_str).unwrap_or("");
+        if PROTECTED_AUTO_TOP_LEVEL.contains(&top) {
+            return None;
+        }
+        if top == "cron" || top == "cronjobs" {
+            return match parts.get(1).map(String::as_str) {
+                Some("output") => Some("cron-output"),
+                _ => None,
+            };
+        }
+        if top == "cache" {
+            return Some("temp");
         }
 
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -533,11 +537,18 @@ impl DiskCleanup {
     }
 
     fn remove_empty_dirs(&self) -> usize {
+        self.remove_empty_dirs_with_reader(|dir| fs::read_dir(dir))
+    }
+
+    fn remove_empty_dirs_with_reader(
+        &self,
+        read_dir: fn(&Path) -> std::io::Result<fs::ReadDir>,
+    ) -> usize {
         let mut dirs = Vec::new();
         collect_pruned_dirs_postorder(&self.hermes_home, &self.hermes_home, &mut dirs);
         let mut removed = 0usize;
         for dir in dirs {
-            if let Ok(mut entries) = fs::read_dir(&dir) {
+            if let Ok(mut entries) = read_dir(&dir) {
                 if entries.next().is_some() {
                     continue;
                 }
@@ -1037,6 +1048,21 @@ mod tests {
         assert_eq!(cleaner.guess_category(&jobs), None);
         assert_eq!(cleaner.guess_category(&lock), None);
         assert_eq!(cleaner.guess_category(&output), Some("cron-output"));
+    }
+
+    #[test]
+    fn remove_empty_dirs_skips_unreadable_directories() {
+        let tmp = TempDir::new().unwrap();
+        let cleaner = cleaner(&tmp);
+        let empty = cleaner.hermes_home().join("scratch_empty");
+        fs::create_dir_all(&empty).unwrap();
+
+        let removed = cleaner.remove_empty_dirs_with_reader(|_| {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+
+        assert_eq!(removed, 0);
+        assert!(empty.exists());
     }
 
     #[cfg(unix)]

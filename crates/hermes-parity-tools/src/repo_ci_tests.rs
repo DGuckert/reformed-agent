@@ -150,8 +150,8 @@ fn run_exits_with_the_refusal_on_windows() {
     assert!(error.contains("not supported on Windows"));
 }
 
-/// The gates of the hosted `test` job, each of which the runner must run whole.
-const HOSTED_GATES: [&str; 20] = [
+/// Commands that the hosted job and local runner execute in the same form.
+const SHARED_GATES: [&str; 19] = [
     "bash scripts/run-python-parity-governance-tests.sh",
     "cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD",
     "cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status",
@@ -166,7 +166,6 @@ const HOSTED_GATES: [&str; 20] = [
     "bash scripts/clippy-warning-gate.sh --check",
     "cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture",
     "bash scripts/check-runtime-placeholders.sh",
-    "cargo nextest run --locked --workspace --no-fail-fast",
     "cargo test --workspace --locked --doc",
     "cargo run --locked -q -p hermes-parity-tools -- check-fork-carry",
     "cargo test -p hermes-source-parity-tests --test global_parity_governance",
@@ -185,7 +184,24 @@ fn every_hosted_test_job_gate_runs_as_a_whole_command() {
         .iter()
         .map(|call| call.join(" "))
         .collect();
-    for gate in HOSTED_GATES {
+    // CI builds the same locked workspace separately to reuse it for fork carry.
+    assert!(run
+        .iter()
+        .any(|line| line == "cargo nextest run --locked --workspace --no-fail-fast"));
+    for command in [
+        r#"cargo metadata --locked --format-version 1 > "$metadata/cargo.json""#,
+        r#"cargo nextest list --locked --workspace --list-type binaries-only --message-format json > "$metadata/binaries.json""#,
+        r#"cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast"#,
+        r#"cargo run --locked -q -p hermes-parity-tools -- check-fork-carry --nextest-metadata "$RUNNER_TEMP/fork-carry""#,
+    ] {
+        assert!(
+            workflow
+                .lines()
+                .any(|line| line.trim().trim_start_matches("run: ") == command),
+            "ci.yml lacks: {command}"
+        );
+    }
+    for gate in SHARED_GATES {
         assert!(workflow.contains(gate), "ci.yml lacks: {gate}");
         assert!(
             run.iter()

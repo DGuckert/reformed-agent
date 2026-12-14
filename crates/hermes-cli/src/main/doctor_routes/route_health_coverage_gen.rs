@@ -387,4 +387,17 @@ fn route_learning_autotune_incident_pack_and_rotate_key_branches() {
 
     // run_incident_pack with snapshot = None and json = false
     run_incident_pack(cli, None, None, false).unwrap();
+
+    // Signing is best effort. Block key creation in a separate disposable profile.
+    let profile = dir.path().join("unsigned");
+    let cli = cli_in_dir(&profile);
+    let key = provenance_key_path_for_cli(&cli);
+    assert_eq!(key, profile.join("auth").join("provenance.key"));
+    std::fs::create_dir_all(key).unwrap();
+    let output = dir.path().join("unsigned.tar.gz");
+    run_incident_pack(cli, None, Some(output.display().to_string()), false).unwrap();
+    assert!(output.is_file());
+    assert!(!provenance_sidecar_path_for_artifact(&output)
+        .try_exists()
+        .unwrap());
 }

@@ -18,6 +18,7 @@ use tokio::time::timeout;
 
 use crate::tools::tts::TtsBackend;
 use crate::tts_streaming::minimax::MiniMaxTtsBackend;
+use hermes_config::managed_gateway::selection::is_truthy_str;
 use hermes_config::managed_gateway::{
     resolve_managed_tool_gateway, resolve_openai_audio_api_key, ManagedToolGatewayConfig,
     ResolveOptions,
@@ -269,11 +270,26 @@ pub(crate) fn tts_speed_for_provider(
     raw.map(|speed| speed.clamp(0.25, 4.0))
 }
 
+/// `tts.use_gateway` is truthy (Python's `is_truthy_value`): the managed
+/// Nous selection, whatever `provider` names.
+fn tts_uses_gateway(tts_config: &Value) -> bool {
+    match tts_config.get("use_gateway") {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(text)) => is_truthy_str(text),
+        Some(Value::Number(number)) => number.as_f64() != Some(0.0),
+        _ => false,
+    }
+}
+
 fn resolve_tts_provider_name(
     explicit_provider: Option<&str>,
     tts_config: &Value,
     elevenlabs_available: bool,
 ) -> String {
+    // The managed route is the openai-audio gateway; `openai_tts` keeps it managed-only.
+    if tts_uses_gateway(tts_config) {
+        return "openai".to_string();
+    }
     let configured_provider = tts_config
         .get("provider")
         .and_then(|v| v.as_str())
@@ -622,9 +638,18 @@ impl MultiTtsBackend {
         // 1. Managed Nous gateway (HERMES_ENABLE_NOUS_MANAGED_TOOLS + Nous token)
         // 2. Direct OpenAI with VOICE_TOOLS_OPENAI_KEY override, then
         //    HERMES_OPENAI_API_KEY, then legacy OPENAI_API_KEY.
+        // `tts.use_gateway: true` allows only the managed gateway.
         let managed = resolve_managed_tool_gateway("openai-audio", ResolveOptions::default());
         let (endpoint, bearer, transport) = match managed {
             Some(cfg) => Self::openai_audio_managed_endpoint(&cfg),
+            None if tts_uses_gateway(&self.tts_config) => {
+                return Err(ToolError::ExecutionFailed(
+                    "tts is configured to use nous (set via reformed tools), but the Nous Tool \
+                     Gateway is not available (not entitled or unreachable). Run 'reformed \
+                     tools' to change it."
+                        .into(),
+                ));
+            }
             None => {
                 let key = resolve_openai_audio_api_key();
                 if key.is_empty() {

@@ -361,6 +361,13 @@ fn s14_windows_prefix_matching_equates_mixed_separator_unc_and_verbatim_prefixes
         Some(Path::new("").to_path_buf())
     );
     assert_eq!(
+        native_suffix_under(
+            Path::new(r"\\server\share\Users\Alice\sub"),
+            Path::new(r"\\?\UNC\SERVER\SHARE\users\alice"),
+        ),
+        Some(Path::new("sub").to_path_buf())
+    );
+    assert_eq!(
         native_suffix_under(Path::new(r"\\?\c:\Users\Me"), Path::new(r"C:\users\me")),
         Some(Path::new("").to_path_buf())
     );

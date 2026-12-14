@@ -649,11 +649,8 @@ fn parse_trusted_hub_public_keys(raw: &str) -> Result<Vec<TrustedHubKey>, SkillE
             .map_err(|_| SkillError::HubError("Invalid Ed25519 verifying key".to_string()))?;
         out.push(TrustedHubKey { key_id, key });
     }
-    debug!(
-        "Loaded {} trusted skills-hub key(s) from {}",
-        out.len(),
-        HUB_TRUSTED_KEYS_ENV
-    );
+    let count = out.len();
+    debug!("Loaded {count} trusted skills-hub key(s) from {HUB_TRUSTED_KEYS_ENV}");
     Ok(out)
 }
 
@@ -783,7 +780,27 @@ mod tests {
             } else {
                 format!("ed25519:{encoded}")
             };
-            let result = verify_skill_signature(&skill, &signature);
+            struct EnableAllTrace;
+            impl tracing::Subscriber for EnableAllTrace {
+                fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                    true
+                }
+                fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                    tracing::span::Id::from_u64(1)
+                }
+                fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+                fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+                fn event(&self, _: &tracing::Event<'_>) {}
+                fn enter(&self, _: &tracing::span::Id) {}
+                fn exit(&self, _: &tracing::span::Id) {}
+            }
+            let result = tracing::subscriber::with_default(EnableAllTrace, || {
+                let span = tracing::info_span!("t", k = tracing::field::Empty);
+                span.record("k", 1u64);
+                span.follows_from(&span);
+                let _enter = span.enter();
+                verify_skill_signature(&skill, &signature)
+            });
             if case == "empty" {
                 assert!(matches!(
                     result,

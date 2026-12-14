@@ -40,6 +40,7 @@ use crate::interrupt::InterruptController;
 
 pub mod continuation;
 mod recovery;
+pub(crate) mod summary_budget;
 
 /// Boxed `Send` future type alias used to short-circuit async-recursion
 /// between parent and child [`AgentLoop::execute_tool_calls`] futures.
@@ -770,7 +771,7 @@ mod tests {
         }
     }
 
-    fn noop_provider() -> Arc<dyn LlmProvider> {
+    pub(super) fn noop_provider() -> Arc<dyn LlmProvider> {
         Arc::new(TestProvider(|_: &[Message], _: &[ToolSchema]| {
             std::future::ready(Ok(LlmResponse {
                 message: Message::assistant("done"),

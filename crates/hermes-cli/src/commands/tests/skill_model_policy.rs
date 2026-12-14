@@ -598,12 +598,9 @@ llm_providers:
                 .and_then(serde_yaml::Value::as_str),
             Some("anthropic")
         );
-        assert_eq!(
-            model
-                .get(serde_yaml::Value::String("base_url".to_string()))
-                .and_then(serde_yaml::Value::as_str),
-            Some("https://api.anthropic.com")
-        );
+        // The old provider's endpoint does not follow the new provider, whose
+        // own entry keeps its endpoint.
+        assert!(!model.contains_key("base_url"));
         assert_eq!(
             model
                 .get(serde_yaml::Value::String("model_slots".to_string()))
@@ -618,6 +615,10 @@ llm_providers:
 
         let loaded = hermes_config::load_user_config_file(&config_path).expect("load config");
         assert_eq!(loaded.model.as_deref(), Some("anthropic:claude-sonnet-4-6"));
+        assert_eq!(
+            loaded.llm_providers["anthropic"].base_url.as_deref(),
+            Some("https://api.anthropic.com")
+        );
     }
 
     #[tokio::test]
@@ -1302,9 +1303,10 @@ llm_providers:
 
     #[test]
     fn normalize_repo_relative_path_handles_absolute_and_relative() {
-        let root = PathBuf::from("/tmp/repo");
+        let root = std::env::temp_dir().join("repo");
         let rel = normalize_repo_relative_path(&root, "src/main.rs").expect("relative");
         assert_eq!(rel, "src/main.rs");
-        let abs = normalize_repo_relative_path(&root, "/tmp/repo/src/lib.rs").expect("abs");
+        let path = root.join("src/lib.rs");
+        let abs = normalize_repo_relative_path(&root, &path.to_string_lossy()).expect("abs");
         assert_eq!(abs, "src/lib.rs");
     }

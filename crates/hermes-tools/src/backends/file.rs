@@ -1406,6 +1406,13 @@ mod tests {
             .await;
         assert!(at_depth.matches.is_empty());
 
+        // Visit the dangling link before the search can stop at its result limit.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            tmp.path().join("nonexistent-target"),
+            tmp.path().join("dangling.rs"),
+        )
+        .unwrap();
         let mut all_rs = ContentMatches::default();
         LocalSearchBackend::search_dir_content_depth(
             &re,
@@ -1418,6 +1425,7 @@ mod tests {
         )
         .await;
         assert_eq!(all_rs.matches.len(), 3);
+        assert_eq!(all_rs.files.len(), 2);
 
         let mut limited = ContentMatches::default();
         LocalSearchBackend::search_dir_content_depth(
@@ -1431,6 +1439,22 @@ mod tests {
         )
         .await;
         assert_eq!(limited.matches.len(), 1);
+
+        // Deterministic single-file directory with 2 matches guarantees hitting fetch_limit break.
+        let single_dir = tempfile::tempdir().unwrap();
+        std::fs::write(single_dir.path().join("only.rs"), "needle1\nneedle2\n").unwrap();
+        let mut single_limited = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            single_dir.path(),
+            Some("*.rs"),
+            0,
+            1,
+            &mut single_limited,
+            0,
+        )
+        .await;
+        assert_eq!(single_limited.matches.len(), 1);
         assert!(LocalPatchBackend::strategy_unicode_normalized("\u{2018}hi\u{2019}", "").is_none());
         let patch_err = LocalPatchBackend::new()
             .patch_file("~otheruser/nonexistent.txt", "a", "b", false)

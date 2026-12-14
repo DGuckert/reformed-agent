@@ -273,7 +273,23 @@ async fn browser_environment_cases() {
                         .await,
                 );
             }
-            "screenshot-create-error" => {
+            other => {
+                #[cfg(target_os = "linux")]
+                if other == "screenshot-write-error" {
+                    let dir = home.join("cache/screenshots");
+                    let error = save_browser_screenshot(b"fixture").await.unwrap_err();
+                    assert!(matches!(
+                        error,
+                        ToolError::ExecutionFailed(message)
+                            if message.starts_with(&format!(
+                                "Failed to save {}/browser_screenshot_", dir.display()
+                            ))
+                    ));
+                    assert!(dir.is_dir());
+                    assert!(std::fs::read_dir(dir).unwrap().next().is_none());
+                    return;
+                }
+                assert_eq!(other, "screenshot-create-error");
                 let cache = home.join("cache");
                 std::fs::write(&cache, b"not a directory").unwrap();
                 let dir = cache.join("screenshots");
@@ -285,23 +301,6 @@ async fn browser_environment_cases() {
                 ));
                 assert_eq!(std::fs::read(cache).unwrap(), b"not a directory");
             }
-            #[cfg(target_os = "linux")]
-            other => {
-                assert_eq!(other, "screenshot-write-error");
-                let dir = home.join("cache/screenshots");
-                let error = save_browser_screenshot(b"fixture").await.unwrap_err();
-                assert!(matches!(
-                    error,
-                    ToolError::ExecutionFailed(message)
-                        if message.starts_with(&format!(
-                            "Failed to save {}/browser_screenshot_", dir.display()
-                        ))
-                ));
-                assert!(dir.is_dir());
-                assert!(std::fs::read_dir(dir).unwrap().next().is_none());
-            }
-            #[cfg(not(target_os = "linux"))]
-            _ => panic!("unknown browser test case: {case}"),
         }
         return;
     }
@@ -814,8 +813,10 @@ async fn cdp_client_and_browser_edge_paths() {
         let (stream, _) = ws_listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
         let _ = ws.next().await;
-        let _ = ws.send(Message::Binary(vec![1, 2].into())).await;
-        let _ = ws.close(None).await;
+        ws.send(Message::Binary(vec![1, 2].into())).await.unwrap();
+        ws.close(None).await.unwrap();
+        // Keep the socket open until the peer receives the close frame.
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
     });
     let mut conn = CdpConnection::open(&format!("ws://{ws_addr}"))
         .await
@@ -824,10 +825,12 @@ async fn cdp_client_and_browser_edge_paths() {
     let closed_err = conn
         .call("Runtime.evaluate", json!({}), &[])
         .await
-        .unwrap_err();
-    assert!(closed_err
-        .message()
-        .contains("closed before the command's response arrived"));
+        .unwrap_err()
+        .message();
+    assert!(
+        closed_err.contains("closed before the command's response arrived"),
+        "{closed_err}"
+    );
     conn.close().await;
     ws_task.await.unwrap();
 

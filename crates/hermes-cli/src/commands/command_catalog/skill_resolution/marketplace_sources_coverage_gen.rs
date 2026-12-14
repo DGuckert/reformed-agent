@@ -227,8 +227,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
     Mock::given(method("GET"))
         .and(path("/repos/org/repo"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"default_branch": "main"})),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"default_branch": "main"})),
         )
         .mount(&server)
         .await;
@@ -243,8 +242,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
     Mock::given(method("GET"))
         .and(path("/repos/other/empty"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"default_branch": "main"})),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"default_branch": "main"})),
         )
         .mount(&server)
         .await;
@@ -595,4 +593,41 @@ async fn skills_sh_search_reports_http_and_payload_errors() {
             .unwrap_err();
         assert!(config_message(error).starts_with(expected));
     }
+}
+
+#[tokio::test]
+async fn official_skill_resolution_falls_through_when_index_dir_is_absent_from_tree() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let index_url = format!("{}/index.json", server.uri());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    Mock::given(method("GET"))
+        .and(path("/index.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [{
+                "identifier": "official/ghost-skill",
+                "name": "ghost-skill",
+                "description": "Missing from tree",
+                "source": "official",
+                "path": "skills/nonexistent-dir"
+            }]
+        })))
+        .expect(1..)
+        .mount(&server)
+        .await;
+
+    let err = resolve_official_skill_source_from_catalog(
+        "ghost-skill",
+        &OfficialCatalogFixture,
+        &client,
+        &index_url,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        config_message(err).contains("Official skill 'ghost-skill' not found"),
+        "expected official skill not found error"
+    );
 }

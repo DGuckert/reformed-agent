@@ -74,7 +74,11 @@ impl App {
             .await
             .map_err(|e| AgentError::Config(format!("cron load: {e}")))?;
         cron_scheduler.start().await;
-        wire_cron_scheduler_backend(&tool_registry, cron_scheduler.clone());
+        crate::runtime_tool_wiring::register_cronjob_tool(
+            &tool_registry,
+            hermes_cron::ScheduledCronjobBackend::new(cron_scheduler.clone())
+                .with_creator(crate::runtime_tool_wiring::local_cron_owner(&config)),
+        );
         let mut tool_schemas =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
         crate::kanban::offer_kanban_worker_tools(&mut tool_schemas, kanban_binding.as_ref());

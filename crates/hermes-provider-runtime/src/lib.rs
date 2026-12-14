@@ -30,6 +30,7 @@ use serde_json::Value;
 pub mod handoff_switch;
 pub mod key_verify;
 pub mod local_policy;
+pub mod routing_policy;
 pub mod zdr_policy;
 
 pub use handoff_switch::{

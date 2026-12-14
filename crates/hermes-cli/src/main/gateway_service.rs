@@ -72,8 +72,12 @@ fn apply_route_autotune_env_overrides(cli: &Cli) -> Vec<String> {
     applied
 }
 
+#[cfg(any(not(windows), test))]
 fn read_gateway_pid(path: &Path) -> Option<u32> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    parse_gateway_pid(&std::fs::read_to_string(path).ok()?)
+}
+
+fn parse_gateway_pid(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -106,13 +110,14 @@ fn gateway_still_stopping(home: &Path) -> Option<String> {
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn gateway_still_stopping(_home: &Path) -> Option<String> {
     None
 }
 
 /// Removes a stale pid file. `gateway.lock` stays: its `flock`, not its presence, says whether
 /// an owner runs, and unlinking a live owner's lock would let a second owner claim the home.
+#[cfg(any(not(windows), test))]
 fn cleanup_stale_gateway_metadata(pid_path: &Path) {
     let _ = std::fs::remove_file(pid_path);
 }
@@ -160,7 +165,17 @@ fn gateway_pid_is_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn gateway_record_is_live(cli: &Cli, pid: u32) -> std::io::Result<bool> {
+    Ok(hermes_desktop_gateway::local::running_pid(&hermes_state_root(cli))? == Some(pid))
+}
+
+#[cfg(not(windows))]
+fn gateway_record_is_live(_cli: &Cli, pid: u32) -> std::io::Result<bool> {
+    Ok(gateway_pid_is_alive(pid))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn gateway_pid_is_alive(_pid: u32) -> bool {
     false
 }
@@ -200,7 +215,7 @@ fn lock_writable(home: &Path) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn gateway_pid_owns_home(_home: &Path, pid: u32) -> bool {
     gateway_pid_is_alive(pid)
 }
@@ -215,7 +230,7 @@ fn gateway_pid_terminate(pid: u32) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn gateway_pid_terminate(_pid: u32) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -503,39 +518,5 @@ fn migrate_legacy_gateway_services(dry_run: bool, yes: bool) -> Result<(), Agent
 }
 
 #[cfg(test)]
-mod gateway_service_cov_tests {
-    use super::*;
-
-    #[test]
-    fn env_file_pid_and_service_helpers_cover_edge_cases() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(parse_simple_env_file(&dir.path().join("missing.env")).is_empty());
-
-        let env_path = dir.path().join("route.env");
-        std::fs::write(
-            &env_path,
-            "# comment\nNO_EQUALS\n =empty_key\nexport FOO='bar'\n",
-        )
-        .unwrap();
-        let parsed = parse_simple_env_file(&env_path);
-        assert_eq!(parsed.get("FOO").map(String::as_str), Some("bar"));
-        assert_eq!(parsed.len(), 1);
-
-        let empty_pid = dir.path().join("empty.pid");
-        std::fs::write(&empty_pid, "  \n").unwrap();
-        assert_eq!(read_gateway_pid(&empty_pid), None);
-
-        #[cfg(unix)]
-        {
-            let nonexistent_pid = i32::MAX as u32;
-            assert_eq!(gateway_pid_commandline(nonexistent_pid), None);
-            assert!(gateway_pid_terminate(nonexistent_pid).is_err());
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        {
-            uninstall_gateway_service(true).unwrap();
-            migrate_legacy_gateway_services(true, false).unwrap();
-        }
-    }
-}
+#[path = "gateway_service_cov_tests.rs"]
+mod gateway_service_cov_tests;

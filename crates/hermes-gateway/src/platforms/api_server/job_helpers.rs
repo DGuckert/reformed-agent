@@ -79,10 +79,10 @@ fn invalid_api_job_id_response(
         Ok(()) => None,
         Err(body) => {
             if let Some(ctx) = ctx {
+                let suffix = audit_log_suffix(ctx);
                 warn!(
                     "Cron jobs API rejected invalid job_id {:?}: {}",
-                    job_id,
-                    audit_log_suffix(ctx)
+                    job_id, suffix
                 );
             }
             Some((HTTP_BAD_REQUEST, body))

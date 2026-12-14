@@ -908,6 +908,7 @@ mod vault_hydration_tests {
         )
         .unwrap();
         std::env::set_var("ANTHROPIC_API_KEY", "stale-anthropic-token");
+        std::env::set_var("OPENROUTER_API_KEY", "existing-openrouter-key");
         std::env::remove_var("ANTHROPIC_TOKEN");
         std::env::remove_var("NOUS_API_KEY");
 

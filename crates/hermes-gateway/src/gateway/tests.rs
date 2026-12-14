@@ -1437,9 +1437,286 @@ async fn gateway_blocked_skill_and_audit_write_failure() {
         .contains("Failed to save full platform output"));
 }
 
+#[tokio::test]
+async fn w1i_pair_repeat_and_idle_expiry_panic_recovery() {
+    // Repeat DM from an unpaired user hits DmDecision::Pair { message: None }.
+    let sessions = Arc::new(SessionManager::new(SessionConfig {
+        reset_policy: hermes_config::SessionResetPolicy::Idle { timeout_minutes: 0 },
+        ..SessionConfig::default()
+    }));
+    let gw = Gateway::new(
+        sessions.clone(),
+        DmManager::with_pair_behavior(),
+        GatewayConfig::default(),
+    );
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    gw.register_adapter(
+        "test",
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
+    let dm = test_incoming("hello");
+    gw.route_message(&dm).await.unwrap();
+    gw.route_message(&dm).await.unwrap();
+    assert_eq!(sent.lock().expect("sent lock").len(), 2);
+
+    // The hook runner isolates a panicking finalize hook so expiry can finish.
+    struct PanicFinalizeHook;
+    #[async_trait]
+    impl HookHandler for PanicFinalizeHook {
+        async fn handle(&self, _event: &HookEvent) -> Result<(), String> {
+            panic!("intentional idle finalize panic");
+        }
+
+        fn name(&self) -> &str {
+            "panic-finalize-hook"
+        }
+    }
+    sessions
+        .get_or_create_session("test", "idle-panic-chat", "user1")
+        .await;
+    let hook = Arc::new(PanicFinalizeHook);
+    assert_eq!(hook.name(), "panic-finalize-hook");
+    let mut hooks = HookRegistry::new();
+    hooks.register_in_process("on_session_finalize", hook);
+    gw.set_hook_registry(Arc::new(hooks)).await;
+    assert_eq!(gw.expire_idle_sessions_once("idle_expiry").await, 1);
+}
+
+#[tokio::test]
+async fn w1j_routing_send_and_slash_hook_edge_cases() {
+    use crate::background::TaskStatus;
+    use hermes_tools::backends::browser::unavailable_browser_backend;
+    use hermes_tools::session_browsers::{BrowserReleaseQueue, SessionBrowsers};
+
+    struct SelfRemovingAdapter {
+        gw: Arc<tokio::sync::RwLock<Option<Arc<Gateway>>>>,
+        platform: String,
+    }
+    #[async_trait]
+    impl PlatformAdapter for SelfRemovingAdapter {
+        async fn start(&self) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        async fn stop(&self) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        async fn send_message(
+            &self,
+            _chat_id: &str,
+            _text: &str,
+            _parse_mode: Option<ParseMode>,
+        ) -> Result<(), GatewayError> {
+            if let Some(gw) = self.gw.read().await.as_ref() {
+                gw.adapters.write().await.remove(&self.platform);
+            }
+            Ok(())
+        }
+        async fn edit_message(
+            &self,
+            _chat_id: &str,
+            _message_id: &str,
+            _text: &str,
+        ) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        async fn send_file(
+            &self,
+            _chat_id: &str,
+            _file_path: &str,
+            _caption: Option<&str>,
+        ) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        async fn send_image_url(
+            &self,
+            _chat_id: &str,
+            _image_url: &str,
+            _caption: Option<&str>,
+        ) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        fn is_running(&self) -> bool {
+            true
+        }
+        fn platform_name(&self) -> &str {
+            &self.platform
+        }
+    }
+
+    // 1) DmDecision::Pair { message: None }, non-slash hook event, and failing quick exec shell.
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm_mgr = DmManager::with_pair_behavior();
+    dm_mgr.authorize_user("user1");
+    let gw = Arc::new(Gateway::new(
+        sessions.clone(),
+        dm_mgr,
+        GatewayConfig::default(),
+    ));
+    let dm = test_incoming("hello");
+    assert!(matches!(
+        gw.apply_dm_decision(&dm, DmDecision::Pair { message: None })
+            .await
+            .unwrap(),
+        Some(RouteStep::Done)
+    ));
+    gw.emit_slash_command_hook(&dm, "sess-1", "plain-text", None)
+        .await;
+    let exec_err =
+        Gateway::run_quick_exec_with_shell("/nonexistent-quick-shell-binary", "bad", "true", 5)
+            .await
+            .unwrap_err();
+    assert!(exec_err.to_string().contains("quick command `bad` failed"));
+
+    // An adapter can disappear after the anchor was delivered but before preview delivery.
+    let mut stream_dm = DmManager::with_pair_behavior();
+    stream_dm.authorize_user("user1");
+    let streaming = Arc::new(Gateway::new(
+        sessions.clone(),
+        stream_dm,
+        GatewayConfig {
+            streaming_enabled: true,
+            ..GatewayConfig::default()
+        },
+    ));
+    streaming
+        .register_adapter(
+            "test",
+            Arc::new(SelfRemovingAdapter {
+                gw: Arc::new(tokio::sync::RwLock::new(Some(streaming.clone()))),
+                platform: "test".into(),
+            }),
+        )
+        .await;
+    let manager = streaming.stream_manager().clone();
+    streaming
+        .set_streaming_handler(Arc::new(move |_, on_chunk| {
+            let manager = manager.clone();
+            Box::pin(async move {
+                let preview = "x".repeat(4096);
+                on_chunk(preview.clone());
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !manager.has_buffered_preview(&preview).await {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("chunk callback buffered the preview");
+                Ok("final".into())
+            })
+        }))
+        .await;
+    let error = streaming
+        .route_message(&test_incoming("stream me"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, GatewayError::Platform(ref message) if message == "No adapter registered for platform: test")
+    );
+    assert_eq!(streaming.stream_manager().active_stream_count().await, 0);
+    let gw_holder = Arc::new(tokio::sync::RwLock::new(Some(gw.clone())));
+
+    // 3) Background task Ok and Err when adapter has been removed from gw.adapters.
+    for fail in [false, true] {
+        gw.register_adapter(
+            "test",
+            Arc::new(SelfRemovingAdapter {
+                gw: gw_holder.clone(),
+                platform: "test".into(),
+            }),
+        )
+        .await;
+        gw.set_message_handler(Arc::new(move |_msgs| {
+            Box::pin(async move {
+                if fail {
+                    Err(GatewayError::Platform("bg boom".into()))
+                } else {
+                    Ok("bg ok".to_string())
+                }
+            })
+        }))
+        .await;
+        let previous = gw.background_tasks.list_tasks();
+        gw.route_message(&test_incoming("/background run task"))
+            .await
+            .unwrap();
+        assert!(gw.get_adapter("test").await.is_none());
+        let created: Vec<_> = gw
+            .background_tasks
+            .list_tasks()
+            .into_iter()
+            .filter(|(id, _, _)| !previous.iter().any(|t| &t.0 == id))
+            .collect();
+        assert_eq!(created.len(), 1);
+        let id = &created[0].0;
+        let status = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let status = gw.background_tasks.get_status(id).expect("new task exists");
+                if status != TaskStatus::Running {
+                    break status;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("new task finished");
+        if fail {
+            assert_eq!(
+                status,
+                TaskStatus::Failed(GatewayError::Platform("bg boom".into()).to_string())
+            );
+        } else {
+            assert_eq!(status, TaskStatus::Completed);
+            assert_eq!(gw.background_tasks.get_result(id).as_deref(), Some("bg ok"));
+        }
+    }
+
+    // 4) Context compression where history mutates concurrently -> HistoryChanged.
+    let key = sessions.compose_session_key("test", "hist-change", "user1");
+    let admission = sessions
+        .admit_session("test", "hist-change", "user1", None)
+        .await
+        .unwrap();
+    for i in 0..4 {
+        sessions
+            .add_message(&key, Message::user(format!("msg {i}")))
+            .await;
+    }
+    let outcome = gw
+        .compress_context_with_before_replace(&key, &admission.generation, 2, async {
+            sessions
+                .add_message(&key, Message::user("concurrent"))
+                .await;
+        })
+        .await;
+    assert!(matches!(outcome, Some(CompressionOutcome::HistoryChanged)));
+
+    // 5) Idle expiry with stale/missing candidate (Ok(None)) and panicked JoinHandle -> 0.
+    let browsers = SessionBrowsers::new(|| unavailable_browser_backend("fixture browser"));
+    let queue = BrowserReleaseQueue::start(browsers);
+    let expired = Gateway::expire_idle_sessions_with_browsers(
+        &sessions,
+        &queue.retirer(),
+        vec![("missing-session-key".into(), admission.generation)],
+    )
+    .await;
+    assert!(expired.is_empty());
+    let join_err = tokio::spawn(async {
+        panic!("intentional idle expiry task panic");
+    })
+    .await;
+    assert_eq!(Gateway::collect_idle_expiry_join_result(join_err), 0);
+}
+
 include!("tests/status_profiles.rs");
 include!("tests/reply_recovery.rs");
 
+mod compress_approval_fencing;
+mod compress_drain_fencing;
+mod compress_fencing;
+mod compress_recovery_fencing;
 mod hook_lifecycle;
 mod routing_contract;
 mod runtime_controls;

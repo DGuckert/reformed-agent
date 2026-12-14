@@ -356,6 +356,9 @@ impl AgentLoop {
             ctx.compress();
         }
         let after_chars = ctx.total_chars();
+        if after_chars >= before_chars {
+            self.emit_status("lifecycle", "Compaction saved no space. Recent messages, instructions and paired tool results must stay together. Start a new session to reduce context.");
+        }
         self.emit_compaction_contextlattice_checkpoint(before_chars, after_chars, max_c);
     }
 

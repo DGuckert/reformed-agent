@@ -399,16 +399,9 @@ fn env_nonempty(key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, OnceLock};
-
     use tempfile::tempdir;
 
     use super::*;
-
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
-    }
 
     struct EnvGuard {
         key: &'static str,
@@ -447,7 +440,7 @@ mod tests {
 
     #[test]
     fn status_reports_credential_presence_without_secret_value() {
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let _provider = EnvGuard::set("HERMES_AUTH_DEFAULT_PROVIDER", "openrouter");
         let _key = EnvGuard::set("OPENROUTER_API_KEY", "sk-secret-should-not-appear");
         let _pool = EnvGuard::remove("HERMES_AUTH_PROVIDER_POOL");
@@ -545,7 +538,7 @@ mod tests {
 
     #[test]
     fn credential_checks_the_variables_runs_read() {
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let _cleared: Vec<EnvGuard> = [
             "GLM_API_KEY",
             "ZAI_API_KEY",
@@ -579,7 +572,7 @@ mod tests {
 
     #[test]
     fn model_hint_infers_provider_when_default_is_absent() {
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let _provider = EnvGuard::remove("HERMES_AUTH_DEFAULT_PROVIDER");
         let _pool = EnvGuard::remove("HERMES_AUTH_PROVIDER_POOL");
         let _model = EnvGuard::set("HERMES_MODEL", "anthropic:claude-sonnet-4");
@@ -591,7 +584,7 @@ mod tests {
 
     #[test]
     fn gate_manifest_override_blocks_old_runtime() {
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let temp = tempdir().expect("tempdir");
         let manifest = temp.path().join("oauth-manifest.json");
         std::fs::write(
@@ -620,7 +613,7 @@ mod tests {
     #[test]
     fn status_reports_oauth_state_presence_without_secret_value() {
         let _global_env = hermes_config::managed_gateway::test_lock::lock();
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let temp = tempdir().expect("tempdir");
         let _home = EnvGuard::set("HERMES_HOME", temp.path().to_string_lossy().as_ref());
         let _provider = EnvGuard::set("HERMES_AUTH_DEFAULT_PROVIDER", "nous");
@@ -650,7 +643,7 @@ mod tests {
     #[test]
     fn auth_snapshot_covers_model_param_config_fallback_and_gate_edges() {
         let _global_env = hermes_config::managed_gateway::test_lock::lock();
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let temp = tempdir().expect("tempdir");
         let _home = EnvGuard::set("HERMES_HOME", temp.path().to_string_lossy().as_ref());
         drop(EnvGuard::set(

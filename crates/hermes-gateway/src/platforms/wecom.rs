@@ -267,7 +267,7 @@ impl PlatformAdapter for WeComAdapter {
         let part = reqwest::multipart::Part::bytes(file_bytes)
             .file_name(file_name.to_string())
             .mime_str(mime)
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type is valid");
         let form = reqwest::multipart::Form::new().part("media", part);
 
         let resp = self
@@ -421,19 +421,8 @@ impl PlatformAdapter for WeComAdapter {
         };
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
-        let temp_path = std::env::temp_dir().join(format!(
-            "hermes_wecom_img_{}{}",
-            uuid::Uuid::new_v4(),
-            suffix
-        ));
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
+        let temp_path =
+            super::helpers::write_temp_image_file("hermes_wecom_img", &file_name, &bytes).await?;
 
         let temp_path_str = temp_path.to_string_lossy().to_string();
         let send_result = self.send_file(chat_id, &temp_path_str, caption).await;

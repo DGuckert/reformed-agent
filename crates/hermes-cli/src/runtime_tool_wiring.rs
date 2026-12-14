@@ -66,7 +66,12 @@ pub fn wire_gateway_messaging_backend(tool_registry: &Arc<ToolRegistry>, gateway
     );
 }
 
-/// Replace `cronjob` signal backend with a live scheduler-backed backend.
+/// Snapshot the same authorised tool scope as direct local CLI creation.
+pub fn local_cron_owner(cfg: &GatewayConfig) -> hermes_cron::CronJobOwner {
+    hermes_cron::CronJobOwner::local_cli(hermes_cron::configured_cron_tool_scope(cfg))
+}
+
+/// A shared gateway registry cannot assign a local identity to remote callers.
 pub fn wire_cron_scheduler_backend(
     tool_registry: &Arc<ToolRegistry>,
     scheduler: Arc<CronScheduler>,
@@ -592,7 +597,11 @@ mod tests {
         let scheduler = Arc::new(CronScheduler::new(persistence, runner));
 
         let registry = Arc::new(ToolRegistry::new());
-        wire_cron_scheduler_backend(&registry, scheduler);
+        register_cronjob_tool(
+            &registry,
+            ScheduledCronjobBackend::new(scheduler)
+                .with_creator(local_cron_owner(&hermes_config::GatewayConfig::default())),
+        );
 
         let create = registry
             .dispatch_async(
@@ -782,7 +791,7 @@ mod tests {
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request_line = String::new();
-                    while stream.read_line(&mut request_line).await.unwrap_or(0) > 0 {
+                    if stream.read_line(&mut request_line).await.unwrap_or(0) > 0 {
                         let mut headers = HashMap::new();
                         loop {
                             let mut line = String::new();
@@ -873,16 +882,37 @@ mod tests {
                             ("404 Not Found", "text/plain", "", String::new())
                         };
                         let response = format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\n\r\n{reply}",
+                            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Connection: close\r\nContent-Length: {}\r\n\r\n{reply}",
                             reply.len()
                         );
                         let _ = stream.get_mut().write_all(response.as_bytes()).await;
-                        request_line.clear();
                     }
                 });
             }
         });
         (url, requests, StubGuard(Some(shutdown_tx)))
+    }
+
+    #[tokio::test]
+    async fn streamable_mcp_stub_ignores_connections_closed_before_http() {
+        let (url, requests, _stub) = streamable_mcp_stub().await;
+        let address = url
+            .strip_prefix("http://")
+            .unwrap()
+            .strip_suffix("/mcp")
+            .unwrap();
+        let mut idle = tokio::net::TcpStream::connect(address).await.unwrap();
+        tokio::io::AsyncWriteExt::shutdown(&mut idle).await.unwrap();
+        let mut byte = [0u8; 1];
+        let received = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::io::AsyncReadExt::read(&mut idle, &mut byte),
+        )
+        .await
+        .expect("stub closes the empty connection")
+        .unwrap();
+        assert_eq!(received, 0);
+        assert!(requests.lock().expect("requests").is_empty());
     }
 
     /// The hosted catalogue preset docs/mcp.md documents, pointed at a local

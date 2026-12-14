@@ -15,7 +15,6 @@
 //!   - `deny`         — deny a pending permission request
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,7 +45,6 @@ pub struct BridgeEvent {
 /// The Rust equivalent of Python's `EventBridge`.
 pub struct EventBridge {
     queue: Mutex<Vec<BridgeEvent>>,
-    cursor: AtomicU64,
     notify: tokio::sync::Notify,
 }
 
@@ -54,21 +52,20 @@ impl EventBridge {
     pub fn new() -> Self {
         Self {
             queue: Mutex::new(Vec::new()),
-            cursor: AtomicU64::new(0),
             notify: tokio::sync::Notify::new(),
         }
     }
 
     /// Push an event into the queue. Sets `cursor` automatically.
     pub fn push(&self, event_type: &str, session_key: &str, data: HashMap<String, Value>) {
-        let cursor = self.cursor.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut q = self.queue.lock().unwrap();
+        let cursor = q.last().map_or(1, |event| event.cursor + 1);
         let event = BridgeEvent {
             cursor,
             event_type: event_type.to_string(),
             session_key: session_key.to_string(),
             data,
         };
-        let mut q = self.queue.lock().unwrap();
         q.push(event);
         while q.len() > QUEUE_LIMIT {
             q.remove(0);
@@ -131,7 +128,11 @@ impl EventBridge {
     }
 
     pub fn current_cursor(&self) -> u64 {
-        self.cursor.load(Ordering::Relaxed)
+        self.queue
+            .lock()
+            .unwrap()
+            .last()
+            .map_or(0, |event| event.cursor)
     }
 }
 
@@ -638,6 +639,31 @@ mod tests {
         let (events, _) = bridge.poll(0, Some("s1"), 10);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].session_key, "s1");
+    }
+
+    #[test]
+    fn concurrent_producers_leave_no_gaps_for_single_event_pages() {
+        let bridge = EventBridge::new();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for producer in ["first", "second"] {
+                let (bridge, start) = (&bridge, &start);
+                scope.spawn(move || {
+                    for i in 0..100 {
+                        start.wait();
+                        bridge.push(&format!("{producer}-{i}"), "s", HashMap::new());
+                    }
+                });
+            }
+        });
+        let mut names = std::collections::HashSet::new();
+        for cursor in 0..200 {
+            let (events, next) = bridge.poll(cursor, None, 1);
+            assert_eq!(next, cursor + 1);
+            assert!(names.insert(events[0].event_type.clone()));
+        }
+        assert_eq!(bridge.current_cursor(), 200);
+        assert!(bridge.poll(200, None, 1).0.is_empty());
     }
 
     #[test]

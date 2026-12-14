@@ -19,10 +19,7 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-use hermes_config::{
-    load_user_config_file, normalize_service_tier, save_config_yaml, DisplayConfig,
-    QuickCommandConfig,
-};
+use hermes_config::{normalize_service_tier, DisplayConfig, QuickCommandConfig};
 use hermes_core::errors::GatewayError;
 use hermes_core::subprocess::CommandNoWindowExt;
 use hermes_core::traits::{ParseMode, PlatformAdapter, SendMessageOptions};
@@ -45,14 +42,20 @@ use crate::dm::{DmDecision, DmManager};
 use crate::hooks::{HookEvent, HookRegistry};
 use crate::media::validate_media_delivery_path;
 use crate::platforms::helpers::{extract_inline_images, extract_media_markers};
-use crate::session::{Session, SessionGeneration, SessionManager, SessionTransition};
+use crate::session::{
+    Session, SessionAdmission, SessionGeneration, SessionManager, SessionTransition,
+};
 use crate::session_control::{
     ActiveSessionControl, BusyInputMode, BusySessionCoordinator, MessageEvent, MessageType,
-    ProcessingOutcome, SessionSource,
+    PendingHeadReservation, ProcessingOutcome, SessionFenceLease, SessionFencePermit,
+    SessionFenceWaiter, SessionSource, TurnAdmission, TurnInput,
 };
 use crate::stream::{StreamConfig, StreamManager};
 
 const DEFAULT_MESSAGE_DEDUP_CAPACITY: usize = 4096;
+const DRAIN_YIELD_INTERVAL: usize = 32;
+const COMPRESS_BUSY_OR_RECOVERY_REFUSAL: &str =
+    "Session busy or reply recovery unresolved. Retry /compress later.";
 
 // ---------------------------------------------------------------------------
 // GatewayConfig
@@ -364,6 +367,16 @@ struct UsageStats {
 enum SlashCommandOutcome {
     Handled,
     ForwardToAgent { message: String },
+    ApproveAndRetry { request_id: u64 },
+}
+
+struct TurnDeliveryContext<'a> {
+    incoming: &'a IncomingMessage,
+    messages: Vec<Message>,
+    session_key: &'a str,
+    browser: Option<BrowserLease>,
+    generation: &'a SessionGeneration,
+    fence: Option<SessionFenceLease>,
 }
 
 enum CompressionOutcome {
@@ -470,7 +483,8 @@ pub struct Gateway {
     /// Runtime command state for each session.
     runtime_state: RwLock<HashMap<String, SessionRuntimeState>>,
     /// Process-wide gateway default model updated by persistent `/model` switches.
-    default_model: RwLock<Option<String>>,
+    default_model: Arc<RwLock<Option<String>>>,
+    model_writer: Arc<tokio::sync::Mutex<()>>,
     tool_progress_modes: RwLock<BTreeMap<String, String>>,
     /// Basic usage counters for each session.
     usage_stats: RwLock<HashMap<String, UsageStats>>,
@@ -525,6 +539,8 @@ struct ReactionLifecyclePlan {
 }
 
 include!("gateway/lifecycle_methods.rs");
+include!("gateway/routing_fence_guards.rs");
+include!("gateway/routing_fence_methods.rs");
 include!("gateway/routing_methods.rs");
 include!("gateway/slash_command_methods.rs");
 

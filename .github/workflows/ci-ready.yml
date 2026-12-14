@@ -176,7 +176,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: |
           rustup toolchain install
-          rustup target add x86_64-apple-darwin
+          rustup target add ${{ matrix.target }}
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -199,14 +199,6 @@ jobs:
       - name: Check hermes
         if: matrix.target == 'x86_64-apple-darwin'
         run: cargo check --locked --target ${{ matrix.target }} -p hermes-cli
-      # macOS temp folders sit behind the /var -> /private/var link, which the
-      # own-home refusal must resolve; the Ubuntu job has no such link.
-      - name: Linked-home refusal tests
-        if: matrix.target == 'aarch64-apple-darwin'
-        run: |
-          cargo test --locked -p hermes-config --lib check_implicit_home
-          cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
-          cargo test --locked -p hermes-cli --lib backup_command
 
   # Process, environment and path behaviour that differs on macOS, such as the
   # write guard's /private/var/folders allowance; the macOS jobs above only
@@ -240,13 +232,26 @@ jobs:
         timeout-minutes: 3
         env:
           HERMES_TEST_LAUNCHD_LIFECYCLE: '1'
-        run: python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/webhook-launchd.log"
+          python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v 2>&1 | tee "$log"
+          grep -q '^test_installer_starts_restarts_and_stops_both_agents ' "$log"
+          grep -q '^test_rust_listener_restarts_and_queues_signed_deliveries ' "$log"
+          grep -Fxq OK "$log"
       - name: Write guard tests
         run: cargo test --locked -p hermes-tools --lib credential_guard
       # One thread: these tests write scripts and run them, and a fork from a parallel
       # test in the same process can make an exec fail with 'Text file busy'.
       - name: Update tests
         run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
+      # Reuse the native CLI test build above. macOS resolves /var through /private/var.
+      - name: Linked-home refusal tests
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p hermes-config --lib check_implicit_home
+          cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
+          cargo test --locked -p hermes-cli --lib backup_command
       - name: Reply recovery tests with line coverage
         if: ${{ !cancelled() }}
         run: >-

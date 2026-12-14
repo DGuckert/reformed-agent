@@ -261,6 +261,39 @@ fn resolve_cron_script_path_requires_the_scripts_directory() {
     );
 }
 
+#[tokio::test]
+async fn only_index_an_explicit_job_workdir() {
+    if run_isolated("only_index_an_explicit_job_workdir") {
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("workspace_marker.rs"), "fn sample() {}").unwrap();
+    let path = dir.path().to_string_lossy();
+    let _home = EnvGuard::set("HERMES_HOME", &home.path().to_string_lossy());
+    let _cwd = EnvGuard::set("TERMINAL_CWD", &path);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let runner = CronRunner::new(
+        Arc::new(MockLlmProvider::CaptureMessages(seen.clone())),
+        Arc::new(ToolRegistry::new()),
+    );
+    let mut job = CronJob::new("0 9 * * *", "Summarise the day").with_owner(
+        crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+    );
+    for explicit in [true, false] {
+        job.workdir = explicit.then(|| path.to_string());
+        runner.run_job(&job).await.unwrap();
+        let found = seen.lock().unwrap().iter().any(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|s| s.contains("workspace_marker.rs"))
+        });
+        assert_eq!(found, explicit);
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn script_only_jobs_report_a_timeout_and_a_missing_shell() {
