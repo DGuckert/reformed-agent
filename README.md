@@ -163,12 +163,22 @@ The desktop attaches to the profile's shared gateway, and starts it with
 `reformed gateway ensure` when none is running. Closing the window leaves the
 gateway running, so a turn continues; reopen the app with the same profile to
 rejoin it or read its reply. The gateway also runs any messaging platforms
-configured for that profile. Stop it with `reformed gateway stop`, and check it
-with `reformed gateway status`.
+configured for that profile. To stop it, close the window and run
+`reformed gateway stop`; check it with `reformed gateway status`. The Windows
+installer does not add `reformed` to `PATH`:
+
+```powershell
+& (Join-Path $env:ProgramFiles 'Reformed Agent Desktop\reformed.exe') gateway stop
+```
+
+The app starts a gateway only when it opens. If the gateway stops whilst the
+window is open, the window keeps trying to reconnect; reopen the app to start
+it again. After upgrading, stop the gateway once so the new version starts.
 
 If the gateway cannot start, the app runs a private engine instead and says so
-under the engine status. A private engine stops when the window closes; when
-you reopen the profile, the app warns about an interrupted turn. Check whether
+under the engine status. A private engine stops when the window closes, and
+cannot see a turn running on the shared gateway. When you reopen the profile
+with a private engine, the app warns about an interrupted turn. Check whether
 any tools ran before choosing **Dismiss**. The app does not resend the prompt.
 
 Two options change this. `--private-engine` always uses a private engine.

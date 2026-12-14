@@ -30,7 +30,7 @@ pub use attach::{
     parse_loopback_origin, parse_status_reply, parse_ticket_reply, AttachLoop, AttachState,
     GatewayOwnership, LocalSocketProvider, OnAttachChange, SharedProvider, SharedTarget,
 };
-pub use ensure::{ensure, EnsuringProvider, Start};
+pub use ensure::ensure;
 pub use find::{child_env, locate, resolve};
 pub use job::Job;
 pub use supervisor::{Clock, Decision, Event, Policy, Supervisor, SystemClock};

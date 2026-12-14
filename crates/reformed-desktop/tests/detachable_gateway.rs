@@ -15,7 +15,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use eframe::egui;
-use reformed_desktop::app::{DesktopApp, GatewayMode};
+use reformed_desktop::app::{DesktopApp, GatewayMode, SHARED_NOTE};
 use reformed_desktop::bridge::{Bridge, Status};
 use reformed_desktop::client::{Token, PROTOCOL};
 use reformed_desktop::engine::{
@@ -292,6 +292,7 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
     let mut live =
         DesktopApp::build_for_mode(&ctx, None, home.path(), GatewayMode::AttachOnly, false);
     assert!(live.state_mut().engine_status.is_some());
+    assert_eq!(live.state_mut().engine_note.as_deref(), Some(SHARED_NOTE));
     assert_eq!(GatewayMode::from_flags(false, false), GatewayMode::Shared);
     assert_eq!(
         GatewayMode::from_flags(true, false),

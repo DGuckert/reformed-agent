@@ -17,8 +17,9 @@ use crate::{bridge, ui};
 const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Shown whilst the window is attached to the profile's shared gateway.
-pub const SHARED_NOTE: &str =
-    "Turns keep running after this window closes. To stop the engine, run `reformed gateway stop`.";
+pub const SHARED_NOTE: &str = "Turns, and any messaging platforms set up for this profile, keep \
+     running after this window closes. To stop them, close the window and run `gateway stop` \
+     with the `reformed` program installed beside this app.";
 
 /// Where the window's engine comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,7 +328,7 @@ impl DesktopApp {
         let wake = self.wake.clone().expect("build_from sets the wake");
         let (bridge, note) = match outcome {
             Ok(()) => {
-                let provider = crate::engine::EnsuringProvider::for_profile(config);
+                let provider = crate::engine::LocalSocketProvider::new(config.home);
                 let bridge = bridge::Bridge::attach_shared(Arc::new(provider), wake);
                 (bridge, SHARED_NOTE.to_owned())
             }
