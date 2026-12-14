@@ -337,3 +337,47 @@ fn test_yolo_only_bypasses_recoverable_confirmations() {
         );
     }
 }
+
+#[test]
+fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_format_trip() {
+    for allowed in [
+        "echo done: > /dev/null",
+        "git log --format=%H",
+        "clang-format -i main.c",
+        "printf 'format: %s' ok",
+    ] {
+        assert_eq!(
+            check_approval(allowed),
+            ApprovalDecision::Approved,
+            "expected {allowed:?} to be approved"
+        );
+    }
+
+    for denied in [
+        ":(){ :|:& };:",
+        ":() { : | : & }; :",
+        "mkfs.ext4 /dev/sda1",
+    ] {
+        assert_eq!(
+            check_approval(denied),
+            ApprovalDecision::Denied,
+            "expected {denied:?} to be denied"
+        );
+    }
+
+    for confirm in [
+        "format C:",
+        "format.com D: /q",
+        "format /dev/sdb",
+        "sudo format /dev/sdb",
+        "diskpart",
+        "echo ok && format C:",
+        "mkfs.ext4 /tmp/disk.img",
+    ] {
+        assert_eq!(
+            check_approval(confirm),
+            ApprovalDecision::RequiresConfirmation,
+            "expected {confirm:?} to require confirmation"
+        );
+    }
+}

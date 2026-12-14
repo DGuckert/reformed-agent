@@ -6,7 +6,7 @@ static DENIED_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         )
         .unwrap(),
         Regex::new(r"(?i)\b(shred|wipefs)\b").unwrap(),
-        Regex::new(r"(?i):()\s*>\s*/dev/").unwrap(),
+        Regex::new(r":\(\)\s*\{[^}]*:\s*\|\s*:[^}]*\}").unwrap(),
         Regex::new(r"(?i)>\s*/dev/sd[a-z]").unwrap(),
     ]
 });
@@ -30,7 +30,10 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)\bkill\s+-9\b").unwrap(),
         Regex::new(r"(?i)\bkillall\s+(?:-[A-Za-z]*9|-[A-Za-z]*KILL|-[A-Za-z]*SIGKILL|-s\s+(?:9|KILL)|-r\b)").unwrap(),
         // Disk operations
-        Regex::new(r"(?i)\bformat\b").unwrap(),
+        Regex::new(
+            r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:format(?:\.com|\.exe)?\s+(?:[A-Za-z]:|/dev/)|mkfs(?:\.[A-Za-z0-9_+-]+)?\b|diskpart\b)",
+        )
+        .unwrap(),
         Regex::new(r"(?is)\bdd\s+.*(?:if=/dev/|of=)").unwrap(),
         Regex::new(r"(?i)\bchmod\s+(?:-[A-Za-z]*R[A-Za-z]*\s+|--recursive\s+)?777\s").unwrap(),
         // Cron modifications
