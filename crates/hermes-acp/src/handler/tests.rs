@@ -241,3 +241,20 @@ include!("tests/tools_and_execution.rs");
 include!("tests/drain_race.rs");
 
 include!("tests/helpers_w2_tests.rs");
+
+#[test]
+fn serialize_acp_response_returns_internal_error_on_serialization_failure() {
+    struct FailingSerialize;
+    impl serde::Serialize for FailingSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("boom"))
+        }
+    }
+
+    let resp = serialize_acp_response(Some(json!(7)), &FailingSerialize);
+    assert_eq!(resp.id, Some(json!(7)));
+    assert!(resp.result.is_none());
+    let err = resp.error.expect("error payload");
+    assert_eq!(err.code, -32603);
+    assert!(err.message.contains("boom"));
+}

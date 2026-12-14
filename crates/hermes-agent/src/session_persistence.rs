@@ -871,10 +871,9 @@ impl SessionPersistence {
 
     /// Ensure the SQLite database and tables exist.
     fn ensure_db_inner(&self) -> Result<(), AgentError> {
-        if let Some(parent) = self.db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
-        }
+        let parent = self.db_path.parent().unwrap_or(std::path::Path::new("."));
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
 
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;

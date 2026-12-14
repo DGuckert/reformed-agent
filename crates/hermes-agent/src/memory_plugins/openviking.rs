@@ -527,28 +527,19 @@ impl OpenVikingMemoryPlugin {
                 turn_count: 0,
             };
             let health_url = format!("{}/health", st.endpoint);
-            if let Ok(h) = viking_headers(&st) {
-                if st
-                    .client
-                    .get(&health_url)
-                    .headers(h)
-                    .send()
-                    .map(|r| r.status().is_success())
-                    .unwrap_or(false)
-                {
-                    *self.state.lock().unwrap() = Some(st);
-                    tracing::info!(
-                        "OpenViking memory plugin initialized ({api_key_type} credential mode)"
-                    );
-                } else {
-                    tracing::warn!(
-                        "OpenViking health check failed for {}; OpenViking memory disabled for this session",
-                        st.endpoint
-                    );
-                }
+            if viking_headers(&st)
+                .ok()
+                .and_then(|h| st.client.get(&health_url).headers(h).send().ok())
+                .is_some_and(|r| r.status().is_success())
+            {
+                *self.state.lock().unwrap() = Some(st);
+                tracing::info!(
+                    "OpenViking memory plugin initialized ({api_key_type} credential mode)"
+                );
             } else {
                 tracing::warn!(
-                    "OpenViking configuration contains invalid header characters; OpenViking memory disabled for this session"
+                    "OpenViking health check failed for {}; OpenViking memory disabled for this session",
+                    st.endpoint
                 );
             }
         }

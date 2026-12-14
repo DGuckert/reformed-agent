@@ -384,16 +384,15 @@ impl AgentLoop {
 
     fn save_route_learning_state(&self, entries: &HashMap<String, RouteLearningStats>) {
         let path = route_learning_state_path(&self.config);
-        if let Some(parent) = path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                let parent_display = parent.display();
-                tracing::warn!(
-                    path = %parent_display,
-                    error = %err,
-                    "failed to create route-learning state directory"
-                );
-                return;
-            }
+        let parent = path.parent().unwrap_or(std::path::Path::new("."));
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            let parent_display = parent.display();
+            tracing::warn!(
+                path = %parent_display,
+                error = %err,
+                "failed to create route-learning state directory"
+            );
+            return;
         }
         let body = RouteLearningState {
             schema_version: 1,

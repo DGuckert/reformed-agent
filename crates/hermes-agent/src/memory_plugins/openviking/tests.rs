@@ -841,27 +841,55 @@ fn headers_include_agent_and_bearer_key() {
 
 #[test]
 fn viking_headers_rejects_invalid_header_values_without_panicking() {
-    let bad_account = VikingState {
+    let base = VikingState {
         client: Client::new(),
         endpoint: DEFAULT_ENDPOINT.to_string(),
         api_key: "valid-key".to_string(),
-        account: "acct\r\nEvil: 1".to_string(),
+        account: "valid-acct".to_string(),
         user: "valid-user".to_string(),
         agent: "valid-agent".to_string(),
         session_id: "session".to_string(),
         turn_count: 0,
     };
-    let err = viking_headers(&bad_account).expect_err("invalid account header rejected");
-    assert!(err.contains("x-openviking-account"), "{err}");
+    let bad_account = VikingState {
+        account: "acct\r\nEvil: 1".to_string(),
+        ..base.clone()
+    };
+    assert!(viking_headers(&bad_account)
+        .expect_err("invalid account rejected")
+        .contains("x-openviking-account"));
+
+    let bad_user = VikingState {
+        user: "bad\nuser".to_string(),
+        ..base.clone()
+    };
+    assert!(viking_headers(&bad_user)
+        .expect_err("invalid user rejected")
+        .contains("x-openviking-user"));
+
+    let bad_agent = VikingState {
+        agent: "bad\nagent".to_string(),
+        ..base.clone()
+    };
+    assert!(viking_headers(&bad_agent)
+        .expect_err("invalid agent rejected")
+        .contains("x-openviking-agent"));
 
     let bad_key = VikingState {
-        account: "valid-acct".to_string(),
         api_key: "bad\nkey".to_string(),
-        ..bad_account
+        ..base
     };
-    let err = viking_headers(&bad_key).expect_err("invalid api key header rejected");
-    assert!(err.contains("x-api-key"), "{err}");
+    assert!(viking_headers(&bad_key)
+        .expect_err("invalid api key rejected")
+        .contains("x-api-key"));
     assert!(viking_multipart_headers(&bad_key).is_err());
+    assert!(!commit_openviking_session(&bad_account));
+
+    let plugin = OpenVikingMemoryPlugin::new();
+    *plugin.state.lock().unwrap() = Some(bad_account);
+    plugin.on_memory_write("add", "memory", "fact");
+    let tool_out = plugin.handle_tool_call("viking_search", &json!({"query": "q"}));
+    assert!(tool_out.contains("invalid OpenViking header"), "{tool_out}");
 }
 
 #[test]
