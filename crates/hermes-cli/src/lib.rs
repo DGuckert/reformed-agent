@@ -35,6 +35,7 @@ pub mod providers;
 pub mod runtime_tool_wiring;
 pub mod skin_engine;
 pub(crate) mod source_tree;
+pub mod stt_command;
 pub mod systems;
 pub mod teams_pipeline_cli;
 pub mod terminal_backend;

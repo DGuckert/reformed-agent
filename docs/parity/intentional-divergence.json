@@ -549,6 +549,77 @@
         "skills/software-development/plan/",
         "skills/yuanbao/"
       ]
+    },
+    {
+      "id": "rust-stt-local-explicit-install",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Local speech-to-text files arrive only through an explicit `reformed stt install`, never on first use.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-14",
+      "review_date": "2027-03-14",
+      "rationale": "Upstream downloads the faster-whisper model on first transcription (speech/transcription/local.py) and the whisper.cpp program and models on first use (speech/transcription/whisper_cpp.py). Here `reformed stt install` lists every file, host and size, asks before downloading, and verifies each file against a SHA-256 pin; transcription with stt.provider: local fails with an install hint until then. A voice message should not trigger a download of up to several hundred megabytes, and a pinned, confirmed install keeps the binary auditable.",
+      "path_prefixes": [
+        "speech/transcription/whisper_cpp.py",
+        "speech/transcription/local.py"
+      ]
+    },
+    {
+      "id": "rust-stt-local-ggml-not-ctranslate2",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Local speech-to-text runs whisper.cpp ggml models through whisper-cli instead of faster-whisper CTranslate2 models.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-14",
+      "review_date": "2027-03-14",
+      "rationale": "Decision 0002 keeps Python out of the runtime, so faster-whisper and CTranslate2 cannot be embedded. Upstream's own non-Python engine is a managed whisper.cpp whisper-cli (speech/transcription/whisper_cpp.py); this tree runs a SHA-256-pinned whisper-cli subprocess with ggml models of the same names (turbo maps to large-v3-turbo). Transcripts can differ slightly from faster-whisper output for the same model size.",
+      "path_prefixes": [
+        "speech/transcription/local.py"
+      ]
+    },
+    {
+      "id": "rust-stt-local-cpu-only",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Local speech-to-text runs on the CPU only; stt.local.device and stt.local.compute_type are ignored.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-14",
+      "review_date": "2027-03-14",
+      "rationale": "Upstream chooses CUDA or CPU and a CTranslate2 compute type (speech/transcription/local.py). The pinned whisper.cpp release builds are CPU builds and whisper-cli runs with -ng, so these keys are accepted for config round trips and ignored with a warning. GPU builds would need per-platform pins and drivers this tree does not manage.",
+      "path_prefixes": [
+        "speech/transcription/local.py"
+      ]
+    },
+    {
+      "id": "rust-stt-local-idle-unload-no-effect",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "stt.local.unload_after_idle_seconds and the local model warm-up have no effect.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-14",
+      "review_date": "2027-03-14",
+      "rationale": "Upstream keeps the faster-whisper model resident, unloads it after stt.local.unload_after_idle_seconds and pre-loads it when the desktop microphone opens (speech/transcription/lease.py). Here each transcription is a new whisper-cli process, so the model is never resident between calls; the key is accepted and ignored, and there is nothing to warm.",
+      "path_prefixes": [
+        "speech/transcription/lease.py"
+      ]
+    },
+    {
+      "id": "rust-stt-local-command-not-ported",
+      "status": "temporary",
+      "workstream": "WS3",
+      "summary": "The local_command speech-to-text provider (a user-supplied shell command template) is not ported.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-14",
+      "review_date": "2027-03-14",
+      "rationale": "Upstream's local_command provider runs a user-configured shell command template to transcribe (speech/transcription/command.py). This tree does not port it; stt.provider: local with a user-pinned whisper-cli (stt.local.binary plus stt.local.binary_sha256) covers hosts without an official build.",
+      "path_prefixes": [
+        "speech/transcription/command.py"
+      ]
     }
   ]
 }

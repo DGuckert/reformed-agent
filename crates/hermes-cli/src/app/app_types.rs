@@ -188,7 +188,7 @@ fn list_session_snapshot_entries(sessions_dir: &Path) -> Vec<SessionSnapshotEntr
 // are no-ops.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]
-fn available_disk_space_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn available_disk_space_bytes(path: &Path) -> Option<u64> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -206,7 +206,7 @@ fn available_disk_space_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(unix))]
-fn available_disk_space_bytes(_path: &Path) -> Option<u64> {
+pub(crate) fn available_disk_space_bytes(_path: &Path) -> Option<u64> {
     None
 }
 

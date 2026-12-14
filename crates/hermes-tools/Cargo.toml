@@ -6,9 +6,18 @@ license.workspace = true
 repository.workspace = true
 description = "Tool registry, toolsets, and tool implementations for Hermes Agent"
 
+# A stand-in for whisper.cpp's `whisper-cli` (and FFmpeg) that the local speech-to-text
+# tests run; it is never packaged.
+[[bin]]
+name = "fake-whisper-cli"
+path = "tests/support/fake_whisper_cli.rs"
+test = false
+doc = false
+
 [dependencies]
 hermes-core = { workspace = true }
 hermes-config = { workspace = true }
+hermes-environments = { workspace = true }
 hermes-intelligence = { workspace = true }
 hermes-skills = { workspace = true }
 tokio = { workspace = true }
@@ -45,7 +54,6 @@ shlex = "1.3.0"
 [dev-dependencies]
 hermes-agent = { workspace = true }
 hermes-config = { workspace = true, features = ["test-helpers"] }
-hermes-environments = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 wiremock = "0.6"

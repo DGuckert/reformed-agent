@@ -152,6 +152,11 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "is_json_null")]
     pub tts: serde_json::Value,
 
+    /// Upstream-compatible speech-to-text block (`stt.provider`, `stt.language`,
+    /// `stt.local.*`), kept as JSON for the same reason as `tts`.
+    #[serde(default, skip_serializing_if = "is_json_null")]
+    pub stt: serde_json::Value,
+
     /// Optional HTTP/SOCKS proxy settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyConfig>,
@@ -234,6 +239,7 @@ impl Default for GatewayConfig {
             quick_commands: BTreeMap::new(),
             kanban: KanbanConfig::default(),
             tts: serde_json::Value::Null,
+            stt: serde_json::Value::Null,
             proxy: None,
             approval: ApprovalConfig::default(),
             security: SecurityConfig::default(),

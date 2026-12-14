@@ -74,6 +74,7 @@ reformed [global-options] <command> [subcommand/options]
 | `reformed profile` | Manage profiles — multiple isolated Hermes instances. |
 | `reformed completion` | Print shell completion scripts (bash/zsh/fish). |
 | `reformed version` | Show version information. |
+| `reformed stt` | Install, check or remove the opt-in local speech-to-text engine (whisper.cpp). |
 | `reformed update` | Pull latest code and reinstall dependencies. `--check` prints commit diff without pulling; `--backup` takes a pre-pull `HERMES_HOME` snapshot. |
 | `reformed uninstall` | Remove Hermes from the system. |
 

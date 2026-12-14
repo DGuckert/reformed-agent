@@ -12,6 +12,7 @@ mod tests {
         assert!(cfg.auxiliary.is_empty());
         assert!(cfg.delegation.max_spawn_depth.is_none());
         assert!(cfg.tts.is_null());
+        assert!(cfg.stt.is_null());
         assert!(cfg.proxy.is_none());
         // No entry is set; each platform falls back to its default.
         assert!(cfg.platform_toolsets.is_empty());
@@ -42,6 +43,31 @@ mod tests {
         assert_eq!(back.tools, cfg.tools);
         assert_eq!(back.auxiliary["vision"].model, "google/gemini-2.5-flash");
         assert_eq!(back.tts["provider"], "piper");
+    }
+
+    #[test]
+    fn stt_block_survives_a_round_trip_with_unknown_keys() {
+        let cfg: GatewayConfig = serde_yaml::from_str(
+            r#"
+stt:
+  provider: local
+  language: en
+  echo_transcripts: true
+  local:
+    model: small
+    binary_sha256: ""
+    unknown_future_key: 7
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.stt["provider"], "local");
+        let back: GatewayConfig =
+            serde_yaml::from_str(&serde_yaml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.stt, cfg.stt);
+        assert_eq!(back.stt["local"]["unknown_future_key"], 7);
+        assert!(!serde_json::to_string(&GatewayConfig::default())
+            .unwrap()
+            .contains("\"stt\""));
     }
 
     #[test]
@@ -472,15 +498,20 @@ display:
         assert_eq!(display.busy_ack_enabled, Some(true));
         assert_eq!(display.memory_notifications, None);
 
-        let invalid = serde_yaml::from_str::<DisplayConfig>("tool_progress_command: maybe")
-            .unwrap_err();
+        let invalid =
+            serde_yaml::from_str::<DisplayConfig>("tool_progress_command: maybe").unwrap_err();
         assert!(invalid.to_string().contains("invalid bool-like value"));
         for input in ["tool_progress_command: [true]", "busy_ack_enabled: [true]"] {
             let wrong_type = serde_yaml::from_str::<DisplayConfig>(input).unwrap_err();
-            assert!(wrong_type.to_string().contains("a bool or a bool-like string"));
+            assert!(wrong_type
+                .to_string()
+                .contains("a bool or a bool-like string"));
         }
         assert_eq!(normalize_service_tier(Some("  ")), None);
-        assert_eq!(normalize_service_tier(Some("  BULK  ")).as_deref(), Some("bulk"));
+        assert_eq!(
+            normalize_service_tier(Some("  BULK  ")).as_deref(),
+            Some("bulk")
+        );
     }
 
     #[test]
@@ -683,7 +714,10 @@ prompt_caching:
         .expect("prompt_caching section");
         assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::OneHour);
         assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 3_600);
-        assert_eq!(cfg.prompt_caching.keep_alive.pings(), KEEP_ALIVE_MAX_PINGS_LIMIT);
+        assert_eq!(
+            cfg.prompt_caching.keep_alive.pings(),
+            KEEP_ALIVE_MAX_PINGS_LIMIT
+        );
         assert_eq!(cfg.prompt_caching.keep_alive.max_idle_seconds(), 240 * 60);
         assert!(cfg.prompt_caching.compact_when_cold);
 
@@ -691,7 +725,9 @@ prompt_caching:
             serde_yaml::from_str("prompt_caching:\n  cache_ttl: \"5m\"\n").expect("5m");
         assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
         assert_eq!(cfg.prompt_caching.keep_alive.max_idle_seconds(), 60 * 60);
-        assert!(serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: 2h\n").is_err());
+        assert!(
+            serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: 2h\n").is_err()
+        );
         let saved = |cfg: &GatewayConfig| serde_yaml::to_string(cfg).expect("serialize");
         assert!(!saved(&GatewayConfig::default()).contains("prompt_caching"));
         let hour = GatewayConfig {

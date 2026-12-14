@@ -76,8 +76,7 @@ sudo apt install espeak-ng   # for NeuTTS
 Add to `~/.reformed-agent/.env`:
 
 ```bash
-# Speech-to-Text — local provider needs NO key at all
-# pip install faster-whisper          # Free, runs locally, recommended
+# Speech-to-Text — local provider needs NO key (install it with `reformed stt install`)
 GROQ_API_KEY=your-key                 # Groq Whisper — fast, free tier (cloud)
 VOICE_TOOLS_OPENAI_KEY=your-key       # OpenAI Whisper — paid (cloud)
 
@@ -87,8 +86,49 @@ ELEVENLABS_API_KEY=***           # ElevenLabs — premium quality
 ```
 
 :::tip
-If `faster-whisper` is installed, voice mode works with **zero API keys** for STT. The model (~150 MB for `base`) downloads automatically on first use.
+With the local engine installed (see [Local speech-to-text](#local-speech-to-text)), voice mode works with **zero API keys** for STT. Nothing downloads on first use: the install is a separate, explicit step.
 :::
+
+### Local speech-to-text
+
+Local STT runs whisper.cpp's `whisper-cli` on your machine as a separate process. It is off until you install it and choose it:
+
+```bash
+reformed stt install                  # base model (148 MB) plus the engine and the VAD model
+reformed stt install --model small    # tiny | base | small | medium | large-v3 | turbo
+reformed stt install --no-vad --yes   # skip the VAD model and the question
+```
+
+`reformed stt install` lists every file it will download, with its host and size, checks the free space and asks before downloading anything. It changes nothing in `config.yaml`: choose the engine with `stt.provider: local` in `config.yaml` or `HERMES_STT_PROVIDER=local`. With no provider named, transcription picks `local` only when an install is already present; it never downloads on first use. `reformed stt status` shows what is installed, `reformed stt status --verify` hashes every file again, and `reformed stt remove --model <name>` or `reformed stt remove --all` deletes files.
+
+The engine is pinned to whisper.cpp GitHub release `b5907`, the build of v1.9.6 (the v1.9.6 release itself published no binaries). Official builds exist for:
+
+| Host | Archive |
+|------|---------|
+| Windows x86_64 | `whisper-bin-x64.zip` |
+| Windows i686 | `whisper-bin-Win32.zip` |
+| Windows arm64 | `whisper-bin-win-cpu-arm64.zip` |
+| Linux x86_64 (glibc) | `whisper-bin-ubuntu-x64.tar.gz` |
+| Linux aarch64 (glibc) | `whisper-bin-ubuntu-arm64.tar.gz` |
+
+Notes:
+
+- **CPU only.** `whisper-cli` runs with `-ng`; `stt.local.device` and `stt.local.compute_type` are ignored with a warning.
+- **Windows** builds are MSVC builds and may need the Microsoft Visual C++ Redistributable (2015-2022) installed.
+- **Linux** builds need glibc 2.34 or later (checked for x86_64) and the GNU OpenMP runtime: `sudo apt install libgomp1` on Debian or Ubuntu, `sudo dnf install libgomp` on Fedora. Alpine and other musl hosts cannot run them.
+- **Other hosts** (macOS, armv7, riscv64, musl): build `whisper-cli` yourself or install a packaged one, then set `stt.local.binary` to its absolute path and `stt.local.binary_sha256` to its SHA-256. Reformed refuses to run it if the hash differs.
+- **Audio formats:** WAV goes to `whisper-cli` as it is; anything else is converted to 16 kHz mono WAV with FFmpeg first, so FFmpeg must be on `PATH`.
+- `stt.local.unload_after_idle_seconds` is accepted and has no effect: each transcription starts a new process, so the model never stays loaded.
+
+What is checked:
+
+- Every download is HTTPS from GitHub or Hugging Face only (each redirect is checked too), must be exactly its pinned size and must match its pinned SHA-256 before it is used. A failed download leaves nothing behind.
+- Only the pinned files are extracted from the engine archive; an archive with an unsafe path, a link or a damaged member is refused.
+- The engine and every library it loads are hashed again before each transcription. Models are hashed at install, by `reformed stt status --verify`, and again whenever their size, modification time or file identity changes.
+- Files live in `<home>/cache/stt` (owner-only), and links there are refused. Install and removal refuse to run whilst a transcription is using the files, and a transcription refuses to start during an install or removal.
+- `whisper-cli` and FFmpeg run without a shell, with an empty environment apart from `PATH` (and, on Windows, `SYSTEMROOT`, `TEMP` and `TMP`), under `stt.local.timeout_seconds` (300 by default). On timeout the whole process tree is stopped.
+
+This protects against a tampered mirror, a truncated download and a corrupted file. It does not protect against another program running as your user, which could replace `reformed` itself.
 
 ---
 
@@ -300,7 +340,7 @@ The bot auto-loads the codec from:
 DISCORD_BOT_TOKEN=your-bot-token
 DISCORD_ALLOWED_USERS=your-user-id
 
-# STT — local provider needs no key (pip install faster-whisper)
+# STT — local provider needs no key (reformed stt install)
 # GROQ_API_KEY=your-key            # Alternative: cloud-based, fast, free tier
 
 # TTS — optional. Edge TTS and NeuTTS need no key.
@@ -380,9 +420,20 @@ voice:
 
 # Speech-to-Text
 stt:
-  provider: "local"                  # "local" (free) | "groq" | "openai"
+  provider: "local"                  # "local" (free) | "groq" | "openai" | "mistral"
+  language: "en"                     # blank detects the language
   local:
-    model: "base"                    # tiny, base, small, medium, large-v3
+    model: "base"                    # tiny, base, small, medium, large-v3, turbo
+    language: ""                     # blank uses stt.language
+    initial_prompt: ""
+    vad: true                        # needs the VAD model (skipped by --no-vad)
+    vad_min_silence_ms: 500
+    no_speech_prob_threshold: 0.6
+    logprob_threshold: -1.0
+    timeout_seconds: 300             # for FFmpeg and for whisper-cli, each
+    threads: 4
+    binary: ""                       # your own whisper-cli, by absolute path
+    binary_sha256: ""                # required with binary
   # model: "whisper-1"              # Legacy: used when provider is not set
 
 # Text-to-Speech
@@ -408,7 +459,7 @@ tts:
 
 ```bash
 # Speech-to-Text providers (local needs no key)
-# pip install faster-whisper        # Free local STT — no API key needed
+# HERMES_STT_PROVIDER=local         # Local STT after `reformed stt install`
 GROQ_API_KEY=...                    # Groq Whisper (fast, free tier)
 VOICE_TOOLS_OPENAI_KEY=...         # OpenAI Whisper (paid)
 
@@ -431,7 +482,7 @@ DISCORD_ALLOWED_USERS=...
 
 | Provider | Model | Speed | Quality | Cost | API Key |
 |----------|-------|-------|---------|------|---------|
-| **Local** | `base` | Fast (depends on CPU/GPU) | Good | Free | No |
+| **Local** | `base` | Fast (CPU only) | Good | Free | No |
 | **Local** | `small` | Medium | Better | Free | No |
 | **Local** | `large-v3` | Slow | Best | Free | No |
 | **Groq** | `whisper-large-v3-turbo` | Very fast (~0.5s) | Good | Free tier | Yes |
@@ -439,7 +490,7 @@ DISCORD_ALLOWED_USERS=...
 | **OpenAI** | `whisper-1` | Fast (~1s) | Good | Paid | Yes |
 | **OpenAI** | `gpt-4o-transcribe` | Medium (~2s) | Best | Paid | Yes |
 
-Provider priority (automatic fallback): **local** > **groq** > **openai**
+Provider priority (automatic fallback): **local** (only once installed) > **groq** > **openai**
 
 ### TTS Provider Comparison
 
@@ -481,7 +532,7 @@ The bot requires an @mention by default in server channels. Make sure you:
 
 ### Bot hears me but doesn't respond
 
-- Verify STT is available: install `faster-whisper` (no key needed) or set `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
+- Verify STT is available: run `reformed stt install` (no key needed) or set `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY`
 - Check the LLM model is configured and accessible
 - Review gateway logs: `tail -f ~/.reformed-agent/logs/gateway.log`
 

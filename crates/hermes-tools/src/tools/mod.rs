@@ -43,6 +43,7 @@ pub mod todo;
 pub mod tool_policy_simulate;
 pub mod tool_result_storage;
 pub mod transcription;
+pub mod transcription_local;
 pub mod tts;
 pub mod tts_premium;
 pub mod ultra_autonomy;

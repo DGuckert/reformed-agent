@@ -1,7 +1,7 @@
 //! Release version check against GitHub, and `update --apply`, which installs the
 //! newest release over this binary after the checks `scripts/install.sh` makes.
 
-mod download;
+pub(crate) mod download;
 mod install;
 mod verify;
 

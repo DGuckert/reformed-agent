@@ -5531,7 +5531,7 @@
     },
     "b8f8d3ef9e55": {
       "disposition": "ported",
-      "notes": "Rust transcription now implements the valuable provider fallback portion of the three-provider STT surface: explicit/provider-env OpenAI, Groq, and Mistral/Voxtral with deterministic model normalization and tests. Python faster-whisper local runtime is intentionally not embedded in the Rust runtime."
+      "notes": "Rust transcription now implements the valuable provider fallback portion of the three-provider STT surface: explicit/provider-env OpenAI, Groq, and Mistral/Voxtral with deterministic model normalization and tests. Local STT is ported without Python: stt.provider: local (or HERMES_STT_PROVIDER=local) runs a SHA-256-pinned whisper.cpp whisper-cli subprocess, upstream's own non-Python engine (speech/transcription/whisper_cpp.py), from GitHub release b5907 (the build of v1.9.6) on Windows x86_64/i686/arm64 and glibc Linux x86_64/aarch64; other hosts use a user-pinned binary (stt.local.binary plus stt.local.binary_sha256). Files come only from an explicit reformed stt install; the divergences are recorded in docs/parity/intentional-divergence.json."
     },
     "b91aade17683": {
       "disposition": "ported",

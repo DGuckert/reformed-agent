@@ -32,6 +32,16 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
             matches!(error, AgentError::LlmApi(message) if message == "OpenAI Whisper error: fixture unavailable")
         );
 
+        // The child's home is empty, so the local engine names its install command and
+        // sends nothing anywhere.
+        voice.config.stt_provider = SttProvider::Local;
+        let error = voice.transcribe(b"fixture audio", "ogg").await.unwrap_err();
+        assert!(
+            matches!(&error, AgentError::LlmApi(message) if message.starts_with("Local STT error: local speech-to-text is not installed; run `reformed stt install --model base`")),
+            "{error:?}"
+        );
+        voice.config.stt_provider = SttProvider::Whisper;
+
         let root = std::env::var(SPEECH_ROOT).unwrap();
         voice.openai_speech_url = format!("{root}/openai/v1/audio/speech").into();
         assert_eq!(

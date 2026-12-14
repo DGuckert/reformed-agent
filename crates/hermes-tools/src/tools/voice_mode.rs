@@ -6,9 +6,9 @@
 //! tick; this tool handler only flips the flag and returns the resulting
 //! state so the model can confirm.
 //!
-//! Full local STT/TTS (`whisper-rs` + ONNX TTS) arrives in v1.1; for v1.0
-//! the CLI uses an HTTP-only path (OpenAI Whisper + OpenAI TTS) keyed on
-//! the flag this tool manages.
+//! Speech-to-text can run locally (`stt.provider: local`, whisper.cpp's
+//! `whisper-cli` installed by `reformed stt install`) or through OpenAI, Groq
+//! or Mistral; text-to-speech uses the configured TTS provider.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

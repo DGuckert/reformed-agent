@@ -18,7 +18,7 @@
 
 </div>
 
-Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent that you run from the command line or through chat platforms. It installs as Rust binaries and needs no Python or Node.js runtime. It aims at functional parity with `NousResearch/hermes-agent` and includes controls for reliability, security and operator oversight. Upstream's source installer, by contrast, adds Python 3.14, Node.js, npm, pnpm, ripgrep and FFmpeg; tools that call another program, such as FFmpeg for video or `npx` for some MCP servers, still need it.
+Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent that you run from the command line or through chat platforms. It installs as Rust binaries and needs no Python or Node.js runtime. It aims at functional parity with `NousResearch/hermes-agent` and includes controls for reliability, security and operator oversight. Upstream's source installer, by contrast, adds Python 3.14, Node.js, npm, pnpm, ripgrep and FFmpeg; tools that call another program, such as FFmpeg for video and for the audio that local speech-to-text converts to WAV, or `npx` for some MCP servers, still need it.
 
 ## Install
 
@@ -591,6 +591,7 @@ Questions and ideas are welcome in [Discussions](https://github.com/yungSNAT/ref
 - Multi-provider inference routing and OAuth-capable provider flows
 - First-class local/self-host backends: Ollama, llama.cpp/llamafile, vLLM, MLX, Apple ANE endpoint, SGLang, TGI, LM Studio, LMDeploy, LocalAI, KoboldCpp, text-generation-webui, TabbyAPI
 - Tool runtime with policy enforcement, MCP integration, cron, and memory backends
+- Opt-in local speech-to-text: `reformed stt install` downloads whisper.cpp's `whisper-cli` (GitHub release `b5907`, the build of v1.9.6) and a Whisper model, each pinned by size and SHA-256, after listing them and asking; `stt.provider: local` then transcribes on the CPU with no API key. Official engine builds cover Windows and glibc Linux; other hosts set `stt.local.binary` to their own build and its SHA-256 ([voice mode](website/docs/user-guide/features/voice-mode.md#local-speech-to-text))
 - Parity upkeep system for upstream drift triage and controlled roll-forward
 - Production operations surface (`doctor`, replay traces, sync gates, parity artifacts)
 

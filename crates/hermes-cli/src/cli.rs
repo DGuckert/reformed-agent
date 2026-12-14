@@ -77,6 +77,14 @@ pub enum CliCommand {
     /// Check for updates, or install the newest verified release with `--apply`.
     Update(UpdateArgs),
 
+    /// Install, check or remove the opt-in local speech-to-text engine (whisper.cpp).
+    ///
+    /// Examples:
+    ///   reformed stt install --model base  — list the downloads, ask, then install
+    ///   reformed stt status --verify       — hash every installed file again
+    ///   reformed stt remove --all          — delete the engine and every model
+    Stt(SttArgs),
+
     /// Run consolidated elite diagnostics and release gates.
     EliteCheck(EliteCheckArgs),
 
@@ -422,6 +430,44 @@ pub struct UpdateArgs {
     /// `<binary>.previous`. Needs `cosign` on PATH.
     #[arg(long, conflicts_with = "check")]
     pub apply: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SttArgs {
+    #[command(subcommand)]
+    pub action: SttAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum SttAction {
+    /// List every file, host and size for whisper-cli and a model, ask, then download,
+    /// verify and install them under the home's cache/stt. Changes nothing in config.yaml.
+    Install {
+        /// tiny, base, small, medium, large-v3 or turbo.
+        #[arg(long, default_value = "base")]
+        model: String,
+        /// Skip the Silero voice-activity model (then set stt.local.vad: false).
+        #[arg(long)]
+        no_vad: bool,
+        /// Download without asking (for scripts).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Show the pinned release, what is installed and whether this host has an official build.
+    Status {
+        /// Hash every installed file again and compare it with its pin.
+        #[arg(long)]
+        verify: bool,
+    },
+    /// Delete one model, or everything `reformed stt install` put on disk.
+    Remove {
+        /// The model to delete.
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        model: Option<String>,
+        /// Delete the engine, every model and the VAD model.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Debug, Clone, Args)]

@@ -1345,8 +1345,19 @@ Hashes are deterministic — the same user always maps to the same hash, so the 
 ```yaml
 stt:
   provider: "local"            # "local" | "groq" | "openai" | "mistral"
+  language: "en"               # blank detects the language
   local:
-    model: "base"              # tiny, base, small, medium, large-v3
+    model: "base"              # tiny, base, small, medium, large-v3, turbo
+    language: ""               # blank uses stt.language
+    initial_prompt: ""
+    vad: true
+    vad_min_silence_ms: 500
+    no_speech_prob_threshold: 0.6
+    logprob_threshold: -1.0
+    timeout_seconds: 300
+    threads: 4
+    binary: ""                 # your own whisper-cli, by absolute path
+    binary_sha256: ""          # required with binary
   openai:
     model: "whisper-1"         # whisper-1 | gpt-4o-mini-transcribe | gpt-4o-transcribe
   # model: "whisper-1"         # Legacy fallback key still respected
@@ -1354,11 +1365,11 @@ stt:
 
 Provider behavior:
 
-- `local` uses `faster-whisper` running on your machine. Install it separately with `pip install faster-whisper`.
+- `local` runs whisper.cpp's `whisper-cli` (GitHub release `b5907`, the build of v1.9.6) on your CPU. Install it with `reformed stt install`, which lists every download and asks first; nothing downloads on first use. `device` and `compute_type` are ignored, and `unload_after_idle_seconds` has no effect. See [Local speech-to-text](features/voice-mode.md#local-speech-to-text).
 - `groq` uses Groq's Whisper-compatible endpoint and reads `GROQ_API_KEY`.
 - `openai` uses the OpenAI speech API and reads `VOICE_TOOLS_OPENAI_KEY`.
 
-If the requested provider is unavailable, Hermes falls back automatically in this order: `local` → `groq` → `openai`.
+If the requested provider is unavailable, Hermes falls back automatically in this order: `local` (only when installed) → `groq` → `openai`. An explicit `provider: local` with nothing installed does not fall back: it fails and names the `reformed stt install` command to run.
 
 Groq and OpenAI model overrides are environment-driven:
 
