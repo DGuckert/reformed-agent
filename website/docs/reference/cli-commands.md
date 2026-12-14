@@ -219,6 +219,8 @@ Subcommands:
 | `setup` | Interactive messaging-platform setup. |
 | `migrate --multiplex` | Plan serving every profile from the default profile's gateway. Read-only: it prints the plan and changes nothing. See [Profiles](/docs/user-guide/profiles#one-gateway-for-several-profiles). |
 
+With `gateway.multiplex_profiles: true`, `status` on the default profile also lists the profiles its gateway runs, and `stop`, `start`, `restart` and `status` with `--profile <name>` act on that profile's gateway alone while the default profile's gateway runs it. See [Profiles](/docs/user-guide/profiles#one-gateway-for-several-profiles).
+
 Options:
 
 | Option | Description |

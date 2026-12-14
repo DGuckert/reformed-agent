@@ -168,7 +168,18 @@ Each profile gets its own service name. They run independently.
 
 ### One gateway for several profiles
 
-Reformed Agent runs one gateway a profile. Serving every profile from the default profile's gateway, switched on with `gateway.multiplex_profiles` (see [Configuration](/docs/user-guide/configuration#multi-profile-gateway-hosting)), is planned but not active: the setting exists, and only a read-only check uses it so far. The API server and webhook listener have no `/p/<profile>/` paths: every path under `/p/`, `/p/default/` included, returns 404, unless you set a webhook path there yourself.
+By default Reformed Agent runs one gateway a profile. With `gateway.multiplex_profiles: true` in the default profile's `config.yaml` (see [Configuration](/docs/user-guide/configuration#multi-profile-gateway-hosting)), `reformed gateway run` on the default profile also starts one gateway process for each other served profile and keeps it running:
+
+- **Separate processes.** Each profile's gateway is its own process with its own home, so it loads only its own `.env`. It starts with an empty environment except `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `RUST_LOG`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) and, on Windows, `SystemRoot`, `SystemDrive`, `USERPROFILE`, `TEMP`, `TMP`, `PATHEXT` and `ComSpec`. Of these it gets none that the default profile's `.env` sets, and no proxy URL that holds a user name or password: put those in each profile's own `.env`. Credentials set only in the environment you start the gateway from, such as a service unit's, reach the default profile alone.
+- **Same user.** Every profile's gateway runs as the same operating system user, so the separate environments keep one profile's secrets out of another's process, not off the disk. The gateway warns at start when a served profile's `.env` can be read by other users; keep each at `chmod 600`.
+- **Crashes.** A profile's gateway that exits is started again after 1 second, doubling for each exit in a row up to 5 minutes; one that ran for a minute starts again from 1 second. The other profiles keep serving. When the default gateway stops, or dies, every profile's gateway stops with it.
+- **Already running.** A profile whose own gateway is already running (it holds the profile's `gateway.lock`) is skipped with a notice and checked again each minute. A profile with `gateway.standalone: true` is never started. A profile holding a bot credential that the default profile, or a profile before it in name order, also holds is not started.
+- **One profile at a time.** `reformed --profile work gateway stop` parks `work` (it writes `profiles/work/gateway.parked`, readable by you only) and the default gateway stops that profile's gateway within seconds; `gateway start` removes the file and it starts again; `gateway restart` restarts that profile's gateway alone; `gateway status` reports it. Stopping the default profile's gateway stops them all. `reformed gateway status` on the default profile lists each profile's state.
+- **Not picked up while running.** Profiles created, or switched to `standalone`, after the default gateway started count from its next start.
+
+Each profile's gateway keeps its own bots, cron jobs, sessions, desktop attach and ports. There is no shared listener yet: the API server and webhook listener have no `/p/<profile>/` paths, so every path under `/p/`, `/p/default/` included, returns 404 unless you set a webhook path there yourself. `gateway.profile_routes` is not acted on yet either.
+
+Before switching it on, check your profiles:
 
 ```bash
 reformed gateway migrate --multiplex --dry-run          # readable plan

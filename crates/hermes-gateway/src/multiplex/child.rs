@@ -7,7 +7,6 @@ use std::path::Path;
 use std::process::Stdio;
 
 use hermes_config::dotenv_assignment;
-use tokio::io::AsyncReadExt;
 
 /// Set only in a supervised child gateway, to a value random for each supervisor start. It marks
 /// the process supervised and must appear in its readiness line. Tool subprocesses never inherit
@@ -129,9 +128,14 @@ pub fn supervisor_token() -> Option<String> {
         .filter(|token| !token.is_empty())
 }
 
-/// Resolves when `input` closes: the supervisor holds the child's stdin open for as long as it
-/// lives, so a child stops when its supervisor goes, whether it stopped or died.
-pub async fn input_closed(mut input: impl tokio::io::AsyncRead + Unpin) {
-    let mut buf = [0u8; 256];
-    while matches!(input.read(&mut buf).await, Ok(n) if n > 0) {}
+/// Resolves when `input` closes. A supervised child passes its stdin, which the supervisor holds
+/// open for as long as it lives, so the child stops when its supervisor goes, whether it stopped
+/// or died. The read runs on a thread of its own, which never holds up the process's exit.
+pub async fn input_closed(mut input: impl std::io::Read + Send + 'static) {
+    let (closed, wait) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+        let _ = closed.send(());
+    });
+    let _ = wait.await;
 }
