@@ -71,28 +71,77 @@ fn s23_new_leaf_publication_keeps_a_competing_file_and_moves_the_stage_entry() {
 #[test]
 fn s23_new_leaf_falls_back_to_a_link_only_where_exclusive_rename_is_unsupported() {
     use rustix::io::Errno;
-    use std::cell::Cell;
 
-    for unsupported in [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP] {
-        let linked = Cell::new(false);
-        super::confined_fs::publish_new_leaf(
-            || Err(unsupported),
-            || {
-                linked.set(true);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert!(linked.get(), "{unsupported:?}");
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let fd = open_dir_ro(dir);
+    std::fs::write(dir.join("staged"), b"restored").unwrap();
+    let publish = |renamed, leaf: &str| {
+        super::confined_fs::publish_new_leaf(renamed, &fd, OsStr::new("staged"), &fd, OsStr::new(leaf))
+    };
+    for (n, unsupported) in [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP]
+        .into_iter()
+        .enumerate()
+    {
+        let leaf = format!("linked-{n}");
+        publish(Err(unsupported), &leaf).unwrap();
+        assert_eq!(std::fs::read(dir.join(&leaf)).unwrap(), b"restored");
     }
-    for (rename, expected) in [(Ok(()), None), (Err(Errno::EXIST), Some(Errno::EXIST))] {
-        let err = super::confined_fs::publish_new_leaf(|| rename, || panic!("linked")).err();
-        let errno = err.map(|err| match err {
-            ConfinedFsError::Extract(e) => Errno::from_io_error(&e).unwrap(),
-            other => panic!("{other:?}"),
-        });
-        assert_eq!(errno, expected);
-    }
+    // A completed rename or a collision is final: nothing is linked.
+    publish(Ok(()), "renamed").unwrap();
+    let err = publish(Err(Errno::EXIST), "collided").unwrap_err();
+    assert!(
+        matches!(&err, ConfinedFsError::Extract(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+        "{err:?}"
+    );
+    assert!(!dir.join("renamed").exists() && !dir.join("collided").exists());
+}
+
+#[test]
+fn staged_publication_refuses_a_leaf_created_after_inspection() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let private = dir.join("private-stage");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.join("final"), b"competing").unwrap();
+
+    let (parent_fd, stage_fd) = (open_dir_ro(&dir), open_dir_ro(&private));
+    let err = super::confined_fs::publish_in_opened_stage_dir(
+        &stage_fd,
+        OsStr::new("p-new"),
+        &parent_fd,
+        OsStr::new("final"),
+        &mut &b"restored"[..],
+        RestoredFileMeta::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, ConfinedFsError::Extract(_)), "{err:?}");
+    assert_eq!(std::fs::read(dir.join("final")).unwrap(), b"competing");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tmpfile_replacement_refuses_a_swapped_stage_entry() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    std::fs::write(dir.join("auth.json"), b"existing").unwrap();
+    // With no link error the hook stages an impostor instead of the payload.
+    let err = super::confined_fs::write_confined_file_with_tmpfile_hooks(
+        &dir,
+        Path::new("auth.json"),
+        &mut &b"restored"[..],
+        RestoredFileMeta::default(),
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, ConfinedFsError::Extract(e) if e.to_string().contains("identity changed")),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(dir.join("auth.json")).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 }
 
 #[test]

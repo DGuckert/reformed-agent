@@ -190,10 +190,9 @@ fn open_root_dir(root: &Path) -> Result<File, ConfinedFsError> {
 
 pub(super) fn ensure_confined_dir(root: &Path, rel: &Path) -> Result<File, ConfinedFsError> {
     let mut current = open_root_dir(root)?;
-    for component in rel.components() {
-        if let Component::Normal(part) = component {
-            current = nt_step_dir(&current, part, true)?;
-        }
+    // The facade admits only normal components.
+    for part in rel.iter() {
+        current = nt_step_dir(&current, part, true)?;
     }
     Ok(current)
 }

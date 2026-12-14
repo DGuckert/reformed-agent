@@ -81,10 +81,9 @@ fn step_or_create_dir(parent: &OwnedFd, name: &OsStr) -> Result<OwnedFd, Confine
 
 pub(super) fn ensure_confined_dir(root: &Path, rel: &Path) -> Result<OwnedFd, ConfinedFsError> {
     let mut current = open_root_dir(root)?;
-    for component in rel.components() {
-        if let Component::Normal(part) = component {
-            current = step_or_create_dir(&current, part)?;
-        }
+    // The facade admits only normal components.
+    for part in rel.iter() {
+        current = step_or_create_dir(&current, part)?;
     }
     Ok(current)
 }
@@ -246,21 +245,22 @@ pub(super) fn publish_verified_stage_entry(
     if replace_existing {
         return rustix::fs::renameat(stage_fd, entry_name, parent_fd, leaf).map_err(extract_errno);
     }
-    publish_new_leaf(
-        || rename_noreplace(stage_fd, entry_name, parent_fd, leaf),
-        || rustix::fs::linkat(stage_fd, entry_name, parent_fd, leaf, AtFlags::empty()),
-    )
+    let renamed = rename_noreplace(stage_fd, entry_name, parent_fd, leaf);
+    publish_new_leaf(renamed, stage_fd, entry_name, parent_fd, leaf)
 }
 
 /// Filesystems without hard links need the exclusive rename; `linkat` serves
 /// kernels and filesystems without it. Neither replaces a competing leaf.
 pub(super) fn publish_new_leaf(
-    rename_noreplace: impl FnOnce() -> Result<(), Errno>,
-    link: impl FnOnce() -> Result<(), Errno>,
+    renamed: Result<(), Errno>,
+    stage_fd: &OwnedFd,
+    entry_name: &OsStr,
+    parent_fd: &OwnedFd,
+    leaf: &OsStr,
 ) -> Result<(), ConfinedFsError> {
-    match rename_noreplace() {
+    match renamed {
         Err(err) if [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&err) => {
-            link()
+            rustix::fs::linkat(stage_fd, entry_name, parent_fd, leaf, AtFlags::empty())
         }
         result => result,
     }
@@ -486,7 +486,12 @@ pub(super) fn write_confined_file_with_tmpfile_hooks(
                 tempfile::tempfile_in(root).expect("deterministic staging tempfile"),
             )),
         },
-        |_, _, _| Err(link_err.expect("link_err provided for deterministic hook")),
+        |_, dir, name| match link_err {
+            Some(err) => Err(err),
+            // Stage an impostor so publication must detect the identity change.
+            None => rustix::fs::openat(dir, name, OFlags::CREATE | OFlags::EXCL, Mode::RUSR)
+                .map(drop),
+        },
     )
 }
 

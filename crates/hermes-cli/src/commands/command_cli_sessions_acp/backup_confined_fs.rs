@@ -85,10 +85,13 @@ pub(super) fn publish_verified_stage_entry(
 
 #[cfg(all(test, unix))]
 pub(super) fn publish_new_leaf(
-    rename_noreplace: impl FnOnce() -> Result<(), rustix::io::Errno>,
-    link: impl FnOnce() -> Result<(), rustix::io::Errno>,
+    renamed: Result<(), rustix::io::Errno>,
+    stage_fd: &std::os::fd::OwnedFd,
+    entry_name: &std::ffi::OsStr,
+    parent_fd: &std::os::fd::OwnedFd,
+    leaf: &std::ffi::OsStr,
 ) -> Result<(), ConfinedFsError> {
-    imp::publish_new_leaf(rename_noreplace, link)
+    imp::publish_new_leaf(renamed, stage_fd, entry_name, parent_fd, leaf)
 }
 
 #[cfg(all(test, unix))]
