@@ -31,7 +31,7 @@ use crate::{coerce_mcp_tool_arguments_for_schema, McpError};
 /// Later revisions add only optional server features (`title`,
 /// `outputSchema`, tasks) and HTTP rules, so this server's replies stay
 /// valid under each version.
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 // ---------------------------------------------------------------------------
@@ -193,7 +193,10 @@ impl McpServer {
             "resources/read" => self.handle_resources_read(params).await,
             "prompts/list" => self.handle_prompts_list(params).await,
             "prompts/get" => self.handle_prompts_get(params).await,
-            "ping" | "notifications/initialized" => Ok(serde_json::json!({})),
+            "ping" => Ok(serde_json::json!({})),
+            // Notifications get no reply and need no action here: requests are
+            // answered one at a time, so a cancellation has nothing to stop.
+            notification if notification.starts_with("notifications/") => Ok(serde_json::json!({})),
             _ => {
                 warn!("Unknown MCP method: {}", method);
                 Err(McpError::MethodNotFound(method.to_string()))
@@ -938,15 +941,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialized_notification_is_accepted() {
+    async fn notifications_are_accepted_quietly() {
         let server = McpServer::new(Arc::new(ToolRegistry::new()));
-        assert_eq!(
-            server
-                .handle_request("notifications/initialized", json!({}))
-                .await
-                .unwrap(),
-            json!({})
-        );
+        for method in [
+            "notifications/initialized",
+            "notifications/cancelled",
+            "notifications/roots/list_changed",
+        ] {
+            assert_eq!(
+                server.handle_request(method, json!({})).await.unwrap(),
+                json!({})
+            );
+        }
     }
 
     #[tokio::test]
