@@ -362,3 +362,22 @@ fn a_tool_event_without_a_tool_id_maps_to_other() {
         );
     }
 }
+
+#[test]
+fn stop_waiter_leaves_the_chat_alone_when_shutting_down() {
+    let state = Arc::new(Mutex::new(BridgeState::new(Status::Starting, 4)));
+    state.lock().unwrap().shutting_down = true;
+    let before = state.lock().unwrap().chat.snapshot();
+    let dispatcher = Dispatcher {
+        state: Arc::clone(&state),
+        client: Arc::new(Mutex::new(None)),
+        wake: Arc::new(|| {}),
+        waiters: Arc::new(Mutex::new(Vec::new())),
+    };
+    let (client, _events) = Client::with_options(Options::default(), || {});
+    dispatcher
+        .spawn_stop(client, 1, "s-1".into(), "op-1".into())
+        .join()
+        .unwrap();
+    assert_eq!(state.lock().unwrap().chat.snapshot(), before);
+}
