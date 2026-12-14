@@ -26,9 +26,37 @@ fn secret() -> String {
     "gt".repeat(20)
 }
 
-/// Every completion streams 3 pieces.
-async fn complete() -> impl IntoResponse {
+/// A prompt the scripted model first answers with one `todo` call, which only writes to the
+/// gateway's home.
+const TOOL_PROMPT: &str = "Make a note with a tool";
+
+/// Whether `body` asks for an answer to [`TOOL_PROMPT`] and holds no tool result yet.
+fn wants_tool(body: &serde_json::Value) -> bool {
+    let messages = body["messages"].as_array();
+    let asked = |m: &serde_json::Value| {
+        m["role"] == "user"
+            && m["content"]
+                .as_str()
+                .is_some_and(|t| t.contains(TOOL_PROMPT))
+    };
+    messages.is_some_and(|all| all.iter().any(asked) && all.iter().all(|m| m["role"] != "tool"))
+}
+
+/// Every completion streams 3 pieces, unless `tool` asks for one `todo` call instead.
+async fn complete(tool: bool) -> impl IntoResponse {
     let mut sse = String::new();
+    if tool {
+        let arguments = json!({"action": "create", "title": "desktop-e2e"}).to_string();
+        let call = json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+            "function": {"name": "todo", "arguments": arguments}}]});
+        for (delta, finish) in [(call, None), (json!({}), Some("tool_calls"))] {
+            let chunk = json!({"id": "c", "object": "chat.completion.chunk", "model": "mock-model",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
+            sse.push_str(&format!("data: {chunk}\n\n"));
+        }
+        sse.push_str("data: [DONE]\n\n");
+        return ([("content-type", "text/event-stream")], sse);
+    }
     for piece in ["Hello ", "wörld", "!"] {
         let chunk = json!({"id": "c", "object": "chat.completion.chunk", "model": "mock-model",
             "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": null}]});
@@ -70,8 +98,9 @@ async fn configured_gateway(
     let app = Router::new().route(
         "/v1/chat/completions",
         post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+            let tool = wants_tool(&body);
             requests.lock().unwrap().push(body);
-            complete()
+            complete(tool)
         }),
     );
     tokio::spawn(async move { axum::serve(model, app).await });

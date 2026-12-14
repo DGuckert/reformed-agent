@@ -463,6 +463,7 @@ struct SubmitReply {
 }
 
 pub(super) fn to_chat_event(run: u64, n: &Notification) -> GatewayEvent {
+    let field = |key: &str| n.payload[key].as_str().unwrap_or_default().to_owned();
     let kind = match n.kind.as_str() {
         "message.start" => GatewayEventKind::MessageStart {
             turn_id: n.payload["turn_id"].as_str().map(str::to_owned),
@@ -492,6 +493,21 @@ pub(super) fn to_chat_event(run: u64, n: &Notification) -> GatewayEvent {
                 .as_str()
                 .or_else(|| (n.payload["reply_saved"] == false).then_some("reply_not_saved"))
                 .map(str::to_owned),
+        },
+        "tool.start" if n.payload["tool_id"].is_string() => GatewayEventKind::ToolStart {
+            admission_id: n.admission_id.clone(),
+            tool_id: field("tool_id"),
+            name: field("name"),
+            context: field("context"),
+        },
+        "tool.complete" if n.payload["tool_id"].is_string() => GatewayEventKind::ToolComplete {
+            admission_id: n.admission_id.clone(),
+            tool_id: field("tool_id"),
+            name: field("name"),
+            result: match n.payload["error"].as_str() {
+                Some(error) => Err(error.to_owned()),
+                None => Ok(field("summary")),
+            },
         },
         _ => GatewayEventKind::Other,
     };

@@ -13,6 +13,7 @@ use crate::{bridge, composer, fonts, palette, session_controls};
 
 pub(crate) mod chats;
 mod clipboard;
+mod tools;
 
 pub const TITLE: &str = "Reformed Agent Desktop";
 /// Shown on the About screen once 'semper' is typed there.
@@ -296,6 +297,9 @@ fn transcript_pane(ui: &mut Ui, state: &mut AppState) {
                     MessageStatus::Failed => " (failed)",
                 };
                 clipboard::row(ui, msg, speaker, suffix, &mut state.copied);
+                if !msg.tools.is_empty() {
+                    tools::list(ui, msg);
+                }
             }
             state.chats.show_match(ui, state.chat.as_ref());
         });

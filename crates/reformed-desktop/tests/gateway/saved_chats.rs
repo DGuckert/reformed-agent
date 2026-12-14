@@ -514,3 +514,32 @@ fn two_deliberate_branches_at_the_same_point_have_distinct_controls() {
     assert_eq!(ready(&mut h, 2), first);
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn a_tool_call_in_a_turn_reaches_the_chat_as_a_finished_call_under_its_reply() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (addr, _served) = runtime.block_on(start_gateway(&home, requests.clone()));
+    let mut h = window(addr);
+    ready(&mut h, 0);
+    submit(&mut h, super::TOOL_PROMPT);
+    ready(&mut h, 2);
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        2,
+        "the tool's result goes back once"
+    );
+    let transcript = chat(&mut h).transcript;
+    assert!(transcript[0].tools.is_empty());
+    let reply = &transcript[1];
+    assert_eq!(reply.content, "Hello wörld!");
+    let [call] = reply.tools.as_slice() else {
+        panic!("expected one call, got {:?}", reply.tools);
+    };
+    assert_eq!(call.name, "todo");
+    assert!(call.context.contains("desktop-e2e"), "{call:?}");
+    let done =
+        matches!(&call.outcome, reformed_desktop::chat::ToolOutcome::Done(s) if !s.is_empty());
+    assert!(done, "{call:?}");
+}

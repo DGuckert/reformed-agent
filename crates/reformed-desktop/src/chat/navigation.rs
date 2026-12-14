@@ -100,6 +100,7 @@ impl ChatState {
                 },
                 content: bound_text(&message.content, self.max_message_bytes),
                 status: MessageStatus::Complete,
+                tools: Vec::new(),
             });
         }
         // Catch events between the server's snapshot and our switch, then load defaults.

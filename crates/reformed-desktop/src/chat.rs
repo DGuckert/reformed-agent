@@ -435,6 +435,7 @@ impl ChatState {
                         role: Role::System,
                         content: "Some earlier events were missed during reconnect.".to_owned(),
                         status: MessageStatus::Complete,
+                        tools: Vec::new(),
                     });
                     if let Some(first_seq) = batch.events.iter().filter_map(|e| e.seq).min() {
                         if first_seq > self.last_seq + 1 {

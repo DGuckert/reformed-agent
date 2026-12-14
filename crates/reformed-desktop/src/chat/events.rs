@@ -2,7 +2,8 @@
 
 use super::types::{
     ChatEffect, ChatMessage, GatewayEvent, GatewayEventKind, MessageStatus, Role, SessionLifecycle,
-    SubmitError, SubmitReceipt, SubmitRejected, SubmitState, MAX_COMPLETED_ADMISSIONS,
+    SubmitError, SubmitReceipt, SubmitRejected, SubmitState, ToolCall, ToolOutcome,
+    MAX_COMPLETED_ADMISSIONS, MAX_TOOL_CALLS,
 };
 use super::ChatState;
 
@@ -226,6 +227,10 @@ impl ChatState {
                 turn_id,
                 ..
             } => (admission_id.as_deref(), turn_id.as_deref()),
+            GatewayEventKind::ToolStart { admission_id, .. }
+            | GatewayEventKind::ToolComplete { admission_id, .. } => {
+                (admission_id.as_deref(), None)
+            }
             GatewayEventKind::Other => return,
         };
         // Replay can give a late frame a new sequence number. Still advance
@@ -293,7 +298,53 @@ impl ChatState {
                     self.fail_reply(&msg_id, &text, reason, show_failure);
                 }
             }
+            GatewayEventKind::ToolStart {
+                admission_id,
+                tool_id,
+                name,
+                context,
+            } => self.record_tool(admission_id, tool_id, &name, &context, ToolOutcome::Running),
+            GatewayEventKind::ToolComplete {
+                admission_id,
+                tool_id,
+                name,
+                result,
+            } => {
+                let outcome = match result {
+                    Ok(summary) => ToolOutcome::Done(tool_text(&summary, 400)),
+                    Err(error) => ToolOutcome::Failed(tool_text(&error, 400)),
+                };
+                self.record_tool(admission_id, tool_id, &name, "", outcome);
+            }
             GatewayEventKind::Other => {}
+        }
+    }
+
+    /// Lists call `tool_id` under the admission's reply, else the active one, or settles it
+    /// there. A start for a listed call changes nothing; no call is added past the limit.
+    fn record_tool(
+        &mut self,
+        admission: Option<String>,
+        tool_id: String,
+        name: &str,
+        context: &str,
+        outcome: ToolOutcome,
+    ) {
+        let Some(reply) = admission.or_else(|| self.active_assistant_id.clone()) else {
+            return;
+        };
+        let tool_id = tool_text(&tool_id, 128);
+        let tools = &mut self.ensure_assistant_message(&reply).tools;
+        match tools.iter().position(|call| call.id == tool_id) {
+            Some(listed) if outcome != ToolOutcome::Running => tools[listed].outcome = outcome,
+            Some(_) => {}
+            None if tools.len() < MAX_TOOL_CALLS => tools.push(ToolCall {
+                id: tool_id,
+                name: tool_text(name, 64),
+                context: tool_text(context, 200),
+                outcome,
+            }),
+            None => {}
         }
     }
 
@@ -333,6 +384,7 @@ impl ChatState {
             role: Role::Error,
             content: reason.clone(),
             status: MessageStatus::Failed,
+            tools: Vec::new(),
         });
         if show_failure {
             self.last_error = Some(reason.clone());
@@ -359,6 +411,7 @@ impl ChatState {
             role: Role::System,
             content: "Stopped".to_owned(),
             status: MessageStatus::Complete,
+            tools: Vec::new(),
         });
         if settles_active {
             self.submit = SubmitState::Idle;
@@ -450,6 +503,7 @@ impl ChatState {
                 role: Role::User,
                 content: prompt.to_owned(),
                 status: MessageStatus::Complete,
+                tools: Vec::new(),
             });
         }
         if self.composer == prompt {
@@ -472,6 +526,7 @@ impl ChatState {
             role: Role::Assistant,
             content: String::new(),
             status: MessageStatus::Streaming,
+            tools: Vec::new(),
         });
         self.transcript.back_mut().expect("message was just pushed")
     }
@@ -491,6 +546,7 @@ impl ChatState {
             role,
             content: bound_text(&content, self.max_message_bytes),
             status: MessageStatus::Complete,
+            tools: Vec::new(),
         });
     }
 
@@ -567,4 +623,9 @@ fn push_bounded(queue: &mut std::collections::VecDeque<String>, value: String) {
 pub(super) fn bound_text(text: &str, max_bytes: usize) -> String {
     let end = text.floor_char_boundary(max_bytes.min(text.len()));
     text[..end].to_owned()
+}
+
+/// Tool text as stored: control characters dropped, then at most `max` characters kept.
+fn tool_text(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(max).collect()
 }

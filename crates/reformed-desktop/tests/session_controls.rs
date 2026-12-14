@@ -47,6 +47,7 @@ fn streaming_snapshot() -> ChatSnapshot {
             role: Role::Assistant,
             content: "Working on it".into(),
             status: MessageStatus::Streaming,
+            tools: Vec::new(),
         }],
         last_seq: 1,
         last_error: None,

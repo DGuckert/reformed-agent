@@ -73,6 +73,7 @@ fn message(role: Role, content: &str, status: MessageStatus) -> ChatMessage {
         role,
         content: content.into(),
         status,
+        tools: Vec::new(),
     }
 }
 
