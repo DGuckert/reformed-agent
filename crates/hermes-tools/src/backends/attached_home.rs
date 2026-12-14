@@ -116,7 +116,8 @@ fn immutable_uri(path: &Path) -> Result<String, String> {
 /// [`STATE_SCHEMA_VERSIONS`]; the reason names the version found otherwise.
 /// Hermes leaves `PRAGMA user_version` at 0, so any other value is refused.
 pub fn open_attached_state_db(path: &Path) -> Result<Connection, String> {
-    if !path.is_file() {
+    let meta = std::fs::symlink_metadata(path).ok();
+    if !meta.is_some_and(|m| !m.file_type().is_symlink() && m.is_file()) {
         return Err("not in the attached home".into());
     }
     let conn = open_state_db(path)?;
@@ -262,15 +263,18 @@ impl SessionSearchBackend for AttachedSessionSearch {
         limit: usize,
         current_session_id: Option<&str>,
     ) -> Result<String, ToolError> {
+        let effective_limit = limit.clamp(1, 5);
         let own = self
             .own
-            .search(query, role_filter, limit, current_session_id)
+            .search(query, role_filter, effective_limit, current_session_id)
             .await?;
         let mut merged = payload(&own)?;
+        let own_results = results(&merged);
+        let attached_limit = effective_limit.saturating_add(own_results.len());
         // shortcut: built once, on the async thread, at the first search.
         let attached = match self.attached.get_or_init(|| search_copy(&self.state_db)) {
             Ok(backend) => backend
-                .search(query, role_filter, limit, None)
+                .search(query, role_filter, attached_limit, None)
                 .await
                 .and_then(|text| payload(&text))
                 .map_err(|error| error.to_string()),
@@ -284,12 +288,7 @@ impl SessionSearchBackend for AttachedSessionSearch {
             }
         };
         let recent = query.map_or("", str::trim).is_empty();
-        let results = merge_results(
-            results(&merged),
-            results(&attached),
-            recent,
-            limit.clamp(1, 5),
-        );
+        let results = merge_results(own_results, results(&attached), recent, effective_limit);
         merged["count"] = json!(results.len());
         merged["results"] = Value::Array(results);
         if let Some(searched) = attached["sessions_searched"].as_u64() {

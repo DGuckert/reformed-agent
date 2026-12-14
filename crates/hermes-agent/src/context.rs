@@ -1082,6 +1082,37 @@ pub fn load_builtin_memory_snapshot(
     )
 }
 
+/// Reads `<base>/memories/<file>` without following symlinks on `base`, `memories` or `file`,
+/// and verifies canonical containment inside `base`.
+fn read_attached_memory_file(base: &Path, file: &str) -> Option<String> {
+    std::fs::symlink_metadata(base)
+        .ok()
+        .filter(|m| !m.file_type().is_symlink() && m.is_dir())?;
+    let base_canon = std::fs::canonicalize(base).ok()?;
+    let mut cur = base_canon.clone();
+    for seg in ["memories", file] {
+        cur.push(seg);
+        std::fs::symlink_metadata(&cur)
+            .ok()
+            .filter(|m| !m.file_type().is_symlink())?;
+    }
+    std::fs::canonicalize(&cur)
+        .ok()
+        .filter(|canon| canon.starts_with(&base_canon))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut handle = opts.open(&cur).ok()?;
+    handle.metadata().ok().filter(|m| m.is_file())?;
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut handle, &mut raw).ok()?;
+    Some(raw)
+}
+
 /// [`load_builtin_memory_snapshot`] for `home`, with an attached upstream
 /// home's entries after `home`'s own; an entry in both appears once, as
 /// `home`'s. The attached home is only read.
@@ -1090,10 +1121,11 @@ pub fn load_memory_snapshot_with(
     attached: Option<&Path>,
 ) -> (Option<String>, Option<String>) {
     let entries = |file: &str| {
-        let homes = std::iter::once(home).chain(attached);
+        let own = std::fs::read_to_string(home.join("memories").join(file)).ok();
+        let extra = attached.and_then(|base| read_attached_memory_file(base, file));
         dedup_entries(
-            homes
-                .filter_map(|base| std::fs::read_to_string(base.join("memories").join(file)).ok())
+            own.into_iter()
+                .chain(extra)
                 .flat_map(|raw| parse_memory_entries(&raw))
                 .collect(),
         )

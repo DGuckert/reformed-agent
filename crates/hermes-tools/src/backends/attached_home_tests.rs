@@ -304,6 +304,52 @@ async fn an_attached_search_that_fails_is_reported() {
     assert!(error.starts_with("state.db: "), "{error}");
 }
 
+#[cfg(unix)]
+#[test]
+fn symlinked_state_db_is_refused() {
+    let outside = home(Some(35), 0);
+    let attached = tempfile::tempdir().unwrap();
+    let link = attached.path().join("state.db");
+    std::os::unix::fs::symlink(outside.path().join("state.db"), &link).unwrap();
+    let err = open_attached_state_db(&link).unwrap_err();
+    assert_eq!(err, "not in the attached home");
+}
+
+#[tokio::test]
+async fn overlapping_ids_still_fill_limit_with_unique_attached_matches() {
+    struct Limited(Vec<Value>);
+    #[async_trait]
+    impl SessionSearchBackend for Limited {
+        async fn search(
+            &self,
+            _: Option<&str>,
+            _: Option<&str>,
+            limit: usize,
+            _: Option<&str>,
+        ) -> Result<String, ToolError> {
+            let taken: Vec<Value> = self.0.iter().take(limit).cloned().collect();
+            Ok(json!({"success": true, "results": taken, "count": taken.len()}).to_string())
+        }
+    }
+    let own = vec![json!({"session_id": "s1"}), json!({"session_id": "s2"})];
+    let attached = vec![
+        json!({"session_id": "s1"}),
+        json!({"session_id": "s2"}),
+        json!({"session_id": "u1"}),
+        json!({"session_id": "u2"}),
+    ];
+    let search = AttachedSessionSearch {
+        own: Arc::new(Limited(own)),
+        state_db: PathBuf::new(),
+        attached: OnceLock::from(Ok(
+            Box::new(Limited(attached)) as Box<dyn SessionSearchBackend>
+        )),
+    };
+    let out: Value =
+        serde_json::from_str(&search.search(Some("q"), None, 2, None).await.unwrap()).unwrap();
+    assert_eq!(session_ids(&results(&out)), ["s1", "u1"]);
+}
+
 struct OwnText(&'static str);
 
 #[async_trait]
