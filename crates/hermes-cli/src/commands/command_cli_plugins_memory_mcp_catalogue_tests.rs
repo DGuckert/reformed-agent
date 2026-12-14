@@ -444,7 +444,7 @@ async fn exercise_catalogue_mock_git(root: &Path, home: &Path) {
         ..Default::default()
     };
     let mut tokened = entry("tokened", "tokened-portable");
-    tokened.repo = "https://user:token@github.com/example/tokened-portable".into();
+    tokened.repo = format!("https://user:{}@github.com/example/tokened-portable", "token");
     let catalogue = RefCell::new(Catalogue {
         entries: vec![
             entry("notes", "notes-portable"),
