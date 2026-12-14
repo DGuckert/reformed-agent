@@ -71,6 +71,26 @@ chat, Stop can end its turn. Stop does not undo a command that has already
 run. If the stop fails, the reply carries on and the window says why. Select
 **Stop** again to retry.
 
+## Copy and paste
+
+Select **Copy** at the right of a message to put its text on the clipboard.
+With the keyboard, press Tab until **Copy** beside the message is highlighted,
+then press Enter or Space. The button reads **Copied** for a moment.
+
+Copy takes the message text only, without the 'You:' or 'Assistant:' label.
+Invisible control characters are left out. Line breaks and tabs are kept. A
+reply that is still arriving cannot be copied until it finishes or you stop it.
+
+You cannot copy part of a message by selecting it. Each message you can copy
+adds a stop when you move through the window with Tab.
+
+You can paste text from other programs into the **Message** box and the other
+fields. Invisible control characters are left out here too. A paste of more
+than 512 KB at once is refused, and a short notice says so. Pasting never sends
+the message, even when the text ends in a line break. Only text is pasted:
+pasting an image changes nothing. Spaces and line breaks are removed from a
+pasted API key.
+
 ## Try another answer from an earlier reply
 
 Select **Branch** beside the original chat. Choose **Branch at reply** under

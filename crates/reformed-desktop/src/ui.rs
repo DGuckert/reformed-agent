@@ -12,6 +12,7 @@ use crate::session_controls::SessionDefaultsPatch;
 use crate::{bridge, composer, fonts, palette, session_controls};
 
 pub(crate) mod chats;
+mod clipboard;
 
 pub const TITLE: &str = "Reformed Agent Desktop";
 /// Shown on the About screen once 'semper' is typed there.
@@ -84,6 +85,10 @@ pub struct AppState {
     /// Pending skill proposal review panel state (PR M2).
     pub proposals: crate::proposal_review::ProposalReviewState,
     pub(crate) chats: chats::Chats,
+    /// The row copied last and when, for its 'Copied' label.
+    copied: Option<clipboard::Copied>,
+    /// The egui time a paste was last refused as too long, for its notice.
+    paste_refused: Option<f64>,
     /// Off-paint actions requested by the user on the current frame.
     pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
@@ -139,6 +144,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         ui.ctx().set_theme(state.theme);
     }
     update_ime_state(ui, state);
+    clipboard::screen_pastes(ui, &mut state.paste_refused);
     egui::CentralPanel::default().show(ui, |ui| {
         if state.font_notice {
             ui.label(fonts::NO_FONT_MESSAGE);
@@ -289,7 +295,7 @@ fn transcript_pane(ui: &mut Ui, state: &mut AppState) {
                     MessageStatus::Complete => "",
                     MessageStatus::Failed => " (failed)",
                 };
-                ui.label(format!("{speaker}: {}{suffix}", msg.content));
+                clipboard::row(ui, msg, speaker, suffix, &mut state.copied);
             }
             state.chats.show_match(ui, state.chat.as_ref());
         });

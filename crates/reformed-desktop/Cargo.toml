@@ -27,6 +27,10 @@ clap = { workspace = true }
 # is set: src/main.rs forces X11 (XWayland on a Wayland desktop) until native
 # Wayland is tested on a compositor.
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu", "x11"] }
+# Only to build the system clipboard into the version eframe already locks, so that copy and
+# paste reach other programs. eframe's own `clipboard` feature would also add the Wayland
+# clipboard packages, unused whilst src/main.rs forces X11.
+egui-winit = { version = "0.38", default-features = false, features = ["arboard"] }
 fontdb = "0.24"
 futures = { workspace = true }
 getrandom = "0.4"

@@ -83,7 +83,8 @@ pub(crate) fn masked_secret_input(
         ui.input(|input| {
             for event in &input.events {
                 match event {
-                    Event::Text(text) | Event::Paste(text) => appended.push_str(text),
+                    Event::Text(text) => appended.push_str(text),
+                    Event::Paste(text) => appended.extend(text.split_whitespace()),
                     Event::Key {
                         key: Key::Backspace,
                         pressed: true,
