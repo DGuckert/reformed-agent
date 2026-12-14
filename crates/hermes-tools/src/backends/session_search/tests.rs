@@ -62,18 +62,11 @@ mod tests {
             CREATE INDEX idx_messages_session ON messages(session_id);",
         )
         .expect("schema");
-        insert_session(
-            &conn,
-            "nofts-session",
-            None,
-            None,
-            None,
-            None,
-            "2026-01-01T00:00:00Z",
-        );
+        let s = "nofts-session";
+        insert_session(&conn, s, None, None, None, None, "2026-01-01T00:00:00Z");
         insert_message(
             &conn,
-            "nofts-session",
+            s,
             "user",
             "uniquephrase only exists in plain messages",
         );

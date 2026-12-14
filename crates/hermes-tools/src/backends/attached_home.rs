@@ -50,6 +50,11 @@ fn sidecar_state(path: &Path) -> Sidecar {
 /// Opens a Hermes `state.db` read-only and `immutable`, refusing unapplied
 /// changes and linked sidecars.
 pub fn open_state_db(path: &Path) -> Result<Connection, String> {
+    check_sidecars(path)?;
+    open_sqlite_immutable(path)
+}
+
+fn check_sidecars(path: &Path) -> Result<(), String> {
     const RERUN: &str = "start and stop Hermes once, then run this again";
     let (journal, wal, shm) = (
         sidecar_state(&sidecar(path, "-journal")),
@@ -74,6 +79,10 @@ pub fn open_state_db(path: &Path) -> Result<Connection, String> {
             "unapplied changes are in state.db-wal; stop Hermes if it runs, else {RERUN}"
         ));
     }
+    Ok(())
+}
+
+fn open_sqlite_immutable(path: &Path) -> Result<Connection, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_URI;
@@ -112,33 +121,37 @@ fn immutable_uri(path: &Path) -> Result<String, String> {
     Ok(uri)
 }
 
-/// Opens an attached home's `state.db` when its schema version is one of
-/// [`STATE_SCHEMA_VERSIONS`]; the reason names the version found otherwise.
-/// Hermes leaves `PRAGMA user_version` at 0, so any other value is refused.
-/// Note: SQLite's C API opens by path/URI rather than a pre-opened FD, so the attached home
-/// operates within the same-user local filesystem trust boundary; symlinks are refused via
-/// `symlink_metadata` and (on Unix) an `O_NOFOLLOW` probe before opening.
-pub fn open_attached_state_db(path: &Path) -> Result<Connection, String> {
-    let meta = std::fs::symlink_metadata(path).ok();
-    if !meta.is_some_and(|m| !m.file_type().is_symlink() && m.is_file()) {
-        return Err("not in the attached home".into());
-    }
+/// Copies `path` from an `O_NOFOLLOW`-verified regular file handle into a private temporary
+/// directory so SQLite never opens or attaches the untrusted attached-home path directly.
+fn copy_nofollow_state_db(path: &Path) -> Result<tempfile::TempDir, String> {
+    check_sidecars(path)?;
+    #[cfg(not(unix))]
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| !m.file_type().is_symlink() && m.is_file())
+        .ok_or_else(|| "not in the attached home".to_string())?;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        let probe = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .ok();
-        if !probe
-            .and_then(|f| f.metadata().ok())
-            .is_some_and(|m| m.is_file())
-        {
-            return Err("not in the attached home".into());
-        }
+        opts.custom_flags(libc::O_NOFOLLOW);
     }
-    let conn = open_state_db(path)?;
+    let mut src = opts
+        .open(path)
+        .map_err(|_| "not in the attached home".to_string())?;
+    src.metadata()
+        .ok()
+        .filter(|m| m.is_file())
+        .ok_or_else(|| "not in the attached home".to_string())?;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut dst = fs::File::create(dir.path().join("state.db")).map_err(|e| e.to_string())?;
+    std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+fn validate_schema_on_copy(copy_path: &Path) -> Result<(), String> {
+    let conn = open_sqlite_immutable(copy_path)?;
     let failed = |error: rusqlite::Error| state_db_failure(&error);
     let user_version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -155,7 +168,7 @@ pub fn open_attached_state_db(path: &Path) -> Result<Connection, String> {
         _ if user_version != 0 => Err(format!(
             "its user_version is {user_version}, which Hermes never sets; this build reads schema version {pinned} only"
         )),
-        Some(version) if STATE_SCHEMA_VERSIONS.contains(&version) => Ok(conn),
+        Some(version) if STATE_SCHEMA_VERSIONS.contains(&version) => Ok(()),
         Some(version) => Err(format!(
             "schema version {version} found; this build reads version {pinned} only"
         )),
@@ -163,6 +176,13 @@ pub fn open_attached_state_db(path: &Path) -> Result<Connection, String> {
             "no Hermes schema version found; this build reads version {pinned} only"
         )),
     }
+}
+
+/// Validates an attached home's `state.db` via a private `O_NOFOLLOW` copy and checks that its
+/// schema version is one of [`STATE_SCHEMA_VERSIONS`].
+pub fn open_attached_state_db(path: &Path) -> Result<(), String> {
+    let copy_dir = copy_nofollow_state_db(path)?;
+    validate_schema_on_copy(&copy_dir.path().join("state.db"))
 }
 
 /// Upstream sessions and messages in this build's search schema: times as
@@ -190,11 +210,13 @@ SELECT m.session_id, m.role,
 FROM upstream.messages m WHERE m.role <> 'session_meta' ORDER BY m.id;
 DETACH DATABASE upstream;";
 
-/// Searches the attached `state.db` through a temporary copy of what session
-/// search reads; the upstream file is attached `immutable` for the copy.
+/// Searches the attached `state.db` through a private `O_NOFOLLOW` copy so SQLite never opens
+/// or attaches the untrusted path directly.
 fn search_copy(state_db: &Path) -> Result<Box<dyn SessionSearchBackend>, String> {
-    drop(open_attached_state_db(state_db)?);
-    let uri = immutable_uri(state_db)?;
+    let copy_dir = copy_nofollow_state_db(state_db)?;
+    let copy_path = copy_dir.path().join("state.db");
+    validate_schema_on_copy(&copy_path)?;
+    let uri = immutable_uri(&copy_path)?;
     SqliteSessionSearchBackend::temporary(|copy| {
         copy.execute("ATTACH DATABASE ?1 AS upstream", [&uri])?;
         copy.execute_batch(COPY_SQL)
