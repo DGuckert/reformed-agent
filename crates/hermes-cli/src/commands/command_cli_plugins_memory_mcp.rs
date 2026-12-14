@@ -717,7 +717,9 @@ async fn finalize_staged_plugin_install(
     // A portable package has plugin.json and no plugin.yaml.
     let portable = !manifest_path.exists();
     let manifest_content = if portable {
-        std::fs::read_to_string(staged.dir.join("plugin.json")).unwrap_or_default()
+        tokio::fs::read_to_string(staged.dir.join("plugin.json"))
+            .await
+            .unwrap_or_default()
     } else if strict_manifest_read {
         tokio::fs::read_to_string(&manifest_path)
             .await
