@@ -11,7 +11,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     AclSizeInformation, AddAce, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, InitializeAcl, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
+    GetSecurityDescriptorDacl, InitializeAcl, IsValidAcl, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
     DACL_SECURITY_INFORMATION, INHERITED_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
@@ -149,6 +149,14 @@ pub(super) fn dacl_aces_portion(sddl: &str) -> &str {
 }
 
 fn strip_inherited_aces(src_dacl: *mut ACL) -> Result<Vec<u32>, ConfinedFsError> {
+    // A valid ACL keeps every ACE within `AclSize`, so `GetAce` and `AceSize` stay in bounds.
+    // SAFETY: `src_dacl` is non-null; `IsValidAcl` reads only within its stated `AclSize`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { IsValidAcl(src_dacl) } == 0 {
+        return Err(ConfinedFsError::Extract(io::Error::other(
+            "existing file DACL is malformed",
+        )));
+    }
     let mut info = ACL_SIZE_INFORMATION {
         AceCount: 0,
         AclBytesInUse: 0,
@@ -302,6 +310,22 @@ mod tests {
         };
         assert_eq!(err, 0);
         capture_existing_dacl(&file).unwrap()
+    }
+
+    #[test]
+    fn a_dacl_whose_last_ace_overruns_its_size_is_refused() {
+        // `AclSize` 20 holds an inherited 8-byte ACE at 8, but the explicit ACE at 16 claims
+        // 8 bytes, 4 past the ACL. The buffer is longer, so a read past `AclSize` stays in it.
+        let mut words = [0u32; 8];
+        words[0] = u32::from_le_bytes([ACL_REVISION as u8, 0, 20, 0]);
+        words[1] = u32::from_le_bytes([2, 0, 0, 0]);
+        words[2] = u32::from_le_bytes([0, INHERITED_ACE as u8, 8, 0]);
+        words[4] = u32::from_le_bytes([0, 0, 8, 0]);
+        let err = strip_inherited_aces(words.as_mut_ptr().cast::<ACL>()).unwrap_err();
+        assert!(
+            matches!(&err, ConfinedFsError::Extract(e) if e.to_string().contains("malformed")),
+            "{err:?}"
+        );
     }
 
     #[test]
