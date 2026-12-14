@@ -320,6 +320,53 @@
     }
 
     #[tokio::test]
+    async fn goal_continue_accepts_default_and_positive_turns_and_refuses_signed_or_zero() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+
+        handle_slash_command(&mut app, "/goal", &["ship", "goals"])
+            .await
+            .expect("set objective");
+        handle_slash_command(&mut app, "/goal", &["budget-limited", "exhausted"])
+            .await
+            .expect("budget limit");
+
+        // Default continue grants 250 turns and reactivates the goal.
+        let res = handle_slash_command(&mut app, "/goal", &["continue"])
+            .await
+            .expect("default continue");
+        assert_eq!(res, CommandResult::Handled);
+        let out = latest_ui_assistant_text(&app);
+        assert!(out.contains("status=active"), "{out}");
+        assert!(out.contains("Continued for 250 more turn(s)"), "{out}");
+
+        // Explicit positive integer count works.
+        handle_slash_command(&mut app, "/goal", &["pause"])
+            .await
+            .expect("pause");
+        handle_slash_command(&mut app, "/goal", &["continue", "40"])
+            .await
+            .expect("explicit continue");
+        let out = latest_ui_assistant_text(&app);
+        assert!(out.contains("status=active"), "{out}");
+        assert!(out.contains("Continued for 40 more turn(s)"), "{out}");
+
+        // Signed, zero, empty, and extra arguments are refused.
+        for bad in [&["continue", "+10"][..], &["continue", "-5"][..], &["continue", "0"][..], &["continue", "10", "20"][..]] {
+            handle_slash_command(&mut app, "/goal", bad)
+                .await
+                .expect("refused continue");
+            let msg = latest_ui_assistant_text(&app);
+            assert!(
+                msg.contains("Invalid turn count") || msg.contains("Usage: /goal continue [N]"),
+                "unexpected output for {bad:?}: {msg}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn objective_wait_supports_session_and_seconds_forms() {
         let _guard = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");

@@ -23,7 +23,7 @@ pub use tools::{
 pub use worker::{
     build_worker_context, run_kanban_goal_loop, KanbanGoalBlockFn, KanbanGoalJudgeFn,
     KanbanGoalJudgment, KanbanGoalLoopCallbacks, KanbanGoalLoopOutcome, KanbanGoalLoopResult,
-    KanbanGoalRunTurnFn, KanbanGoalStatusFn,
+    KanbanGoalRunTurnFn, KanbanGoalStatusFn, DEFAULT_GOAL_MAX_TURNS,
 };
 
 const KANBAN_STATE_DIR: &str = "alpha/kanban";

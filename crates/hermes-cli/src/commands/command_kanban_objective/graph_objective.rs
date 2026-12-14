@@ -494,8 +494,27 @@ fn apply_objective_wait_request(
     Ok(CommandResult::Handled)
 }
 
+fn parse_goal_continue_turns(args: &[&str]) -> Result<u32, String> {
+    if args.len() == 1 {
+        return Ok(crate::kanban::DEFAULT_GOAL_MAX_TURNS);
+    }
+    if args.len() > 2 {
+        return Err("Usage: /goal continue [N]".to_string());
+    }
+    let raw = args[1].trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid turn count `{raw}`. Expected an unsigned positive integer."
+        ));
+    }
+    raw.parse::<u32>()
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("Invalid turn count `{raw}`. Expected an unsigned positive integer."))
+}
+
 fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let objective_usage = "Usage: `/objective <text>` or `/objective status|verify|plan|constraints|counterfactual <scenario> | <expected_delta>|wait <pid|session_id|--session <id>|--seconds <n>|for <n>s> [reason...]|unwait|lifecycle [status|active|pause|resume|budget-limited|achieved|unmet]|behavior [status|list|balanced|strict|autonomous|mission|minimal]|profile [status|list|general|me|set <id>]|context [status|list|max|balanced|fast]|simulator [status|balanced|strict|aggressive]|ensemble [status|committee|single|debate]|ledger [status|tail [n]|clear]|dag [status|rebuild|clear]|eval [status|tail [n]]|clear`.";
+    let objective_usage = "Usage: `/objective <text>` or `/objective status|verify|plan|constraints|counterfactual <scenario> | <expected_delta>|wait <pid|session_id|--session <id>|--seconds <n>|for <n>s> [reason...]|unwait|continue [N]|lifecycle [status|active|pause|resume|budget-limited|achieved|unmet]|behavior [status|list|balanced|strict|autonomous|mission|minimal]|profile [status|list|general|me|set <id>]|context [status|list|max|balanced|fast]|simulator [status|balanced|strict|aggressive]|ensemble [status|committee|single|debate]|ledger [status|tail [n]|clear]|dag [status|rebuild|clear]|eval [status|tail [n]]|clear`.";
 
     if let Some(first) = args.first() {
         let cmd = first.trim().to_ascii_lowercase();
@@ -530,6 +549,19 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                 ),
             );
             return Ok(CommandResult::Handled);
+        }
+
+        if cmd == "continue" {
+            return match parse_goal_continue_turns(args) {
+                Ok(turns) => {
+                    let reason = format!("Continued for {turns} more turn(s)");
+                    apply_objective_lifecycle_update(app, "active", Some(&reason))
+                }
+                Err(msg) => {
+                    emit_command_output(app, msg);
+                    Ok(CommandResult::Handled)
+                }
+            };
         }
 
         let lifecycle_alias = match cmd.as_str() {
