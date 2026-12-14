@@ -89,7 +89,7 @@ async fn timed_out_child_task_is_aborted_before_return() {
         code_index: None,
     }));
     let out = parse(&orch.execute(request("hang", false)).await);
-    assert_eq!(out["status"], "timed_out");
+    assert_eq!(out["status"], "timeout");
     assert!(
         dropped_rx.await.is_ok(),
         "timed-out child task was not aborted before execute returned"
@@ -144,24 +144,29 @@ async fn dropping_parent_agent_terminates_active_background_child() {
     let gate = Gate::new();
     let held = gate.clone();
     let provider = Script::new(move |call| match call {
-        0 => held.hold(Message::assistant("step1")),
-        _ => text("unreachable"),
+        0 => held.hold(probe_call("step1")),
+        _ => panic!("second LLM turn must not run after parent drop"),
     });
     let home = tempfile::tempdir().unwrap();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel();
-    let mut cfg = AgentConfig {
+    let cfg = AgentConfig {
         model: "m".into(),
         session_id: Some("parent-drop-test".into()),
         code_index_enabled: false,
+        max_turns: 4,
         ..AgentConfig::default()
     };
-    cfg.max_turns = 4;
     let mut callbacks = crate::agent_loop::AgentCallbacks::default();
     callbacks.background_delegation_callback = Some(Arc::new(move |summary: &str| {
         let _ = done_tx.send(summary.to_string());
     }));
-    let parent =
-        AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider).with_callbacks(callbacks);
+    let mut tools = ToolRegistry::new();
+    tools.register(
+        "probe",
+        hermes_core::tool_schema("probe", "probe", JsonSchema::new("object")),
+        Arc::new(|_| Ok("ok".into())),
+    );
+    let parent = AgentLoop::new(cfg, Arc::new(tools), provider.clone()).with_callbacks(callbacks);
     let orch = Arc::new(SubAgentOrchestrator::from_parent(
         &parent,
         home.path().to_path_buf(),
@@ -171,14 +176,14 @@ async fn dropping_parent_agent_terminates_active_background_child() {
     gate.reached().await;
     assert_eq!(orch.running_children_count(), 1);
     drop(parent);
-    // Allow watcher to observe parent drop, then release the held provider call.
     tokio::time::sleep(Duration::from_millis(120)).await;
     gate.open();
     let summary = tokio::time::timeout(HANG, done_rx.recv())
         .await
         .expect("child did not finish after parent drop")
         .expect("completion channel closed");
-    assert!(!summary.is_empty());
+    assert_eq!(provider.call_count(), 1);
+    assert!(summary.contains("Status: cancelled"), "{summary}");
     assert_eq!(orch.running_children_count(), 0);
 }
 
