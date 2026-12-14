@@ -1,16 +1,15 @@
-/// Serialize `GatewayConfig` to YAML. Creates parent directories. Omits `home_dir` from output.
+/// Replace the whole document with `GatewayConfig`, omitting `home_dir`.
+/// For read-modify-write operations use [`UserConfigEdit`] to preserve unknown
+/// fields and detect another writer between reading and saving.
 pub fn save_config_yaml(path: &Path, config: &GatewayConfig) -> Result<(), ConfigError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io_to_config_error)?;
-    }
     let mut to_save = config.clone();
     to_save.home_dir = None;
     let yaml = serde_yaml::to_string(&to_save)
         .map(|yaml| normalize_yaml_sequence_indent(&yaml))
         .map_err(yaml_to_config_error)?;
-    atomic_write_bytes(path, yaml.as_bytes())?;
-    secure_config_file(path)?;
-    Ok(())
+    // The file may have changed since this typed configuration was loaded.
+    let (update, _) = config_update::Update::open(path)?;
+    update.replace(Some(&yaml))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +69,7 @@ pub fn set_user_config_value(
     let config_path = home_dir.join("config.yaml");
     let env_path = home_dir.join(".env");
     let bridge_env_key = config_env_bridge_key(key);
-    let env_key = config_key_routes_to_env(key).or_else(|| bridge_env_key.clone());
+    let mut env_key = config_key_routes_to_env(key).or_else(|| bridge_env_key.clone());
     let writes_config = bridge_env_key.is_some() || env_key.is_none();
     if let Some(env_key) = env_key.as_deref().filter(|k| !env_name_writable(k)) {
         return Err(ConfigError::ValidationError(format!(
@@ -87,11 +86,26 @@ pub fn set_user_config_value(
     };
 
     if writes_config {
-        let mut root = load_user_config_yaml_value(&config_path)?;
-        set_yaml_path(&mut root, &split_config_key(key), scalar_yaml_value(value))?;
-        validate_user_config_value(&root)?;
-        atomic_yaml_write(&config_path, &root, None)?;
-        secure_config_file(&config_path)?;
+        let (update, mut root) = config_update::Update::open(&config_path)?;
+        // Only the nested setting is bridged. A literal top-level key with
+        // the same spelling must not change the terminal, web or display.
+        if key.contains('.') && root.get(key).is_some() {
+            env_key = None;
+        }
+        // A profile that does not validate yet has no routes to compare.
+        let before = validate_user_config_value(&root).ok();
+        let changed = config_path::set_yaml_path(&mut root, key, scalar_yaml_value(value))?;
+        if let (Some(before), true) = (before, changed) {
+            let after = validate_user_config_value(&root)?;
+            config_update::check_provider_routes(&before, &after).map_err(|_| {
+                ConfigError::ValidationError(format!(
+                    "{key} would send a saved provider credential to another destination; \
+                     remove the credential from {} first, then set the key again",
+                    config_path.display()
+                ))
+            })?;
+        }
+        update.save(&root, changed)?;
         result.config_path = Some(config_path);
         result.config_key = Some(key.to_string());
     }
@@ -228,20 +242,6 @@ fn config_env_bridge_key(key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn split_config_key(key: &str) -> Vec<String> {
-    key.split('.')
-        .filter(|part| !part.is_empty())
-        .enumerate()
-        .map(|(index, part)| {
-            if index == 0 && part == "llm" {
-                "llm_providers".to_string()
-            } else {
-                part.to_string()
-            }
-        })
-        .collect()
-}
-
 fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
     if value.is_empty() {
         return serde_yaml::Value::String(String::new());
@@ -258,18 +258,23 @@ fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
     serde_yaml::Value::String(value.to_string())
 }
 
-fn load_user_config_yaml_value(path: &Path) -> Result<serde_yaml::Value, ConfigError> {
-    if !path.exists() {
+/// Always check the file being edited. An ignored layer or recovered settings
+/// cannot establish that it is safe to replace the on-disk document.
+fn editable_config(path: &Path, text: &str) -> Result<serde_yaml::Value, ConfigError> {
+    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)? else {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    };
+    let emitted = serde_yaml::to_string(&map).map_err(yaml_to_config_error)?;
+    if config_json(path, &emitted).map_err(ConfigError::ParseError)? != original {
+        return Err(ConfigError::ValidationError(format!(
+            "Cannot save {} without changing YAML keys or values",
+            path.display()
+        )));
     }
-    let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    if contents.trim().is_empty() {
-        return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
-    }
-    serde_yaml::from_str(&contents).map_err(yaml_to_config_error)
+    Ok(serde_yaml::Value::Mapping(map))
 }
 
-fn validate_user_config_value(root: &serde_yaml::Value) -> Result<(), ConfigError> {
+fn validate_user_config_value(root: &serde_yaml::Value) -> Result<GatewayConfig, ConfigError> {
     let mut normalized = root.clone();
     if let serde_yaml::Value::Mapping(ref mut m) = normalized {
         crate::python_yaml_compat::normalize_config_yaml_root(m);
@@ -280,60 +285,8 @@ fn validate_user_config_value(root: &serde_yaml::Value) -> Result<(), ConfigErro
         serde_yaml::from_value(normalized).map_err(yaml_to_config_error)?;
     normalize_platform_aliases(&mut cfg);
     normalize_provider_secrets(&mut cfg);
-    validate_config(&cfg)
-}
-
-fn set_yaml_path(
-    current: &mut serde_yaml::Value,
-    parts: &[String],
-    new_value: serde_yaml::Value,
-) -> Result<(), ConfigError> {
-    let Some((head, tail)) = parts.split_first() else {
-        return Err(ConfigError::ValidationError(
-            "config key must not be empty".to_string(),
-        ));
-    };
-    if let Ok(index) = head.parse::<usize>() {
-        if !current.is_sequence() {
-            *current = serde_yaml::Value::Sequence(Vec::new());
-        }
-        let seq = current.as_sequence_mut().expect("sequence");
-        while seq.len() <= index {
-            seq.push(default_container_for(tail));
-        }
-        if tail.is_empty() {
-            seq[index] = new_value;
-        } else {
-            set_yaml_path(&mut seq[index], tail, new_value)?;
-        }
-        return Ok(());
-    }
-
-    if !current.is_mapping() {
-        *current = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-    }
-    let map = current.as_mapping_mut().expect("mapping");
-    let key = serde_yaml::Value::String(head.to_string());
-    if tail.is_empty() {
-        map.insert(key, new_value);
-    } else {
-        let entry = map
-            .entry(key)
-            .or_insert_with(|| default_container_for(tail));
-        set_yaml_path(entry, tail, new_value)?;
-    }
-    Ok(())
-}
-
-fn default_container_for(tail: &[String]) -> serde_yaml::Value {
-    if tail
-        .first()
-        .is_some_and(|part| part.parse::<usize>().is_ok())
-    {
-        serde_yaml::Value::Sequence(Vec::new())
-    } else {
-        serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
-    }
+    validate_config(&cfg)?;
+    Ok(cfg)
 }
 
 fn save_env_key_value(path: &Path, key: &str, value: &str) -> Result<(), ConfigError> {

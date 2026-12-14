@@ -565,8 +565,10 @@ llm_providers:
         serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
     assert_eq!(persisted["model"]["default"].as_str(), Some("fixture-b"));
     assert_eq!(persisted["model"]["provider"].as_str(), Some("local-test"));
+    // The endpoint stays with the provider, never copied beside the model.
+    assert!(persisted["model"].get("base_url").is_none());
     assert_eq!(
-        persisted["model"]["base_url"].as_str(),
+        persisted["llm_providers"]["local-test"]["base_url"].as_str(),
         Some("http://127.0.0.1:1/v1")
     );
 
