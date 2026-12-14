@@ -83,7 +83,7 @@ pub struct ManagedPolicy {
 }
 
 /// Wrapper that validates JSON syntax and rejects duplicate object keys at every depth.
-pub(super) struct NoDupJson;
+pub(crate) struct NoDupJson;
 
 impl<'de> Deserialize<'de> for NoDupJson {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

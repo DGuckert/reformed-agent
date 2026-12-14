@@ -2,6 +2,8 @@
 
 Reformed Agent continues Shea Winkler’s Rust port of `NousResearch/hermes-agent`. Port upstream behaviour intentionally, document fork-specific extensions and avoid placeholder runtime paths.
 
+Questions and ideas belong in [Discussions](https://github.com/yungSNAT/reformed-agent/discussions); use issues for bugs and concrete feature requests.
+
 ## Getting Started
 
 ```bash
@@ -63,7 +65,7 @@ If your change touches parity governance artifacts, regenerate and commit the af
 
 ## Mutation testing
 
-Pull requests that change Rust under `crates/` get an advisory `Mutants` job. It runs `cargo mutants --in-diff` over the changed lines only and lists every missed mutant (a code change no test noticed) and every timeout in the job summary. It never blocks a merge on a missed mutant; it fails only if the baseline tests fail or the tool errors. To run the same check locally, with `cargo-mutants` 27.1.0 installed:
+Every pull request gets a `mutants` check once it is ready for review (drafts skip until then). For Rust changed under `crates/`, it runs `cargo mutants --in-diff` over the changed lines only, in one shard per 12 mutants (at most 32), and lists every missed mutant (a code change no test noticed) and every timeout in the job summary. It fails on any missed mutant or timeout, if the baseline tests fail, if the tool errors or if a shard stops at its 340-minute limit before testing every mutant (reported as incomplete, not missed). A change with more than 2048 mutants fails at once, before any shard runs; split it or add exclusions in `.cargo/mutants.toml`. Mutants that do not build (unviable) pass. Fix a missed mutant by adding a test that fails when that code changes. If no test can tell a mutant from the original, exclude it by name with `exclude_re` in `.cargo/mutants.toml` and say why in the pull request. To run the same check locally, with `cargo-mutants` 27.1.0 installed (exit code 0 passes):
 
 ```bash
 git diff origin/main...HEAD -- 'crates/*.rs' > /tmp/pr.diff

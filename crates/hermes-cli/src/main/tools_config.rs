@@ -21,8 +21,7 @@ async fn run_tools(
         .map(PathBuf::from)
         .unwrap_or_else(hermes_home);
     let cfg_path = base.join("config.yaml");
-    let mut disk =
-        load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
 
     match action.as_deref() {
         None | Some("list") => {
@@ -71,7 +70,7 @@ async fn run_tools(
                 disk.tools_config.enabled.push(tool_name.clone());
             }
             disk.tools_config.disabled.retain(|t| t != &tool_name);
-            save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+            edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
             println!(
                 "Enabled tool '{}' for platform '{}'.",
                 tool_name,
@@ -86,7 +85,7 @@ async fn run_tools(
                 disk.tools_config.disabled.push(tool_name.clone());
             }
             disk.tools_config.enabled.retain(|t| t != &tool_name);
-            save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+            edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
             println!(
                 "Disabled tool '{}' for platform '{}'.",
                 tool_name,
@@ -116,8 +115,7 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
     tools.sort_by(|a, b| a.name.cmp(&b.name));
 
     let cfg_path = hermes_state_root(cli).join("config.yaml");
-    let mut disk =
-        load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
     let explicit_enabled = !disk.tools_config.enabled.is_empty();
 
     let mut pre_selected: HashSet<usize> = HashSet::new();
@@ -219,7 +217,7 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
     disk.tools_config.disabled.sort();
     disk.tools_config.disabled.dedup();
 
-    save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
     println!(
         "Updated tools setup: {} enabled, {} disabled (config: {}).",
         enabled_known.len(),

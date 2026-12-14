@@ -1379,8 +1379,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
 
     // Preserve existing fields (including platform_toolsets) instead of
     // rewriting config.yaml from scratch.
-    let mut disk =
-        load_user_config_file(&config_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_path).map_err(|e| AgentError::Config(e.to_string()))?;
     if overwrite_config {
         disk.model = Some(model.clone());
         disk.personality = Some(personality.to_string());
@@ -1428,7 +1427,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             disk.vertex = vertex;
         }
         validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-        save_config_yaml(&config_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+        edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
         println!("\n  ✓ Wrote config.yaml");
     }
 

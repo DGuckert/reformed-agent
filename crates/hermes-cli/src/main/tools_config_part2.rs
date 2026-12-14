@@ -64,12 +64,10 @@ async fn run_model(cli: Cli, provider_model: Option<String>) -> Result<(), Agent
         Some(pm) => {
             let normalized = normalize_provider_model(&pm)?;
             let cfg_path = hermes_state_root(&cli).join("config.yaml");
-            let mut disk =
-                load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+            let disk = hermes_config::persist_model_selection(&cfg_path, &normalized)
+                .map_err(|e| AgentError::Config(e.to_string()))?;
             let main_provider = provider_slug_from_provider_model(&normalized).to_string();
             let stale_aux = disk.stale_auxiliary_assignments_for_main_provider(&main_provider);
-            disk.model = Some(normalized.clone());
-            save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
             println!("Model switched to: {}", normalized);
             println!("Persisted default model in {}.", cfg_path.display());
             if let Some(warning) = format_stale_auxiliary_warning(&main_provider, &stale_aux) {

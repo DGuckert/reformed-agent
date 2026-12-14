@@ -581,7 +581,7 @@ fn update_yaml_mcp_server(
     remove: bool,
 ) -> Result<(), hermes_core::AgentError> {
     let cfg_path = config_dir.join("config.yaml");
-    let mut cfg = hermes_config::load_user_config_file(&cfg_path)
+    let (mut cfg, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
         .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
     cfg.mcp_servers.retain(|entry| entry.name != name);
     if !remove {
@@ -599,7 +599,7 @@ fn update_yaml_mcp_server(
         });
         cfg.mcp_servers.sort_by(|a, b| a.name.cmp(&b.name));
     }
-    hermes_config::save_config_yaml(&cfg_path, &cfg)
+    edit.save(&cfg)
         .map_err(|e| hermes_core::AgentError::Config(e.to_string()))
 }
 

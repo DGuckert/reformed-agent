@@ -880,7 +880,7 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!("Gateway setup wizard");
     println!("--------------------");
     let cfg_path = hermes_state_root(cli).join("config.yaml");
-    let mut disk =
+    let disk =
         load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
     let platform_catalog: &[(&str, &str)] = &[
         ("weixin", "Weixin"),
@@ -955,24 +955,30 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         return Ok(());
     }
 
+    // Login writes its own settings. Finish those writes before taking the
+    // snapshot so a later login cannot discard earlier platform edits.
+    for key in &selected {
+        if matches!(key.as_str(), "weixin" | "telegram") {
+            run_auth(
+                cli.clone(),
+                Some("login".to_string()),
+                Some(key.clone()),
+                None,
+                None,
+                None,
+                None,
+                key == "weixin",
+            )
+            .await?;
+        }
+    }
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
+        .map_err(|e| AgentError::Config(e.to_string()))?;
     for key in selected {
         println!();
         println!("Configuring {}...", key);
         match key.as_str() {
             "weixin" => {
-                run_auth(
-                    cli.clone(),
-                    Some("login".to_string()),
-                    Some("weixin".to_string()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    true,
-                )
-                .await?;
-                disk = load_user_config_file(&cfg_path)
-                    .map_err(|e| AgentError::Config(e.to_string()))?;
                 let wx = disk
                     .platforms
                     .entry("weixin".to_string())
@@ -1048,19 +1054,6 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
                 }
             }
             "telegram" => {
-                run_auth(
-                    cli.clone(),
-                    Some("login".to_string()),
-                    Some("telegram".to_string()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                )
-                .await?;
-                disk = load_user_config_file(&cfg_path)
-                    .map_err(|e| AgentError::Config(e.to_string()))?;
                 let tg = disk
                     .platforms
                     .entry("telegram".to_string())
@@ -1085,7 +1078,7 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     }
 
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-    save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     println!();
     println!("Gateway setup complete.");

@@ -1698,13 +1698,11 @@ fn loader_edge_cases_and_prefill_error_paths() {
     // `atomic_write_bytes_with_mode` rejects held file whose identity does not match expected.
     let target_id = crate::file_identity(&target).unwrap();
     let other_file = std::fs::File::open(&other).unwrap();
-    assert!(atomic_write_bytes_with_mode(
-        &target,
-        b"x",
-        AtomicWriteMode::NoFollowExisting(Some(target_id)),
-        Some(other_file),
-    )
-    .is_err());
+    let mode = AtomicWriteMode::NoFollowExisting {
+        identity: Some(target_id),
+        profile: None,
+    };
+    assert!(atomic_write_bytes_with_mode(&target, b"x", mode, Some(other_file)).is_err());
 
     // `replace_temp_file_with` cross-device fallback copies and removes temp file.
     let src = dir.path().join("src.tmp");
@@ -1749,7 +1747,7 @@ fn loader_managed_non_mapping_and_unscannable_nan_and_skip_chmod() {
     let managed = tempfile::tempdir().unwrap();
     std::fs::write(managed.path().join("config.yaml"), "- not-a-mapping\n").unwrap();
     set_test_env(MANAGED_SCOPE_ENV, managed.path());
-    let (loaded, warnings) = count_warnings(load_managed_config_yaml_value);
+    let (loaded, warnings) = count_warnings(load_managed_config_overlay_with_sources);
     assert!(loaded.is_none());
     assert_eq!(warnings, 1);
     remove_test_env(MANAGED_SCOPE_ENV);

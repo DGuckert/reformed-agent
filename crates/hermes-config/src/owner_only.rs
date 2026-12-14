@@ -60,7 +60,7 @@ pub fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
 pub mod local_pipe;
 
 #[cfg(windows)]
-pub use windows::create_new;
+pub use windows::{create_new, create_new_or_plain};
 
 #[cfg(windows)]
 mod windows {
@@ -422,6 +422,21 @@ mod windows {
     /// never followed.
     pub fn create_new(path: &Path) -> io::Result<File> {
         create_new_as(path, &current_user()?)
+    }
+
+    /// As [`create_new`], except that a volume keeping no ACLs (FAT, exFAT),
+    /// which ignores the descriptor, gives the plain file a profile had there.
+    pub fn create_new_or_plain(path: &Path) -> io::Result<File> {
+        create_new_as_with(path, &current_user()?, |file, path| {
+            plain_without_acls(require_acls(file, path))
+        })
+    }
+
+    pub(super) fn plain_without_acls(checked: io::Result<()>) -> io::Result<()> {
+        match checked {
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => Ok(()),
+            checked => checked,
+        }
     }
 
     pub(super) fn create_new_as(path: &Path, owner: &str) -> io::Result<File> {

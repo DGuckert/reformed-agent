@@ -17,6 +17,7 @@ url = { workspace = true }
 indexmap = { workspace = true }
 jiff = { workspace = true }
 tokio = { workspace = true }
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -43,6 +44,3 @@ default = []
 # Exposes `managed_gateway::test_lock` so downstream crates' tests can
 # serialise on the same global env-var lock and avoid races.
 test-helpers = []
-
-[dev-dependencies]
-tempfile = "3"

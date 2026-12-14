@@ -543,10 +543,7 @@ impl Gateway {
             .map(|warning| format!("⚠️ {warning}"))
     }
 
-    fn persist_gateway_default_model_to_config(
-        &self,
-        model: &str,
-    ) -> Result<Option<PathBuf>, String> {
+    async fn persist_gateway_default_model_to_config(&self, model: &str) -> String {
         let Some(path) = self
             .config
             .model_switch_config_path
@@ -554,14 +551,35 @@ impl Gateway {
             .map(str::trim)
             .filter(|path| !path.is_empty())
         else {
-            return Ok(None);
+            *self.default_model.write().await = Some(model.to_owned());
+            return "Saved as the gateway default for this process; no config path was configured."
+                .to_string();
         };
+        // The writer owns its place in the queue even if the requesting session
+        // disconnects. Other sessions can read the last default during disk I/O.
+        let permit = Arc::clone(&self.model_writer).lock_owned().await;
+        let default_model = Arc::clone(&self.default_model);
         let path = PathBuf::from(path);
-        let mut disk = load_user_config_file(&path)
-            .map_err(|err| format!("load {}: {err}", path.display()))?;
-        disk.model = Some(model.to_string());
-        save_config_yaml(&path, &disk).map_err(|err| format!("save {}: {err}", path.display()))?;
-        Ok(Some(path))
+        let model = model.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let note = match hermes_config::persist_model_selection(&path, &model) {
+                Ok(_) => format!("Saved to {}.", path.display()),
+                // Keep the existing process-only fallback on a file or syntax error.
+                // Never send the underlying error, which can quote profile values.
+                Err(hermes_config::ConfigError::ParseError(_)) => {
+                    warn!("Cannot read or save the gateway default model");
+                    "⚠️ Config save failed. The switch remains active for this gateway process.".into()
+                }
+                Err(_) => {
+                    return "⚠️ Config save failed. Session only. Check managed settings and concurrent edits.".into();
+                }
+            };
+            *default_model.blocking_write() = Some(model);
+            note
+        })
+        .await
+        .unwrap_or_else(|_| "⚠️ Config save failed. The configuration writer stopped.".into())
     }
 
     async fn apply_model_switch_command(
@@ -596,20 +614,7 @@ impl Gateway {
         }
 
         if persist {
-            *self.default_model.write().await = Some(request.model.clone());
-            match self.persist_gateway_default_model_to_config(&request.model) {
-                Ok(Some(path)) => lines.push(format!("Saved to {}.", path.display())),
-                Ok(None) => lines.push(
-                    "Saved as the gateway default for this process; no config path was configured."
-                        .to_string(),
-                ),
-                Err(err) => {
-                    warn!(error = %err, "Failed to persist gateway model switch");
-                    lines.push(format!(
-                        "⚠️ Config save failed: {err}. The switch remains active for this gateway process."
-                    ));
-                }
-            }
+            lines.push(self.persist_gateway_default_model_to_config(&request.model).await);
         } else {
             lines.push("Session only. Use `/model <name> --global` to persist.".to_string());
         }

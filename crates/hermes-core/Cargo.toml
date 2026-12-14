@@ -21,9 +21,7 @@ bytes = { workspace = true }
 indexmap = { workspace = true }
 futures = { workspace = true }
 sha2 = "0.10"
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-tempfile = "3"
