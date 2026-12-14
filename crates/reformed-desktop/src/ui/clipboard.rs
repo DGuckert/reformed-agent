@@ -75,18 +75,21 @@ pub(super) fn row(
     });
 }
 
-/// Drops pastes larger than a message, with a notice, and strips control characters from the rest.
+/// Lets through at most a message's worth of pasted text a frame, dropping with a notice each
+/// paste that would pass it, and strips control characters from the rest.
 pub(super) fn screen_pastes(ui: &mut Ui, refused: &mut Option<f64>) {
     ui.input_mut(|input| {
         let now = input.time;
+        let mut left = MAX_MESSAGE_BYTES;
         input.events.retain_mut(|event| {
             let (Event::Paste(text) | Event::MiddleClickPaste { text, .. }) = event else {
                 return true;
             };
-            if text.len() > MAX_MESSAGE_BYTES {
+            if text.len() > left {
                 *refused = Some(now);
                 return false;
             }
+            left -= text.len();
             text.retain(kept);
             true
         });

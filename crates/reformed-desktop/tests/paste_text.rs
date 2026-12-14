@@ -285,3 +285,23 @@ fn the_paste_notice_is_announced_to_assistive_technology() {
     let notice = harness.get_by_label(TOO_MUCH).accesskit_node();
     assert_eq!(notice.live(), accesskit::Live::Polite);
 }
+
+#[test]
+fn pastes_in_one_frame_share_the_limit() {
+    // Each fits alone; the third would take the frame past the limit.
+    let piece = "a".repeat(MAX_MESSAGE_BYTES / 3 + 1);
+    let mut harness = composing(app(DRAFT));
+    send(&mut harness, [paste(&piece), paste(&piece), paste(&piece)]);
+    assert!(notice_shown(&harness));
+    assert_eq!(harness.state().composer, format!("{DRAFT}{piece}{piece}"));
+}
+
+#[test]
+fn pastes_that_fill_the_limit_exactly_in_one_frame_are_not_refused() {
+    let half = "a".repeat(MAX_MESSAGE_BYTES / 2);
+    let mut harness = open(app(DRAFT));
+    send(&mut harness, [paste(&half), paste(&half)]);
+    assert!(!notice_shown(&harness));
+    send(&mut harness, [paste(&half), paste(&half), paste("a")]);
+    assert!(notice_shown(&harness));
+}

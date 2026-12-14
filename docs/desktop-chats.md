@@ -87,8 +87,9 @@ You cannot copy part of a message by selecting it. Each message you can copy
 adds a stop when you move through the window with Tab.
 
 You can paste text from other programs into the **Message** box and the other
-fields. Invisible control characters are left out here too. A paste of more
-than 512 KB at once is refused, and a short notice says so. Pasting never sends
+fields. Invisible control characters are left out here too. More than 512 KB
+of pasted text at once is refused: a paste that would pass the limit is left
+out whole, and a short notice says so. Pasting never sends
 the message, even when the text ends in a line break. Only text is pasted:
 pasting an image changes nothing. Spaces and line breaks are removed from a
 pasted API key.
