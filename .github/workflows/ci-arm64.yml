@@ -2,12 +2,14 @@ name: CI (Linux arm64)
 
 # Runs the whole workspace test suite natively on a 64-bit Arm Linux runner, as
 # ci.yml does on x86_64 Ubuntu and Windows. The parity, lint and coverage gates
-# stay in ci.yml: they do not depend on the CPU.
+# stay in ci.yml: they do not depend on the CPU. Draft pull requests skip it, as
+# ci-ready.yml's jobs do: it is not a required check, and arm64 jobs share the
+# account's concurrent-job limit with the required ones.
 on:
   push:
     branches: ["main", "master"]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +21,7 @@ concurrency:
 
 jobs:
   test-linux-arm64:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     env:
