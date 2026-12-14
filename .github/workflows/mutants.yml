@@ -122,8 +122,8 @@ jobs:
             echo "$msg" >&2
             exit 1
           fi
-          n=$(( (count + 11) / 12 ))
-          if [ "$n" -gt 32 ]; then n=32; fi
+          n=$(( (count + 31) / 32 ))
+          if [ "$n" -gt 8 ]; then n=8; fi
           echo "shard_count=${n}" >> "$GITHUB_OUTPUT"
           echo "shards=$(jq -cn --argjson n "$n" '[range($n)]')" >> "$GITHUB_OUTPUT"
           echo "${count} mutants on changed lines, in ${n} shards." >> "$GITHUB_STEP_SUMMARY"
@@ -175,10 +175,16 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: "false"
-      - name: Install cargo-mutants
+      - name: Install mold linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Install cargo-mutants and cargo-nextest
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.150
           fallback: none
       # --in-place mutates this disposable checkout instead of copying the tree, so
       # one build directory serves every mutant and no copies share a target
@@ -195,7 +201,7 @@ jobs:
         run: |
           set +e
           timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
-            cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --cargo-arg=--locked --no-times \
+            cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool=nextest --cargo-arg=--locked --no-times \
               --shard "${SHARD}" --sharding round-robin --timeout-multiplier 2 \
             2>&1 | tee "${RUNNER_TEMP}/mutants.log"
           code=${PIPESTATUS[0]}
