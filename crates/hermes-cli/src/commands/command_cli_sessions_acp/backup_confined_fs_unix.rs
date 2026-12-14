@@ -135,7 +135,8 @@ fn verify_private_stage_dir(stage_fd: &OwnedFd) -> Result<(), ConfinedFsError> {
     let uid = st.st_uid as u32;
     if FileType::from_raw_mode(mode) != FileType::Directory
         || uid != current_euid()
-        || (mode & 0o7777) != 0o700
+        // Linux copies a parent's setgid bit to new directories; it grants no access.
+        || !matches!(mode & 0o7777, 0o700 | 0o2700)
     {
         return Err(ConfinedFsError::Extract(io::Error::other(
             "staging directory is not an owner-only 0700 directory",
@@ -154,8 +155,9 @@ fn verify_private_stage_dir(stage_fd: &OwnedFd) -> Result<(), ConfinedFsError> {
 ///   that the staging directory is an owner-only `0o700` directory owned by
 ///   the current effective UID before any payload bytes are written, isolating
 ///   staged payloads from other unprivileged UIDs.
-/// - Initially absent destinations publish via no-replace `linkat` (`EEXIST`
-///   fails closed without touching a competing leaf). Existing regular files
+/// - Initially absent destinations publish via a no-replace rename, or
+///   `linkat` where that rename is unsupported (`EEXIST` fails closed without
+///   touching a competing leaf). Existing regular files
 ///   replace atomically via `renameat` after pre-rename `(st_dev, st_ino)`
 ///   verification; hostile same-UID concurrency during `renameat` is outside
 ///   POSIX's atomic boundary because Unix has no handle-pinned `renamefd`.
@@ -229,9 +231,9 @@ fn verify_entry_identity(
 }
 
 /// Verifies the staged entry still matches `expected` strictly BEFORE
-/// publishing. Uses atomic no-replace `linkat` when `replace_existing` is
-/// `false` so a competing leaf cannot be overwritten, and `renameat` when
-/// replacing an existing regular file.
+/// publishing. Publishes without replacement when `replace_existing` is
+/// `false` so a competing leaf cannot be overwritten, and uses `renameat`
+/// when replacing an existing regular file.
 pub(super) fn publish_verified_stage_entry(
     stage_fd: &OwnedFd,
     entry_name: &OsStr,
@@ -242,11 +244,42 @@ pub(super) fn publish_verified_stage_entry(
 ) -> Result<(), ConfinedFsError> {
     verify_entry_identity(stage_fd, entry_name, expected)?;
     if replace_existing {
-        rustix::fs::renameat(stage_fd, entry_name, parent_fd, leaf).map_err(extract_errno)
-    } else {
-        rustix::fs::linkat(stage_fd, entry_name, parent_fd, leaf, AtFlags::empty())
-            .map_err(extract_errno)
+        return rustix::fs::renameat(stage_fd, entry_name, parent_fd, leaf).map_err(extract_errno);
     }
+    publish_new_leaf(
+        || rename_noreplace(stage_fd, entry_name, parent_fd, leaf),
+        || rustix::fs::linkat(stage_fd, entry_name, parent_fd, leaf, AtFlags::empty()),
+    )
+}
+
+/// Filesystems without hard links need the exclusive rename; `linkat` serves
+/// kernels and filesystems without it. Neither replaces a competing leaf.
+pub(super) fn publish_new_leaf(
+    rename_noreplace: impl FnOnce() -> Result<(), Errno>,
+    link: impl FnOnce() -> Result<(), Errno>,
+) -> Result<(), ConfinedFsError> {
+    match rename_noreplace() {
+        Err(err) if [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&err) => {
+            link()
+        }
+        result => result,
+    }
+    .map_err(extract_errno)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn rename_noreplace(
+    from_fd: &OwnedFd,
+    from: &OsStr,
+    to_fd: &OwnedFd,
+    to: &OsStr,
+) -> Result<(), Errno> {
+    rustix::fs::renameat_with(from_fd, from, to_fd, to, rustix::fs::RenameFlags::NOREPLACE)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn rename_noreplace(_: &OwnedFd, _: &OsStr, _: &OwnedFd, _: &OsStr) -> Result<(), Errno> {
+    Err(Errno::NOSYS)
 }
 
 fn populate_staged_file(

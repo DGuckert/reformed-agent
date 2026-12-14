@@ -84,6 +84,14 @@ pub(super) fn publish_verified_stage_entry(
 }
 
 #[cfg(all(test, unix))]
+pub(super) fn publish_new_leaf(
+    rename_noreplace: impl FnOnce() -> Result<(), rustix::io::Errno>,
+    link: impl FnOnce() -> Result<(), rustix::io::Errno>,
+) -> Result<(), ConfinedFsError> {
+    imp::publish_new_leaf(rename_noreplace, link)
+}
+
+#[cfg(all(test, unix))]
 pub(super) fn publish_in_opened_stage_dir(
     stage_fd: &std::os::fd::OwnedFd,
     entry_name: &std::ffi::OsStr,

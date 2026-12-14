@@ -10,6 +10,91 @@ fn open_dir_ro(path: &Path) -> std::os::fd::OwnedFd {
     rustix::fs::openat(CWD, path, flags, Mode::empty()).unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn s22_restore_below_setgid_parent_keeps_the_parent_mode() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o2770)).unwrap();
+    // Without O_TMPFILE the restore stages in a new directory, which inherits setgid.
+    super::confined_fs::write_confined_file_with_tmpfile_hooks(
+        &dir,
+        Path::new("new.txt"),
+        &mut &b"restored"[..],
+        RestoredFileMeta::default(),
+        Some(rustix::io::Errno::OPNOTSUPP),
+        None,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(dir.join("new.txt")).unwrap(), b"restored");
+    assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o7777, 0o2770);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn s23_new_leaf_publication_keeps_a_competing_file_and_moves_the_stage_entry() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let fd = open_dir_ro(dir);
+    let (source, dest) = (dir.join("staged"), dir.join("final"));
+    std::fs::write(&source, b"restored").unwrap();
+    let st = std::fs::metadata(&source).unwrap();
+    let id = RestoredFileId {
+        volume: st.dev(),
+        file_id: u128::from(st.ino()),
+    };
+    let publish = || {
+        super::confined_fs::publish_verified_stage_entry(
+            &fd,
+            OsStr::new("staged"),
+            &fd,
+            OsStr::new("final"),
+            &id,
+            false,
+        )
+    };
+    std::fs::write(&dest, b"existing").unwrap();
+    let err = publish().unwrap_err();
+    assert!(
+        matches!(&err, ConfinedFsError::Extract(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
+    std::fs::remove_file(&dest).unwrap();
+    publish().unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"restored");
+    // tmpfs and ext4 support the exclusive rename, so no hard link remains.
+    assert!(!source.try_exists().unwrap());
+}
+
+#[test]
+fn s23_new_leaf_falls_back_to_a_link_only_where_exclusive_rename_is_unsupported() {
+    use rustix::io::Errno;
+    use std::cell::Cell;
+
+    for unsupported in [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP] {
+        let linked = Cell::new(false);
+        super::confined_fs::publish_new_leaf(
+            || Err(unsupported),
+            || {
+                linked.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(linked.get(), "{unsupported:?}");
+    }
+    for (rename, expected) in [(Ok(()), None), (Err(Errno::EXIST), Some(Errno::EXIST))] {
+        let err = super::confined_fs::publish_new_leaf(|| rename, || panic!("linked")).err();
+        let errno = err.map(|err| match err {
+            ConfinedFsError::Extract(e) => Errno::from_io_error(&e).unwrap(),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(errno, expected);
+    }
+}
+
 #[test]
 fn s19_unix_rejects_nonprivate_stage_dir_before_reading_payload() {
     let tmp = tempdir().unwrap();
