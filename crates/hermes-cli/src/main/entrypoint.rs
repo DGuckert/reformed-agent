@@ -5,16 +5,32 @@
 /// every platform runs the runtime on a thread with the Linux and macOS size.
 const MAIN_RUNTIME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// Fast-path version output for bare `--version` / `-V` invocations so they
+/// return immediately without spawning the 8 MiB runtime thread, building the
+/// Clap command tree, or starting the multi-threaded Tokio runtime.
+fn fast_version_output(args: &[std::ffi::OsString]) -> Option<String> {
+    if args.len() == 2 && matches!(args[1].to_str(), Some("--version" | "-V")) {
+        return Some(format!("Reformed Agent {}\n", env!("CARGO_PKG_VERSION")));
+    }
+    None
+}
+
 fn main() -> ExitCode {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(version) = fast_version_output(&raw_args) {
+        print!("{version}");
+        return ExitCode::SUCCESS;
+    }
     let runtime_thread = std::thread::Builder::new()
         .name("hermes-main".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
-        .spawn(|| {
+        .spawn(move || {
+            let cli = Cli::parse_from(raw_args);
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .expect("Failed building the Runtime")
-                .block_on(run_main())
+                .block_on(run_main_with_cli(cli))
         })
         .expect("failed to spawn the main runtime thread");
     join_main(runtime_thread)
@@ -26,10 +42,6 @@ fn join_main(runtime_thread: std::thread::JoinHandle<ExitCode>) -> ExitCode {
         Ok(code) => code,
         Err(panic) => std::panic::resume_unwind(panic),
     }
-}
-
-async fn run_main() -> ExitCode {
-    run_main_with_cli(Cli::parse()).await
 }
 
 async fn run_main_with_cli(mut cli: Cli) -> ExitCode {

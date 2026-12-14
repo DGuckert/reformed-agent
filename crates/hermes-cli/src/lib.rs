@@ -93,8 +93,11 @@ fn browser_open_command(url: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new("xdg-open");
     #[cfg(target_os = "windows")]
     let cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", url]);
+        use std::os::windows::process::CommandExt;
+        // No shell: cmd.exe would end the URL at its first `&` and run the rest as
+        // commands. rundll32 hands the rest of its command line over verbatim.
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").raw_arg(url);
         c
     };
 
@@ -161,11 +164,14 @@ mod browser_guard_tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_browser_command_keeps_the_url_separate_from_the_title() {
-        let url = "https://example.test/docs";
+    fn windows_browser_command_passes_the_whole_url_without_a_shell() {
+        // Regression: `cmd /C start` cut OAuth URLs at the first `&`.
+        let url = "https://example.test/authorize?client_id=a b&state=\"x\"&echo=1";
         let command = super::browser_open_command(url);
-        assert_eq!(command.get_program(), "cmd");
-        assert!(command.get_args().eq(["/C", "start", "", url]));
+        assert_eq!(command.get_program(), "rundll32");
+        assert!(command.get_args().eq(["url.dll,FileProtocolHandler", url]));
+        // A raw argument, so rundll32 gets no added quotes or escapes.
+        assert!(format!("{command:?}").ends_with(&format!(" {url}")));
     }
 
     #[test]

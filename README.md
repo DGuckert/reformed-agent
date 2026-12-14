@@ -14,6 +14,8 @@
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent)
 
+[English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md)
+
 [Install](#install) · [Use](#use) · [Against Hermes Agent](#against-hermes-agent) · [Against OpenClaw](#against-openclaw) · [Status](#status) · [Footprint](#footprint) · [What Reformed changes](#what-reformed-changes) · [Documentation](#documentation) · [Development](#development) · [Runtime features](#runtime-features) · [Credits](#credits) · [Licence](#licence)
 
 </div>
@@ -103,6 +105,39 @@ release with the new names it is `reformed-agent-linux-x86_64.tar.gz`:
 gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 ```
 
+### Container image
+
+From v0.24.0, releases also publish a Linux image (`amd64`, `arm64`) holding the release's
+own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
+`<version>` is the release without its `v`; `latest` names the highest stable release.
+The image runs as user 10000 and keeps its profile in `/data`; for a bind mount, add
+`--user "$(id -u):$(id -g)"`.
+
+```bash
+docker run --rm ghcr.io/yungsnat/reformed-agent:<version> --version
+```
+
+To confirm that this repository's release workflow built and signed an image, look up
+the digest its tag names and verify that digest with cosign 3.1.3 or later and the GitHub
+CLI: the signature, the build provenance and the SBOM. Then run the image by that digest.
+
+```bash
+image=ghcr.io/yungsnat/reformed-agent
+digest="$(docker buildx imagetools inspect "$image:<version>" --format '{{.Manifest.Digest}}')"
+cosign verify "$image@$digest" \
+  --certificate-identity https://github.com/yungSNAT/reformed-agent/.github/workflows/release.yml@refs/tags/v<version> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+for type in https://slsa.dev/provenance/v1 https://cyclonedx.org/bom; do
+  gh attestation verify "oci://$image@$digest" --repo yungSNAT/reformed-agent \
+    --signer-workflow yungSNAT/reformed-agent/.github/workflows/release.yml \
+    --source-ref refs/tags/v<version> --predicate-type "$type"
+done
+docker run --rm "$image@$digest" --version
+```
+
+The release workflow signs the image index and each platform's image, so `cosign verify`
+also accepts the digest of the `amd64` or `arm64` image.
+
 ### Desktop app
 
 From v0.23.0, download the desktop installer for your platform from
@@ -136,7 +171,7 @@ The desktop creates its profile folder if it is missing.
 
 To let a turn continue, start a shared gateway for an existing profile and
 open the desktop with `--attach-gateway`. On Windows, use matching builds of
-both executables. The v0.23.0 and v0.23.1 installers predate Windows attachment.
+both executables from [v0.24.0](./docs/releases/v0.24.0.md) or later. Earlier installers cannot attach.
 
 ```powershell
 $install = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'

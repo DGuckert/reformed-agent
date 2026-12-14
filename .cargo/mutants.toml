@@ -1,0 +1,5 @@
+# Mutation testing runs on Linux (ubuntu-latest); Windows-only modules are not
+# compiled or executed there and would otherwise produce false-negative misses.
+exclude_globs = [
+    "crates/hermes-config/src/managed_policy/windows.rs",
+]
