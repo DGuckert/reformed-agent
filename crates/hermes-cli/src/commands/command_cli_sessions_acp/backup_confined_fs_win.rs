@@ -219,6 +219,11 @@ fn file_identity_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsEr
             file_id: u128::from_le_bytes(info.FileId.Identifier),
         });
     }
+    file_index_from_handle(file)
+}
+
+/// Fallback for filesystems without `FileIdInfo`.
+fn file_index_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsError> {
     let mut fallback = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // SAFETY: `file` is a valid open handle and `fallback` is writable storage.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -449,3 +454,7 @@ extern "system" {
         file_information_class: u32,
     ) -> i32;
 }
+
+#[cfg(test)]
+#[path = "backup_confined_fs_win_tests.rs"]
+mod tests;

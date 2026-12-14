@@ -318,4 +318,30 @@ mod tests {
             Err(ConfinedFsError::Extract(_))
         ));
     }
+
+    #[test]
+    fn differing_aces_and_an_unreproducible_absent_dacl_fail_closed() {
+        let full = sd_from_sddl("D:P(A;;FA;;;WD)");
+        let read = sd_from_sddl("D:P(A;;FR;;;WD)");
+        assert!(matches!(
+            verify_dacl_equivalence_descriptors(&full, &read),
+            Err(ConfinedFsError::Extract(_))
+        ));
+
+        // NTFS always reports a DACL, so a descriptor without one cannot be matched.
+        let absent = sd_from_sddl("O:BA");
+        assert!(!absent.dacl_present && absent.dacl.is_null() && !absent.dacl_protected);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("absent.txt");
+        std::fs::write(&path, b"absent").unwrap();
+        // READ_CONTROL | WRITE_DAC
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0x0002_0000 | 0x0004_0000)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(
+            apply_preserved_dacl(&file, &absent),
+            Err(ConfinedFsError::Extract(_))
+        ));
+    }
 }

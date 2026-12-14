@@ -504,6 +504,7 @@ jobs:
                 'read_provider_auth_state_falls_back_to_global_store_when_primary_missing_provider',
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
                 'cli_backup_import_round_trips_openviking_external_state',
+                'backup_external_restore::',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
