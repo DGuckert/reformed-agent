@@ -447,6 +447,17 @@ async fn invalid_branch_fields_and_cursors_are_rejected_before_lookup() {
 #[test]
 fn unavailable_error_reports_expected_code_and_message() {
     assert_eq!(
+        invalid(),
+        (INVALID_PARAMS, "Invalid saved reply selection.".into())
+    );
+    assert_eq!(
+        stale(),
+        (
+            4090,
+            "Saved reply changed. Refresh the conversation.".into()
+        )
+    );
+    assert_eq!(
         unavailable("io"),
         (5001, "Could not access saved conversations.".into())
     );

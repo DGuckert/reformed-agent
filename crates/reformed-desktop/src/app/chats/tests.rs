@@ -73,3 +73,30 @@ fn opening_a_chat_with_a_nonempty_draft_is_refused_even_when_idle_and_ready() {
         Some("Finish the current turn and clear your draft first.")
     );
 }
+
+#[test]
+fn opening_a_chat_is_refused_while_defaults_updating_or_turn_submitting() {
+    let mut updating = browsing();
+    updating.state.chat.as_mut().unwrap().defaults.updating = true;
+    updating.request_chat(UiAction::OpenChat("other".into()));
+    assert_eq!(
+        updating.state.chats.error,
+        Some("Finish the current turn and clear your draft first.")
+    );
+    assert!(updating.chat_request.is_none());
+
+    let mut submitting = browsing();
+    submitting.state.chat.as_mut().unwrap().submit = crate::chat::SubmitState::Submitting {
+        op_id: "op-1".into(),
+        run: 1,
+        session_id: "s1".into(),
+        epoch: "e1".into(),
+        prompt: "hi".into(),
+    };
+    submitting.request_chat(UiAction::OpenChat("other".into()));
+    assert_eq!(
+        submitting.state.chats.error,
+        Some("Finish the current turn and clear your draft first.")
+    );
+    assert!(submitting.chat_request.is_none());
+}
