@@ -40,9 +40,9 @@ pub fn is_disk_reserve_path(path: &Path) -> bool {
         .is_some_and(|name| name == DISK_RESERVE_FILENAME)
 }
 
-fn open_nofollow_read(path: &Path) -> io::Result<File> {
+fn open_nofollow_rw(path: &Path) -> io::Result<File> {
     let mut opts = OpenOptions::new();
-    opts.read(true);
+    opts.read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -56,6 +56,36 @@ fn open_nofollow_read(path: &Path) -> io::Result<File> {
         ));
     }
     Ok(file)
+}
+
+#[cfg(unix)]
+fn same_inode(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// Remove `path` only after truncating the verified open file descriptor to 0
+/// bytes (so space is reclaimed strictly from the verified inode), and on Unix
+/// only unlink if the path still points to the same `(dev, ino)`.
+fn unlink_verified_reserve(path: &Path, file: File) -> io::Result<()> {
+    file.set_len(0)?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        let fd_meta = file.metadata()?;
+        drop(file);
+        if let Ok(path_meta) = fs::symlink_metadata(path) {
+            if !path_meta.file_type().is_symlink() && same_inode(&fd_meta, &path_meta) {
+                let _ = fs::remove_file(path);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        drop(file);
+        fs::remove_file(path)
+    }
 }
 
 fn has_reserve_magic(file: &mut File) -> io::Result<bool> {
@@ -96,7 +126,7 @@ fn write_allocated_reserve(path: &Path, total_bytes: u64) -> io::Result<()> {
 pub fn ensure_disk_reserve(home: &Path, size_bytes: u64) -> io::Result<bool> {
     fs::create_dir_all(home)?;
     let path = disk_reserve_path(home);
-    match open_nofollow_read(&path) {
+    match open_nofollow_rw(&path) {
         Ok(mut existing) => {
             if !has_reserve_magic(&mut existing)? {
                 return Err(io::Error::new(
@@ -107,8 +137,7 @@ pub fn ensure_disk_reserve(home: &Path, size_bytes: u64) -> io::Result<bool> {
             if existing.metadata()?.len() >= size_bytes.max(RESERVE_MAGIC.len() as u64) {
                 return Ok(false);
             }
-            drop(existing);
-            fs::remove_file(&path)?;
+            unlink_verified_reserve(&path, existing)?;
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err),
@@ -121,7 +150,7 @@ pub fn ensure_disk_reserve(home: &Path, size_bytes: u64) -> io::Result<bool> {
 /// refusing symlinks and unrelated files.
 pub fn release_disk_reserve(home: &Path) -> io::Result<ReleaseOutcome> {
     let path = disk_reserve_path(home);
-    let mut file = match open_nofollow_read(&path) {
+    let mut file = match open_nofollow_rw(&path) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(ReleaseOutcome::Absent),
         Err(err) => return Err(err),
@@ -133,8 +162,7 @@ pub fn release_disk_reserve(home: &Path) -> io::Result<ReleaseOutcome> {
         ));
     }
     let bytes = file.metadata()?.len();
-    drop(file);
-    fs::remove_file(&path)?;
+    unlink_verified_reserve(&path, file)?;
     if bytes <= RESERVE_MAGIC.len() as u64 {
         Ok(ReleaseOutcome::FreedNothing)
     } else {
