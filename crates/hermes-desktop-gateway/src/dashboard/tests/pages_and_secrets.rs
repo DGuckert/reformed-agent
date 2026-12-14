@@ -154,14 +154,15 @@ async fn no_page_shows_a_secret_from_config_or_env() {
     let mut bodies = vec![signed_in.body];
     bodies.extend(fetch_secret_paths(&served, &cookie).await);
     for body in &bodies {
-        let secrets = [
-            ("the config and env canary", CANARY),
-            ("the sign-in ticket", ticket.as_str()),
-            ("the session id", id.as_str()),
-        ];
-        for (what, secret) in secrets {
-            assert!(!body.contains(secret), "a page showed {what}");
-        }
+        assert!(
+            !body.contains(CANARY),
+            "a page showed the config and env canary"
+        );
+        assert!(
+            !body.contains(ticket.as_str()),
+            "a page showed the sign-in ticket"
+        );
+        assert!(!body.contains(id.as_str()), "a page showed the session id");
     }
     served.stop().await;
 }
