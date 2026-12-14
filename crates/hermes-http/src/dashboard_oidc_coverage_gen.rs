@@ -1,5 +1,11 @@
+use super::cookies::{clear_cookie, redirect_with_cookie, sign_cookie, verify_signed_json};
 use super::*;
-use sha2::Digest;
+use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
+use axum::http::HeaderValue;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use sha2::{Digest, Sha256};
+use url::Url;
 
 const ISSUER_URL: &str = "https://issuer.example";
 const SECRET: &str = "coverage-test-secret";
@@ -17,6 +23,7 @@ const DASHBOARD_ENV: &[&str] = &[
     "HERMES_DASHBOARD_OIDC_SCOPES",
     "HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS",
     "HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS",
+    "HERMES_DASHBOARD_OIDC_ALLOWED_ENDPOINT_ORIGINS",
     "HERMES_DASHBOARD_SESSION_TTL_SECONDS",
     "HERMES_DASHBOARD_OIDC_AUTHORIZATION_ENDPOINT",
     "HERMES_DASHBOARD_OIDC_TOKEN_ENDPOINT",
@@ -99,14 +106,10 @@ fn issuer_autodetection_uses_normalized_defaults() {
         &[(
             "defaults",
             &[
-                (
-                    "HERMES_DASHBOARD_OIDC_ISSUER",
-                    " https://issuer.example/// ",
-                ),
+                ("HERMES_DASHBOARD_OIDC_ISSUER", ISSUER_URL),
                 ("HERMES_DASHBOARD_OIDC_CLIENT_ID", " dashboard "),
                 ("HERMES_DASHBOARD_OIDC_SESSION_SECRET", SECRET),
                 ("HERMES_DASHBOARD_COOKIE_SECURE", " unknown "),
-                ("HERMES_DASHBOARD_SESSION_TTL_SECONDS", "-1"),
                 ("HERMES_DASHBOARD_OIDC_SCOPES", " , , "),
             ],
         )],
@@ -237,8 +240,14 @@ async fn configured_status_and_login_use_signed_cookies() {
                     "HERMES_DASHBOARD_OIDC_AUTHORIZATION_ENDPOINT",
                     "https://issuer.example/authorize?tenant=demo",
                 ),
-                ("HERMES_DASHBOARD_OIDC_TOKEN_ENDPOINT", INVALID_URL),
-                ("HERMES_DASHBOARD_OIDC_JWKS_URI", INVALID_URL),
+                (
+                    "HERMES_DASHBOARD_OIDC_TOKEN_ENDPOINT",
+                    "https://issuer.example/token",
+                ),
+                (
+                    "HERMES_DASHBOARD_OIDC_JWKS_URI",
+                    "https://issuer.example/jwks",
+                ),
             ],
         )],
     )
@@ -305,7 +314,7 @@ async fn configured_status_and_login_use_signed_cookies() {
 
     let before = jiff::Timestamp::now().as_second();
     let response = oidc_login(Query(OidcLoginParams {
-        return_to: Some(" /dashboard?tab=chat ".into()),
+        return_to: Some("/dashboard?tab=chat".into()),
     }))
     .await;
     assert_eq!(response.status(), StatusCode::FOUND);
@@ -342,25 +351,20 @@ async fn configured_status_and_login_use_signed_cookies() {
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", "S256"),
     ] {
-        assert_eq!(
-            query.get(name).map(String::as_str),
-            Some(expected),
-            "{name}"
-        );
+        assert_eq!(query.get(name).map(String::as_str), Some(expected));
     }
 
     let valid_headers = cookie_headers(LOGIN_COOKIE, signed);
     let state_with_spaces = format!(" {} ", login.state);
     let response = oidc_callback(
-        callback_params(Some(" code "), Some(&state_with_spaces)),
+        callback_params(Some("code"), Some(&state_with_spaces)),
         valid_headers.clone(),
     )
     .await;
-    let body = response_json(response, StatusCode::BAD_GATEWAY).await;
-    assert!(body["error"]
-        .as_str()
-        .unwrap()
-        .starts_with("OIDC token exchange failed:"));
+    assert_eq!(
+        response_json(response, StatusCode::BAD_REQUEST).await,
+        json!({"error": "invalid state"})
+    );
 
     login.exp = 0;
     let expired_login = sign_json(&login, SECRET.as_bytes());

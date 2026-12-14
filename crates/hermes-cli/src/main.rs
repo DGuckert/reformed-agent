@@ -68,9 +68,9 @@ use hermes_cli_ui::tool_preview::{
     build_gateway_tool_progress_message_with_labels, build_tool_label_from_value, tool_emoji,
 };
 use hermes_config::{
-    gateway_pid_path_in, hermes_home, load_config, load_user_config_file, save_config_yaml,
-    set_user_config_value, state_dir, user_config_field_display, validate_config, ConfigError,
-    GatewayConfig, PlatformConfig, UnauthorizedDmBehavior,
+    gateway_pid_path_in, hermes_home, load_config, load_user_config_file, set_user_config_value,
+    state_dir, user_config_field_display, validate_config, GatewayConfig, PlatformConfig,
+    UnauthorizedDmBehavior,
 };
 use hermes_core::AgentError;
 use hermes_core::ParseMode;
@@ -149,6 +149,7 @@ use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 #[cfg(any(
@@ -272,6 +273,17 @@ mod test_subprocess_helpers {
             }
         }
         wait_bounded(child, timeout, label, stdout_rx, stderr_rx)
+    }
+
+    #[test]
+    fn bounded_child_collects_the_test_listing() {
+        let name = "test_subprocess_helpers::subprocess_helpers_cover_drain_and_timeout_paths";
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--list", "--exact", name]);
+        let (status, stdout, stderr) =
+            run_bounded(&mut cmd, None, Duration::from_secs(10), "list tests");
+        assert!(status.success(), "{stderr}");
+        assert!(stdout.contains(name), "{stdout}");
     }
 
     #[test]

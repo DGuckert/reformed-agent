@@ -445,6 +445,50 @@ mod tests {
     }
 
     #[test]
+    fn repeated_compression_retains_instructions_and_one_bounded_summary() {
+        let original = Message::system("[Conversation summary] Keep this instruction.");
+        let mut messages = vec![original.clone(), Message::user("Ship the design")];
+        let compressor = ContextCompressor::new(4);
+        for turn in 0..600 {
+            let latest = Message::user(format!("Turn {turn}"));
+            messages.extend([latest.clone(), Message::assistant("x".repeat(4000))]);
+            messages = compressor.compress(&messages);
+            assert_eq!(messages[0], original);
+            assert!(messages.len() <= 7);
+            assert!(messages.contains(&latest));
+            if turn > 3 {
+                assert_eq!(messages[1].name.as_deref(), Some(SUMMARY_NAME));
+                let summary = messages[1].content.as_deref().unwrap();
+                assert!(summary.contains("Ship the design"));
+                assert!(summary.chars().count() <= 2051);
+                assert_eq!(messages.iter().filter(|m| m.role == MessageRole::System).count(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_compression_keeps_previous_decisions_and_unicode_topic_excerpts() {
+        let compressor = ContextCompressor::new(2);
+        let messages = vec![
+            Message::user(format!("{} Blue Sky in June", "İ".repeat(200))),
+            Message::assistant("Use the earlier date."),
+            Message::tool_result("lookup", "Thursday"),
+            Message::user("Next step"),
+            Message::assistant("Ready"),
+        ];
+        let mut first = compressor.compress_with_focus(&messages, "blue sky");
+        first.extend([Message::user("Continue"), Message::assistant("Done")]);
+        let refocused = compressor.compress_with_focus(&first, "unrelated topic");
+        let summary = refocused[0].content.as_deref().unwrap();
+        assert!(!summary.contains("Requested topic:"), "{summary}");
+        let second = compressor.compress(&first);
+        let saved = second[0].content.as_deref().unwrap();
+        for expected in ["Blue Sky in June", "Use the earlier date.", "Thursday"] {
+            assert!(saved.contains(expected), "{saved}");
+        }
+    }
+
+    #[test]
     fn test_build_summary_truncates() {
         let passage = "河".repeat(190);
         let msgs: Vec<Message> = (0..5)
@@ -456,7 +500,7 @@ mod tests {
                 ]
             })
             .collect();
-        let summary = ContextCompressor::build_summary(&msgs);
+        let summary = ContextCompressor::build_summary(&msgs, &[], "");
         assert!(summary.contains("[Conversation summary]"));
         assert!(summary.contains("Tool outputs and execution state:"));
         assert_eq!(summary.chars().count(), 2048 + 3);

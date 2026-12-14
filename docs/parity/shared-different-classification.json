@@ -11,6 +11,34 @@
     {
       "classification": "policy_only",
       "owner": "sheawinkler",
+      "path": ".github/ISSUE_TEMPLATE",
+      "rationale": "Issue forms for this repository's tracker; repository process, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "sheawinkler",
+      "path": ".github/ISSUE_TEMPLATE/bug_report.yml",
+      "rationale": "Issue forms for this repository's tracker; repository process, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "sheawinkler",
+      "path": ".github/ISSUE_TEMPLATE/config.yml",
+      "rationale": "Issue forms for this repository's tracker; repository process, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "sheawinkler",
+      "path": ".github/ISSUE_TEMPLATE/feature_request.yml",
+      "rationale": "Issue forms for this repository's tracker; repository process, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "sheawinkler",
       "path": ".github/dependabot.yml",
       "rationale": "Dependabot scheduling for this repository's action pins (a release cooldown); repository automation, not runtime behaviour.",
       "ticket": 25
@@ -69,6 +97,20 @@
       "owner": "sheawinkler",
       "path": "README.md",
       "rationale": "README.md intentionally describes Ultra's Rust-first runtime, release installer, and parity workflow rather than upstream's Python product positioning; install/readme contracts cover the actionable setup guidance.",
+      "ticket": 305
+    },
+    {
+      "classification": "intentional_divergence",
+      "owner": "yungSNAT",
+      "path": "README.es.md",
+      "rationale": "Spanish README is a shortened translation of this repository's README.md, not upstream's Spanish README; README.md stays the complete source.",
+      "ticket": 305
+    },
+    {
+      "classification": "intentional_divergence",
+      "owner": "yungSNAT",
+      "path": "README.zh-CN.md",
+      "rationale": "Simplified Chinese README is a shortened translation of this repository's README.md, not upstream's Chinese README; README.md stays the complete source.",
       "ticket": 305
     },
     {

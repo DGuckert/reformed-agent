@@ -38,6 +38,11 @@ pub struct SharedTarget {
 /// attaching or reattaching to a shared persistent gateway.
 pub trait SharedProvider: Send + Sync + 'static {
     fn resolve(&self) -> Result<SharedTarget, String>;
+
+    /// Only a provider tied to a local profile can retain a detached session.
+    fn profile_home(&self) -> Option<&std::path::Path> {
+        None
+    }
 }
 
 /// Observable state of an [`AttachLoop`].
@@ -241,7 +246,7 @@ pub fn parse_loopback_origin(origin: &str) -> Result<SocketAddr, String> {
     Ok(SocketAddr::new(ip, port))
 }
 
-/// Extracts `(addr, instance_id, profile_id)` from a `status` reply on `<home>/gateway.sock`.
+/// Extracts the loopback address, instance and profile from a local identify reply.
 pub fn parse_status_reply(reply: &Value) -> Result<(SocketAddr, String, String), String> {
     if reply.get("ok").and_then(Value::as_bool) != Some(true) {
         let err = reply
@@ -296,7 +301,7 @@ pub fn parse_ticket_reply(reply: &Value) -> Result<client::Token, String> {
 }
 
 /// Discovers a running persistent `reformed gateway run` instance for `home` over its
-/// owner-authenticated local control socket (`<home>/gateway.sock` on Unix) and mints a fresh
+/// authenticated Unix socket or Windows named pipe and mints a fresh
 /// one-use interactive ticket for each connection.
 pub struct LocalSocketProvider {
     home: PathBuf,
@@ -309,6 +314,10 @@ impl LocalSocketProvider {
 }
 
 impl SharedProvider for LocalSocketProvider {
+    fn profile_home(&self) -> Option<&std::path::Path> {
+        Some(&self.home)
+    }
+
     #[cfg(unix)]
     fn resolve(&self) -> Result<SharedTarget, String> {
         use std::io::{BufRead, BufReader, Read, Write};
@@ -366,39 +375,78 @@ impl SharedProvider for LocalSocketProvider {
             serde_json::from_str(&raw).map_err(|_| "malformed control socket reply".to_owned())
         };
 
-        let status = query(&serde_json::json!({
-            "protocol": 1,
-            "id": 1,
-            "verb": "identify",
-            "params": {}
-        }))?;
-        let (addr, instance_id, profile_id) = parse_status_reply(&status)?;
-        let ticket_reply = query(&serde_json::json!({
-            "protocol": 1,
-            "verb": "session-ticket",
-            "params": {
-                "profile_id": profile_id,
-                "instance_id": instance_id,
-                "purpose": "interactive",
-                "scope": "profile"
+        resolve_local(&canonical_home, query)
+    }
+
+    #[cfg(windows)]
+    fn resolve(&self) -> Result<SharedTarget, String> {
+        use hermes_config::owner_only::local_pipe;
+        let home = local_pipe::canonical_home(&self.home)
+            .map_err(|e| format!("cannot resolve local gateway home: {e}"))?;
+        resolve_local(&home, |payload| {
+            let request = format!("{payload}\n");
+            let reply = local_pipe::exchange(&home, request.as_bytes(), Duration::from_secs(2))
+                .map_err(|e| format!("cannot contact the local gateway: {e}"))?;
+            let value: Value = serde_json::from_slice(&reply.line)
+                .map_err(|_| "malformed gateway control reply".to_owned())?;
+            if payload["verb"] == "identify" && value["result"]["pid"] != reply.server.pid {
+                return Err("permanent: gateway process identity mismatch".to_owned());
             }
-        }))?;
-        let token = parse_ticket_reply(&ticket_reply)?;
-        Ok(SharedTarget {
-            addr,
-            token,
-            instance_id: Some(instance_id),
+            Ok(value)
         })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn resolve(&self) -> Result<SharedTarget, String> {
         let _ = &self.home;
-        Err(
-            "permanent: Local control-socket discovery requires Unix; start reformed gateway run on Unix or pass a programmatic SharedProvider."
-                .to_owned(),
-        )
+        Err("permanent: local gateway discovery requires Unix or Windows".to_owned())
     }
+}
+
+#[cfg(any(unix, windows))]
+fn resolve_local(
+    canonical_home: &std::path::Path,
+    query: impl Fn(&Value) -> Result<Value, String>,
+) -> Result<SharedTarget, String> {
+    let status = query(&serde_json::json!({
+        "protocol": 1,
+        "id": 1,
+        "verb": "identify",
+        "params": {}
+    }))?;
+    let (addr, instance_id, profile_id) = parse_status_reply(&status)?;
+    if status["protocol"] != 1
+        || status["id"] != 1
+        || status["result"]["runtime_protocol"] != 1
+        || std::path::Path::new(&profile_id) != canonical_home
+    {
+        return Err("permanent: gateway does not match this profile or protocol".to_owned());
+    }
+    let ticket_reply = query(&serde_json::json!({
+        "protocol": 1,
+        "verb": "session-ticket",
+        "id": 2,
+        "params": {
+            "profile_id": profile_id,
+            "instance_id": instance_id,
+            "purpose": "interactive",
+            "scope": "profile"
+        }
+    }))?;
+    let token = parse_ticket_reply(&ticket_reply)?;
+    if ticket_reply["protocol"] != 1
+        || ticket_reply["id"] != 2
+        || ticket_reply["result"]["runtime_protocol"] != 1
+        || ticket_reply["result"]["profile_id"] != profile_id
+        || ticket_reply["result"]["instance_id"] != instance_id
+    {
+        return Err("gateway ticket does not match this profile and instance".to_owned());
+    }
+    Ok(SharedTarget {
+        addr,
+        token,
+        instance_id: Some(instance_id),
+    })
 }
 
 #[cfg(test)]
@@ -406,6 +454,37 @@ mod tests {
     use super::*;
     use crate::token::Token;
     use std::net::{IpAddr, Ipv4Addr};
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn discovery_rejects_wrong_profiles_and_crossed_tickets() {
+        let home = std::path::Path::new("a");
+        for case in ["home", "protocol", "instance", "profile", "id"] {
+            let result = resolve_local(home, |request| {
+                if request["verb"] == "identify" {
+                    return Ok(serde_json::json!({
+                        "protocol": 1, "ok": true, "id": 1,
+                        "result": {
+                            "runtime_protocol": if case == "protocol" { 2 } else { 1 },
+                            "state": "ready", "api_origin": "http://127.0.0.1:9191",
+                            "instance_id": "ours",
+                            "hermes_home": if case == "home" { "b" } else { "a" }
+                        }
+                    }));
+                }
+                assert!(!matches!(case, "home" | "protocol"));
+                Ok(serde_json::json!({
+                    "protocol": 1, "ok": true, "id": if case == "id" { 1 } else { 2 },
+                    "result": {
+                        "runtime_protocol": 1, "ticket": "t".repeat(40),
+                        "profile_id": if case == "profile" { "b" } else { "a" },
+                        "instance_id": if case == "instance" { "theirs" } else { "ours" }
+                    }
+                }))
+            });
+            assert!(result.is_err(), "{case}");
+        }
+    }
 
     struct StaticLoopback;
     impl SharedProvider for StaticLoopback {

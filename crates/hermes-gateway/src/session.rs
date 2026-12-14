@@ -1131,16 +1131,17 @@ impl SessionManager {
         let mut user_sessions = self.user_sessions.write().await;
         let mut expired = Vec::with_capacity(stale_ids.len());
         for id in stale_ids {
-            if let Some(entry) = sessions.remove(&id) {
-                entry.generation.retire();
-                let session = entry.session;
-                hermes_tools::approval::clear_session(&id);
-                user_sessions
-                    .get_mut(&session.user_id)
-                    .into_iter()
-                    .for_each(|ids| ids.retain(|existing| existing != &id));
-                expired.push((id, session));
-            }
+            let entry = sessions
+                .remove(&id)
+                .expect("stale id came from sessions under the same write lock");
+            entry.generation.retire();
+            let session = entry.session;
+            hermes_tools::approval::clear_session(&id);
+            user_sessions
+                .get_mut(&session.user_id)
+                .into_iter()
+                .for_each(|ids| ids.retain(|existing| existing != &id));
+            expired.push((id, session));
         }
 
         expired

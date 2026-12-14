@@ -56,8 +56,6 @@ fn coding_context_prunes_non_coding_skill_categories_in_prompt_only() {
 
 #[test]
 fn skills_index_desc_limit_truncates_and_invalidates_skill_index_cache() {
-    use hermes_core::JsonSchema;
-
     let _lock = env_test_lock();
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
@@ -84,24 +82,21 @@ fn skills_index_desc_limit_truncates_and_invalidates_skill_index_cache() {
         Arc::new(ToolRegistry::new()),
         Arc::new(DummyProvider),
     );
-    let tools = vec![
-        ToolSchema::new("skills_list", "List skills", JsonSchema::new("object")),
-        ToolSchema::new("skill_view", "View skill", JsonSchema::new("object")),
-    ];
-
-    let prompt_60 = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
+    // The full system prompt includes the current time, which can change between reads.
+    let tools = HashSet::from(["skills_list", "skill_view"]);
+    let prompt_60 = agent.skills_system_prompt(&tools, &[]).unwrap();
     assert!(prompt_60.contains("long-desc-skill"));
     assert!(!prompt_60.contains("omega"));
     assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 1);
 
     // Repeating with the same limit and skill catalog reuses the cached index.
-    let prompt_60_cached = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
+    let prompt_60_cached = agent.skills_system_prompt(&tools, &[]).unwrap();
     assert_eq!(prompt_60, prompt_60_cached);
     assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 1);
 
     // Updating skills_index_desc_limit invalidates the cache and renders the fuller description.
     agent.config.skills_index_desc_limit = Some(200);
-    let prompt_200 = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
+    let prompt_200 = agent.skills_system_prompt(&tools, &[]).unwrap();
     assert!(prompt_200.contains("omega"));
     assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 2);
 
@@ -115,7 +110,7 @@ fn skills_index_desc_limit_truncates_and_invalidates_skill_index_cache() {
     .unwrap_err();
     assert!(agent.skill_index_cache.is_poisoned());
     agent.config.skills_index_desc_limit = Some(60);
-    let uncached = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
+    let uncached = agent.skills_system_prompt(&tools, &[]).unwrap();
     assert_eq!(uncached, prompt_60);
 }
 

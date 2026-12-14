@@ -459,7 +459,7 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::test_env::lock_env;
 
     struct EnvGuard {
         key: &'static str,
@@ -489,7 +489,7 @@ mod tests {
     /// The handler holds its registry weakly, so callers keep the registry.
     fn handler_with_temp_home() -> (tempfile::TempDir, ToolRegistry, RawTraceControlHandler) {
         let dir = tempfile::tempdir().expect("temp rtk dir");
-        let _guard = ENV_LOCK.lock().expect("env lock");
+        let _guard = lock_env();
         let _env = EnvGuard::set("HERMES_RTK_LOG_DIR", dir.path().to_string_lossy().as_ref());
         let registry = ToolRegistry::new();
         drop(_env);
@@ -693,7 +693,7 @@ mod tests {
         assert!(out.contains("raw-tail.json"));
 
         // EnvGuard restores an existing value on drop.
-        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _lock = lock_env();
         let _outer = EnvGuard::set("HERMES_RTK_TEST_VAR", "first");
         {
             let _inner = EnvGuard::set("HERMES_RTK_TEST_VAR", "second");

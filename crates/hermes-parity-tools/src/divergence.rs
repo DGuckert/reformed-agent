@@ -237,6 +237,13 @@ pub fn validate_item(item: &Py, all_paths: &BTreeSet<String>, now: Date) -> Py {
     ])
 }
 
+// Give maintainers notice without changing strict validation or the overdue gate.
+fn review_due_soon(item: &Py, today: Date) -> Option<Date> {
+    let date = parse_iso_date(py::strip(&str_field(item, "review_date")))?;
+    let end = today.checked_add(jiff::Span::new().days(14)).ok()?;
+    (today..=end).contains(&date).then_some(date)
+}
+
 fn ls_tree_paths(repo_root: &Path, rev: &str) -> Result<BTreeSet<String>, String> {
     let out = git(repo_root, &["ls-tree", "-r", "--name-only", rev])?;
     Ok(py::strip(&out.stdout)
@@ -295,6 +302,12 @@ pub fn run(args: DivergenceArgs) -> Result<i32, String> {
                 "registry item is not an object: {}",
                 py::repr(item)
             ));
+        }
+        if let Some(date) = review_due_soon(item, now) {
+            eprintln!(
+                "warning: divergence {} is due for review on {date}",
+                str_field(item, "id")
+            );
         }
         rows.push(validate_item(item, &all_paths, now));
     }

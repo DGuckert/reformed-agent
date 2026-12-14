@@ -635,7 +635,10 @@ mod tests {
         app.current_model = rejected_model.clone();
         let unavailable = AgentError::LlmApi("Requested model does not exist".into());
 
-        let (target, notice) = app.model_auto_remediation_target(&unavailable).await.unwrap();
+        let (target, notice) = app
+            .model_auto_remediation_target(&unavailable)
+            .await
+            .unwrap();
         assert_eq!(target, replacement_model);
         assert!(notice.contains(&rejected_model));
         assert!(notice.contains(&replacement_model));
@@ -645,9 +648,16 @@ mod tests {
             .await
             .is_none());
 
-        for current in [replacement_model.as_str(), ":fixture", "unknown-fixture:retired"] {
+        for current in [
+            replacement_model.as_str(),
+            ":fixture",
+            "unknown-fixture:retired",
+        ] {
             app.current_model = current.to_string();
-            assert!(app.model_auto_remediation_target(&unavailable).await.is_none());
+            assert!(app
+                .model_auto_remediation_target(&unavailable)
+                .await
+                .is_none());
         }
     }
 
@@ -714,7 +724,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        app.try_switch_model(&format!("{PROVIDER}:{RETIRED}")).unwrap();
+        app.try_switch_model(&format!("{PROVIDER}:{RETIRED}"))
+            .unwrap();
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         app.set_stream_handle(Some(StreamHandle::from(tx)));
         let expected = format!("{PROVIDER}:{replacement}");
@@ -734,7 +745,10 @@ mod tests {
             .filter(|request| request.url.path() == "/v1/chat/completions")
             .map(|request| request.body_json().unwrap())
             .collect();
-        let models: Vec<_> = completions.iter().map(|payload| payload["model"].as_str()).collect();
+        let models: Vec<_> = completions
+            .iter()
+            .map(|payload| payload["model"].as_str())
+            .collect();
         assert_eq!(models, [Some(RETIRED), Some(replacement)]);
         for payload in &completions {
             let user_turns: Vec<_> = payload["messages"]
@@ -751,9 +765,10 @@ mod tests {
             let crate::tui::Event::StreamChunk(chunk) = event else {
                 return false;
             };
-            chunk.delta.and_then(|delta| delta.extra).is_some_and(|extra| {
-                extra["ui_event"] == "lifecycle" && extra["message"] == notice
-            })
+            chunk
+                .delta
+                .and_then(|delta| delta.extra)
+                .is_some_and(|extra| extra["ui_event"] == "lifecycle" && extra["message"] == notice)
         }));
     }
 
@@ -976,6 +991,7 @@ mod tests {
         server.verify().await;
     }
 
+    #[cfg(unix)]
     fn restrict_auth_fixture_to_loopback() {
         for proxy in ["HTTP_PROXY", "HTTPS_PROXY"] {
             std::env::set_var(proxy, "http://127.0.0.1:1");
@@ -988,7 +1004,9 @@ mod tests {
         let token_field = format!("refresh_token={token}");
         move |request: &wiremock::Request| {
             let mut fields = request.body.split(|byte| *byte == b'&');
-            fields.clone().any(|field| field == b"grant_type=refresh_token")
+            fields
+                .clone()
+                .any(|field| field == b"grant_type=refresh_token")
                 && fields.any(|field| field == token_field.as_bytes())
         }
     }
@@ -1134,6 +1152,18 @@ mod tests {
             assert_eq!(std::env::var(name).unwrap(), REFRESHED);
         }
         assert!(events.try_recv().is_err());
+        for name in credential_names {
+            std::env::remove_var(name);
+        }
+        let verified = app.verify_runtime_auth(false).await.unwrap();
+        assert!(verified.contains("state: updated"), "{verified}");
+        for name in credential_names {
+            assert_eq!(std::env::var(name).unwrap(), REFRESHED);
+        }
+        assert!(
+            runtime_auth_notice(&mut events).contains("Gemini OAuth"),
+            "expected Gemini OAuth notice after credential restore"
+        );
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
         server.verify().await;
     }
@@ -1495,7 +1525,9 @@ mod tests {
         app.persist_current_composer_draft("alpha draft").unwrap();
 
         assert!(link.is_symlink(), "the drafts link was replaced");
-        assert!(std::fs::read_to_string(&real).unwrap().contains("alpha draft"));
+        assert!(std::fs::read_to_string(&real)
+            .unwrap()
+            .contains("alpha draft"));
     }
 
     #[test]
@@ -1668,6 +1700,7 @@ mod tests {
 
     #[test]
     fn app_new_session_invokes_session_lifecycle_hooks() {
+        let _lock = env_test_lock();
         let mut app = build_minimal_test_app();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
@@ -1692,6 +1725,7 @@ mod tests {
 
     #[test]
     fn app_reset_session_invokes_session_lifecycle_hooks() {
+        let _lock = env_test_lock();
         let mut app = build_minimal_test_app();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
@@ -1783,14 +1817,15 @@ mod tests {
         let theme = crate::skin_engine::resolve_theme("reformation");
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30))
             .expect("create test terminal");
-        let key = crate::tui::draw_slash_command_frame(&mut app, &mut state, command, |app, state| {
-            terminal
-                .draw(|frame| crate::tui::render(frame, app, state, &theme))
-                .expect("draw charge frame");
-            Ok(())
-        })
-        .expect("prepare charge frame")
-        .expect("generated billing key");
+        let key =
+            crate::tui::draw_slash_command_frame(&mut app, &mut state, command, |app, state| {
+                terminal
+                    .draw(|frame| crate::tui::render(frame, app, state, &theme))
+                    .expect("draw charge frame");
+                Ok(())
+            })
+            .expect("prepare charge frame")
+            .expect("generated billing key");
         let screen: String = terminal
             .backend()
             .buffer()

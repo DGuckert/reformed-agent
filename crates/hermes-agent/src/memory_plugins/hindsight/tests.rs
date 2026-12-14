@@ -80,6 +80,47 @@ mod tests {
     }
 
     #[test]
+    fn test_hindsight_client_build_errors_are_handled_quietly() {
+        let cfg = HindsightConfig {
+            api_key: "test".into(),
+            api_url: DEFAULT_API_URL.into(),
+            bank_id: "hermes".into(),
+            bank_id_template: String::new(),
+            budget: "mid".into(),
+            mode: "cloud".into(),
+            memory_mode: "context".into(),
+            prefetch_method: "recall".into(),
+            auto_retain: true,
+            auto_recall: true,
+            retain_every_n_turns: 1,
+            retain_context: String::new(),
+            recall_max_tokens: 4096,
+            recall_max_input_chars: 800,
+            recall_types: default_recall_types(),
+            recall_prompt_preamble: String::new(),
+            bank_mission: String::new(),
+            retain_async: true,
+            retain_tags: Vec::new(),
+            observation_scopes: None,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        };
+        let out = Arc::new(Mutex::new(String::new()));
+        run_hindsight_prefetch(cfg.clone(), "query".into(), Arc::clone(&out), |_| {
+            Err("client build failed".into())
+        });
+        assert!(out.lock().unwrap().is_empty());
+
+        retain_hindsight_turns_with_client(
+            &cfg,
+            "s1",
+            "doc-1",
+            &["turn".into()],
+            "test",
+            |_| Err("client build failed".into()),
+        );
+    }
+
+    #[test]
     fn test_hindsight_system_prompt_modes() {
         let plugin = HindsightPlugin::new();
         let make_config = |mode: &str| HindsightConfig {
@@ -479,5 +520,13 @@ mod tests {
         assert!(first.starts_with("session-1-"));
         assert!(second.starts_with("session-1-"));
         assert_ne!(first, second);
+
+        // Missing config file falls back to default config (covers content == None branch).
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let fallback = HindsightConfig::load_with_legacy(
+            empty.path().to_str().expect("empty path"),
+            Some(empty.path().join("absent-legacy.json")),
+        );
+        assert_eq!(fallback.mode, "cloud");
     }
 }

@@ -141,6 +141,16 @@ pub struct CronJob {
     /// When this job was created.
     #[serde(with = "hermes_core::time::serde_utc")]
     pub created_at: Timestamp,
+    /// The due time reserved before dispatch, independent of later schedule edits.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "hermes_core::time::serde_utc::option"
+    )]
+    pub scheduled_claim: Option<Timestamp>,
+    /// Compare before saving an edit so a stale writer cannot undo a pause.
+    #[serde(default)]
+    pub revision: u64,
     /// When this job was last executed.
     #[serde(
         default,
@@ -212,6 +222,8 @@ impl CronJob {
             deliver: None,
             status: JobStatus::Active,
             created_at: now,
+            scheduled_claim: None,
+            revision: 0,
             last_run: None,
             next_run,
             repeat: None,

@@ -18,6 +18,12 @@ use crate::job::CronJob;
 /// Trait for persisting cron job state.
 #[async_trait]
 pub trait JobPersistence: Send + Sync {
+    /// Stable sibling locks for independent schedulers sharing this store.
+    /// Purely in-memory implementations only need the scheduler's own mutex.
+    fn coordination_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// Save all jobs (bulk replace).
     async fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), CronPersistenceError>;
 
@@ -162,12 +168,19 @@ impl Default for FileJobPersistence {
 
 #[async_trait]
 impl JobPersistence for FileJobPersistence {
+    fn coordination_dir(&self) -> Option<PathBuf> {
+        Some(self.data_dir.join(".scheduler"))
+    }
+
     async fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), CronPersistenceError> {
         self.ensure_dir().await?;
 
         // Bulk save is treated as a replace operation:
         // 1) atomically write each desired job
         // 2) remove stale JSON files no longer present in `jobs`
+        for job in jobs {
+            check_job_name(&job.id)?;
+        }
         let mut keep_ids = HashSet::new();
         for job in jobs {
             let contents = serde_json::to_string_pretty(job)?;
@@ -184,7 +197,7 @@ impl JobPersistence for FileJobPersistence {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if !keep_ids.contains(stem) {
+            if !stem.eq_ignore_ascii_case("suggestions") && !keep_ids.contains(stem) {
                 fs::remove_file(path).await?;
             }
         }
@@ -198,6 +211,13 @@ impl JobPersistence for FileJobPersistence {
         let mut entries = fs::read_dir(&self.data_dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
+            if path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("suggestions"))
+            {
+                continue;
+            }
             if path.extension().is_some_and(|ext| ext == "json") {
                 let contents = fs::read_to_string(&path).await?;
                 let job = serde_json::from_str::<CronJob>(&contents).map_err(|e| {
@@ -215,6 +235,7 @@ impl JobPersistence for FileJobPersistence {
     }
 
     async fn save_job(&self, job: &CronJob) -> Result<(), CronPersistenceError> {
+        check_job_name(&job.id)?;
         self.ensure_dir().await?;
         let contents = serde_json::to_string_pretty(job)?;
         self.atomic_write_job(&job.id, &contents).await?;
@@ -222,12 +243,22 @@ impl JobPersistence for FileJobPersistence {
     }
 
     async fn delete_job(&self, id: &str) -> Result<(), CronPersistenceError> {
+        check_job_name(id)?;
         let path = self.job_path(id);
         if fs::try_exists(&path).await.unwrap_or(false) {
             fs::remove_file(path).await?;
         }
         Ok(())
     }
+}
+
+fn check_job_name(id: &str) -> Result<(), CronPersistenceError> {
+    if id.eq_ignore_ascii_case("suggestions") {
+        return Err(CronPersistenceError::Corrupted(
+            "reserved catalogue filename".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Return the user's data directory for Hermes.
@@ -297,6 +328,12 @@ impl Default for SqliteJobPersistence {
 
 #[async_trait]
 impl JobPersistence for SqliteJobPersistence {
+    fn coordination_dir(&self) -> Option<PathBuf> {
+        let mut dir = self.db_path.clone();
+        dir.add_extension("scheduler");
+        Some(dir)
+    }
+
     async fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), CronPersistenceError> {
         let conn = self.open_connection()?;
 

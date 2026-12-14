@@ -67,6 +67,7 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     // Session lifecycle & reads
     p!("session.create", S::SessionCreate, NO_SID),
     p!("session.list", S::SessionRead, NO_SID),
+    p!("session.most_recent", S::SessionRead, NO_SID),
     p!("session.resume", S::SessionRead, REQ_SID),
     p!("session.title", S::SessionRead, REQ_SID),
     p!("session.status", S::SessionRead, REQ_SID),

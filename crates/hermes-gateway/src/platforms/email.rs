@@ -466,12 +466,13 @@ fn incoming_message_from_imap_fetch(
                     subject.push_str(line.trim());
                 }
                 Some("authentication-results") => {
-                    if let Some(last) = auth_headers.last_mut() {
-                        if !last.is_empty() {
-                            last.push(' ');
-                        }
-                        last.push_str(line.trim());
+                    let last = auth_headers
+                        .last_mut()
+                        .expect("authentication-results header pushed before continuation");
+                    if !last.is_empty() {
+                        last.push(' ');
                     }
+                    last.push_str(line.trim());
                 }
                 _ => {}
             }

@@ -530,17 +530,18 @@ pub async fn provider_model_ids_with_client(
             Vec::new()
         };
         merge_live_and_curated_models(live, curated)
-    } else if is_local_openai_compatible_provider(catalog_provider) {
+    } else if let Some(base_url) = is_local_openai_compatible_provider(catalog_provider)
+        .then(|| local_provider_resolved_base_url(catalog_provider))
+        .flatten()
+    {
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
-        if let Some(base_url) = local_provider_resolved_base_url(catalog_provider) {
-            let live = fetch_openai_compatible_live_models(
-                base_url.as_str(),
-                local_provider_api_key(catalog_provider).as_deref(),
-            )
-            .await;
-            push_unique_models(&mut seen, &mut merged, live);
-        }
+        let live = fetch_openai_compatible_live_models(
+            base_url.as_str(),
+            local_provider_api_key(catalog_provider).as_deref(),
+        )
+        .await;
+        push_unique_models(&mut seen, &mut merged, live);
         push_unique_models(
             &mut seen,
             &mut merged,
@@ -1614,6 +1615,20 @@ mod tests {
             provider_model_ids_for_config("custom-static", &cfg).await,
             vec!["static-model".to_string()]
         );
+        cfg.llm_providers.insert(
+            "custom-no-probe".into(),
+            LlmProviderConfig {
+                base_url: Some(format!("{}/empty", server.uri())),
+                discover_models: false,
+                models: vec![],
+                ..Default::default()
+            },
+        );
+        let reqs_before = server.received_requests().await.unwrap().len();
+        assert!(provider_model_ids_for_config("custom-no-probe", &cfg)
+            .await
+            .is_empty());
+        assert_eq!(server.received_requests().await.unwrap().len(), reqs_before);
 
         persist_provider_catalog_cache("gmi", &[]);
         let _gmi_env = test_env_lock::EnvGuard::capture(&["GMI_BASE_URL", "GMI_API_KEY"]);

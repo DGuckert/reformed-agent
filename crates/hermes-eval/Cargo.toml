@@ -34,6 +34,7 @@ reqwest = { workspace = true }
 toml = "0.8"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 
 # The `session_memory` example signals processes through pidfds.

@@ -423,9 +423,6 @@ pub fn run_deterministic_replay_suite(args: RepoRootOnlyArgs) -> Result<i32, Str
 
 fn any_rs_contains(paths: &[PathBuf], needle: &str) -> Result<bool, String> {
     for path in paths {
-        if !path.exists() {
-            continue;
-        }
         if path.is_file() {
             if read_utf8(path)?.contains(needle) {
                 return Ok(true);
@@ -639,5 +636,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("sample.rs"), "fn ok() {}\n").unwrap();
         assert!(!super::any_rs_contains(&[dir.path().to_path_buf()], "missing_token").unwrap());
+        assert!(
+            !super::any_rs_contains(&[dir.path().join("missing-path")], "missing_token").unwrap()
+        );
     }
 }

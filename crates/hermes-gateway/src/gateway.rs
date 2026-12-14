@@ -19,10 +19,7 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-use hermes_config::{
-    load_user_config_file, normalize_service_tier, save_config_yaml, DisplayConfig,
-    QuickCommandConfig,
-};
+use hermes_config::{normalize_service_tier, DisplayConfig, QuickCommandConfig};
 use hermes_core::errors::GatewayError;
 use hermes_core::subprocess::CommandNoWindowExt;
 use hermes_core::traits::{ParseMode, PlatformAdapter, SendMessageOptions};
@@ -486,7 +483,8 @@ pub struct Gateway {
     /// Runtime command state for each session.
     runtime_state: RwLock<HashMap<String, SessionRuntimeState>>,
     /// Process-wide gateway default model updated by persistent `/model` switches.
-    default_model: RwLock<Option<String>>,
+    default_model: Arc<RwLock<Option<String>>>,
+    model_writer: Arc<tokio::sync::Mutex<()>>,
     tool_progress_modes: RwLock<BTreeMap<String, String>>,
     /// Basic usage counters for each session.
     usage_stats: RwLock<HashMap<String, UsageStats>>,

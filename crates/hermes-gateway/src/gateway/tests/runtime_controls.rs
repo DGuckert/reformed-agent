@@ -448,7 +448,9 @@ async fn gateway_model_switch_persists_default_and_applies_to_new_sessions() {
     let config_path = tmp.path().join("config.yaml");
     std::fs::write(
         &config_path,
-        "model: nous:nousresearch/hermes-4-70b\nmodel_switch:\n  persist_switch_by_default: true\n",
+        "model: {provider: nous, default: first, api_key_env: OLD_ROUTE}\n\
+         model_switch: {persist_switch_by_default: true}\n\
+         future_option: {keep: true}\n",
     )
     .unwrap();
 
@@ -472,27 +474,20 @@ async fn gateway_model_switch_persists_default_and_applies_to_new_sessions() {
     }))
     .await;
 
-    let switch = IncomingMessage {
-        platform: "test".into(),
-        chat_id: "chat1".into(),
-        user_id: "user1".into(),
-        text: "/model openrouter:zai/glm-5.2".into(),
-        message_id: None,
-        thread_id: None,
-        is_dm: true,
-    };
+    let switch = test_incoming("/model openrouter:zai/glm-5.2");
     assert!(gw.route_message(&switch).await.is_ok());
     let disk = hermes_config::load_user_config_file(&config_path).unwrap();
     assert_eq!(disk.model.as_deref(), Some("openrouter:zai/glm-5.2"));
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(yaml["future_option"]["keep"], true);
+    assert_eq!(yaml["model"]["provider"], "openrouter");
+    assert!(yaml["model"].get("api_key_env").is_none());
 
     let new_session_message = IncomingMessage {
-        platform: "test".into(),
         chat_id: "chat2".into(),
         user_id: "user2".into(),
-        text: "hello from a fresh gateway session".into(),
-        message_id: None,
-        thread_id: None,
-        is_dm: true,
+        ..test_incoming("hello from a fresh gateway session")
     };
     assert!(gw.route_message(&new_session_message).await.is_ok());
 
@@ -705,6 +700,76 @@ async fn gateway_quick_alias_routes_to_builtin_command() {
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].0, "chat1");
     assert!(replies[0].1.contains("Status information"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_global_request_cannot_overtake_the_next_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.yaml");
+    std::fs::write(&path, "model: local:first\n").unwrap();
+    let lock = std::fs::File::create(tmp.path().join("config.yaml.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let (gw, _) = gateway_with_recorded_replies(GatewayConfig {
+        model: Some("local:first".into()),
+        model_switch_config_path: Some(path.to_string_lossy().into_owned()),
+        ..GatewayConfig::default()
+    })
+    .await;
+    let gw = Arc::new(gw);
+    let first = Arc::clone(&gw);
+    let caller = tokio::spawn(async move {
+        first
+            .persist_gateway_default_model_to_config("local:second")
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while gw.model_writer.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+    assert!(gw.model_writer.try_lock().is_err());
+    assert_eq!(
+        gw.default_model.try_read().unwrap().as_deref(),
+        Some("local:first")
+    );
+    drop(lock);
+    let reply = gw
+        .persist_gateway_default_model_to_config("local:third")
+        .await;
+    assert!(reply.contains("Saved to"), "{reply}");
+    let disk = hermes_config::load_user_config_file(&path).unwrap();
+    assert_eq!(disk.model.as_deref(), Some("local:third"));
+    assert_eq!(
+        gw.default_model.read().await.as_deref(),
+        Some("local:third")
+    );
+}
+
+#[tokio::test]
+async fn rejected_model_edit_keeps_the_default_and_does_not_echo_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.yaml");
+    let input = "model: [private-sentinel]\n";
+    std::fs::write(&path, input).unwrap();
+    let (gw, adapter) = gateway_with_recorded_replies(GatewayConfig {
+        model: Some("local:first".into()),
+        model_switch_config_path: Some(path.to_string_lossy().into_owned()),
+        ..GatewayConfig::default()
+    })
+    .await;
+    gw.route_message(&test_incoming("/model local:second --global"))
+        .await
+        .unwrap();
+    let current = gw.default_model.read().await.clone();
+    assert_eq!(current.as_deref(), Some("local:first"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), input);
+    let replies = adapter.messages.lock().unwrap();
+    assert!(replies[0].1.contains("Session only"));
+    assert!(!replies[0].1.contains("private-sentinel"));
 }
 
 #[tokio::test]

@@ -487,16 +487,10 @@ async fn guard_provider_model_selection_for_config(
         return Ok((provider_model.to_string(), None));
     }
     let Some(candidate) = resolve_catalog_model_candidate(model_id, &catalog) else {
-        let suggestions = rank_catalog_model_candidates(model_id, &catalog, 5);
         return Err(AgentError::Config(format!(
-            "Model '{}' is not available for provider '{}'. Close matches: {}. Use `/model {}` to pick a valid catalog entry.",
+            "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.",
             model_id.trim(),
             provider,
-            if suggestions.is_empty() {
-                "(none)".to_string()
-            } else {
-                suggestions.join(", ")
-            },
             provider,
         )));
     };
@@ -540,51 +534,9 @@ fn run_model_picker_select(
 
 fn persist_current_model_selection(app: &App) -> Result<PathBuf, AgentError> {
     let cfg_path = app.state_root.join("config.yaml");
-    if config_uses_nested_model_block(&cfg_path)? {
-        let (provider, model_id) = split_provider_model(&app.current_model);
-        let model_id = model_id.trim();
-        let provider = provider.trim();
-        set_user_config_value(&app.state_root, "model.default", model_id)
-            .map_err(|e| AgentError::Config(e.to_string()))?;
-        if !provider.is_empty() {
-            set_user_config_value(&app.state_root, "model.provider", provider)
-                .map_err(|e| AgentError::Config(e.to_string()))?;
-        }
-        if let Some(base_url) = app
-            .config
-            .llm_providers
-            .get(provider)
-            .and_then(|cfg| cfg.base_url.as_deref())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            set_user_config_value(&app.state_root, "model.base_url", base_url)
-                .map_err(|e| AgentError::Config(e.to_string()))?;
-        }
-    } else {
-        set_user_config_value(&app.state_root, "model", &app.current_model)
-            .map_err(|e| AgentError::Config(e.to_string()))?;
-    }
+    hermes_config::persist_model_selection(&cfg_path, &app.current_model)
+        .map_err(|e| AgentError::Config(e.to_string()))?;
     Ok(cfg_path)
-}
-
-fn config_uses_nested_model_block(path: &Path) -> Result<bool, AgentError> {
-    if !path.exists() {
-        return Ok(false);
-    }
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
-    if text.trim().is_empty() {
-        return Ok(false);
-    }
-    let value: serde_yaml::Value =
-        serde_yaml::from_str(&text).map_err(|e| AgentError::Config(e.to_string()))?;
-    let Some(root) = value.as_mapping() else {
-        return Ok(false);
-    };
-    Ok(root
-        .get(serde_yaml::Value::String("model".to_string()))
-        .is_some_and(serde_yaml::Value::is_mapping))
 }
 
 fn format_model_persistence_note(app: &App) -> String {

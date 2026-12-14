@@ -329,13 +329,13 @@ fn capture_debug_log_snapshot(
     let mut full_raw = raw.clone();
     if truncated && full_raw.len() > max_bytes {
         let cut = full_raw.len() - max_bytes;
-        let on_boundary = cut > 0 && full_raw[cut - 1] == b'\n';
-        full_raw = full_raw[cut..].to_vec();
-        if !on_boundary {
-            if let Some(idx) = full_raw.iter().position(|b| *b == b'\n') {
-                full_raw = full_raw[idx + 1..].to_vec();
-            }
-        }
+        let on_boundary = full_raw[cut - 1] == b'\n';
+        let slice = &full_raw[cut..];
+        let skip = (!on_boundary)
+            .then(|| slice.iter().position(|b| *b == b'\n'))
+            .flatten()
+            .map_or(0, |idx| idx + 1);
+        full_raw = slice[skip..].to_vec();
     }
 
     let text = String::from_utf8_lossy(&raw);
@@ -384,16 +384,7 @@ fn collect_debug_report(cli: &Cli, lines: u32) -> Result<String, AgentError> {
             svc.replace('\n', " | ")
         ));
     }
-    let pid_path = gateway_pid_path_for_cli(cli);
-    if let Some(pid) = read_gateway_pid(&pid_path) {
-        report.push_str(&format!(
-            "- gateway_pid: {} (alive={})\n",
-            pid,
-            gateway_pid_is_alive(pid)
-        ));
-    } else {
-        report.push_str("- gateway_pid: none\n");
-    }
+    append_gateway_pid_debug(&mut report, cli);
     if let Ok(cfg) = load_config(cli.config_dir.as_deref()) {
         report.push_str("\n## Config Summary\n");
         report.push_str(&format!(
@@ -444,8 +435,7 @@ async fn run_dashboard(
     }
 
     let cfg_path = hermes_state_root(&cli).join("config.yaml");
-    let mut disk =
-        load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
     let api = disk
         .platforms
         .entry("api_server".to_string())
@@ -458,7 +448,7 @@ async fn run_dashboard(
     api.extra
         .insert("port".to_string(), serde_json::Value::Number(port.into()));
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-    save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     let display_host = if host_trimmed == "0.0.0.0" {
         "127.0.0.1"
@@ -474,12 +464,11 @@ async fn run_dashboard(
 
     if !no_open {
         let url_for_open = url.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-            if let Err(e) = try_open_url(&url_for_open) {
-                eprintln!("Dashboard auto-open failed: {}", e);
-            }
-        });
+        tokio::spawn(open_dashboard_url_after_delay(
+            url_for_open,
+            std::time::Duration::from_millis(1200),
+            try_open_url,
+        ));
     }
 
     run_gateway(
@@ -496,6 +485,17 @@ async fn run_dashboard(
         false,
     )
     .await
+}
+
+async fn open_dashboard_url_after_delay(
+    url: String,
+    delay: std::time::Duration,
+    opener: impl FnOnce(&str) -> Result<(), AgentError>,
+) {
+    tokio::time::sleep(delay).await;
+    if let Err(e) = opener(&url) {
+        eprintln!("Dashboard auto-open failed: {}", e);
+    }
 }
 
 fn debug_paste_upload_request() -> reqwest::RequestBuilder {
@@ -1678,7 +1678,7 @@ async fn run_profile(
                 ))
             })?;
             let value = load_profile_yaml(&path)?;
-            let mut disk = load_user_config_file(&config_dir.join("config.yaml"))
+            let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_dir.join("config.yaml"))
                 .map_err(|e| AgentError::Config(e.to_string()))?;
             if let Some(map) = value.as_mapping() {
                 if let Some(v) = map
@@ -1700,7 +1700,7 @@ async fn run_profile(
                     disk.max_turns = v.min(u32::MAX as u64) as u32;
                 }
             }
-            save_config_yaml(&config_dir.join("config.yaml"), &disk)
+            edit.save(&disk)
                 .map_err(|e| AgentError::Config(e.to_string()))?;
             write_active_profile_name(&profiles_dir, &resolved)?;
             println!(

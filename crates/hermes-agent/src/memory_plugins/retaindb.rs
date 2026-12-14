@@ -199,20 +199,13 @@ impl RetainDbMemoryPlugin {
             prefetch_ctx: std::sync::Arc::new(Mutex::new(String::new())),
         }
     }
-}
 
-impl MemoryProviderPlugin for RetainDbMemoryPlugin {
-    fn name(&self) -> &str {
-        "retaindb"
-    }
-
-    fn is_available(&self) -> bool {
-        !std::env::var("RETAINDB_API_KEY")
-            .unwrap_or_default()
-            .is_empty()
-    }
-
-    fn initialize(&self, session_id: &str, hermes_home: &str) {
+    fn initialize_with_client(
+        &self,
+        session_id: &str,
+        hermes_home: &str,
+        build_client: fn() -> Result<Client, String>,
+    ) {
         *self.state.lock().unwrap() = None;
         let api_key = std::env::var("RETAINDB_API_KEY").unwrap_or_default();
         if api_key.is_empty() {
@@ -233,10 +226,8 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
                 format!("hermes-{}", profile)
             }
         });
-        if let Ok(client) = Client::builder()
-            .timeout(Duration::from_secs(45))
-            .build()
-            .inspect_err(|e| tracing::warn!("RetainDB client build failed: {e}"))
+        if let Ok(client) =
+            build_client().inspect_err(|e| tracing::warn!("RetainDB client build failed: {e}"))
         {
             let queue_db_path = Path::new(hermes_home).join("retaindb_queue.db");
             *self.state.lock().unwrap() = Some(RetainState {
@@ -256,6 +247,27 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
                 drain_retaindb_queue_async(st);
             }
         }
+    }
+}
+
+impl MemoryProviderPlugin for RetainDbMemoryPlugin {
+    fn name(&self) -> &str {
+        "retaindb"
+    }
+
+    fn is_available(&self) -> bool {
+        !std::env::var("RETAINDB_API_KEY")
+            .unwrap_or_default()
+            .is_empty()
+    }
+
+    fn initialize(&self, session_id: &str, hermes_home: &str) {
+        self.initialize_with_client(session_id, hermes_home, || {
+            Client::builder()
+                .timeout(Duration::from_secs(45))
+                .build()
+                .map_err(|e| e.to_string())
+        });
     }
 
     fn system_prompt_block(&self) -> String {

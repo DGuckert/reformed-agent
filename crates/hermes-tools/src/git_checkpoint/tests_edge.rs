@@ -496,6 +496,11 @@ fn covers_restore_and_rollback_missing_paths_provenance_and_budget_edges() {
     .expect("rollback");
     assert_eq!(rolled, vec!["added.txt".to_string()]);
     assert!(!repo.path().join("added.txt").exists());
+    restore::remove_regular_if_exists(
+        &repo.path().join("already-absent.txt"),
+        "already-absent.txt",
+    )
+    .expect("absent file removal is a no-op");
     assert_eq!(
         std::fs::read_to_string(repo.path().join("same.txt")).expect("same"),
         "v1"

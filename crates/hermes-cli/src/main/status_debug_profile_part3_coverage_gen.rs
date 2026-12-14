@@ -274,10 +274,18 @@ mod local_operator_commands {
                 #[cfg(target_os = "macos")]
                 assert!(report.contains("- gateway_service: Gateway service: installed"));
 
-                fs::write(config, "[invalid YAML").unwrap();
+                fs::write(&config, "[invalid YAML").unwrap();
                 let report = collect_debug_report(&cli, 1).unwrap();
                 assert!(report.contains("- enabled_platforms: (none)\n"));
                 assert!(report.contains("newest fixture line"));
+
+                fs::write(&config, "max_turns: 0\n").unwrap();
+                let report = collect_debug_report(&cli, 1).unwrap();
+                assert!(!report.contains("## Config Summary"));
+
+                fs::write(&config, "model: openai:gpt-5.5\n").unwrap();
+                fs::create_dir_all(root.join("profiles")).unwrap();
+                run_status(cli_for(root)).unwrap();
             },
         );
     }
@@ -630,4 +638,20 @@ fn status_empty_profiles_log_boundary_and_parentless_aliases_cover_edges() {
 
     // Parentless root path exercises `path.parent()` None branch (line 743).
     assert!(save_profile_aliases(Path::new("/"), &std::collections::BTreeMap::new()).is_err());
+}
+
+#[tokio::test]
+async fn open_dashboard_url_after_delay_handles_ok_and_error() {
+    open_dashboard_url_after_delay(
+        "http://127.0.0.1:8080/".to_string(),
+        std::time::Duration::ZERO,
+        |_| Ok(()),
+    )
+    .await;
+    open_dashboard_url_after_delay(
+        "http://127.0.0.1:8080/".to_string(),
+        std::time::Duration::ZERO,
+        |_| Err(AgentError::Io("simulated opener failure".into())),
+    )
+    .await;
 }

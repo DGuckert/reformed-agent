@@ -6,6 +6,72 @@ use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
 
+/// Write downloaded remote image bytes to a unique temporary file under `dir`,
+/// preserving the extension from `file_name` (defaulting to `png`).
+#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+pub(crate) async fn write_temp_image_file_in(
+    dir: &std::path::Path,
+    prefix: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, hermes_core::errors::GatewayError> {
+    let ext = std::path::Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png");
+    let temp_path = dir.join(format!("{prefix}_{}.{ext}", uuid::Uuid::new_v4()));
+    write_temp_image_file_at(&temp_path, bytes).await?;
+    Ok(temp_path)
+}
+
+#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+async fn write_temp_image_file_at(
+    temp_path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<(), hermes_core::errors::GatewayError> {
+    use tokio::io::AsyncWriteExt;
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(temp_path).await.map_err(|e| {
+        hermes_core::errors::GatewayError::SendFailed(format!(
+            "Failed to write temp image file: {e}"
+        ))
+    })?;
+    let write_res = async move {
+        file.write_all(bytes).await?;
+        file.flush().await
+    }
+    .await;
+    finish_temp_image_write(temp_path, write_res).await
+}
+
+#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+async fn finish_temp_image_write(
+    temp_path: &std::path::Path,
+    write_res: std::io::Result<()>,
+) -> Result<(), hermes_core::errors::GatewayError> {
+    if let Err(e) = write_res {
+        let _ = tokio::fs::remove_file(temp_path).await;
+        return Err(hermes_core::errors::GatewayError::SendFailed(format!(
+            "Failed to write temp image file: {e}"
+        )));
+    }
+    Ok(())
+}
+
+/// Write downloaded remote image bytes to a unique temporary file in the system
+/// temp directory.
+#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+pub(crate) async fn write_temp_image_file(
+    prefix: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, hermes_core::errors::GatewayError> {
+    write_temp_image_file_in(&std::env::temp_dir(), prefix, file_name, bytes).await
+}
+
 /// Image reference extracted from generated markdown / HTML.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineImageRef {
@@ -683,30 +749,71 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .expect("accept timed out")
-                .unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf)).await;
-            let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\nPNG!";
-            let _ = sock.write_all(raw.as_bytes()).await;
-            let _ = sock.shutdown().await;
-        });
-        let adapter =
-            BasePlatformAdapter::new("token").with_proxy(crate::adapter::AdapterProxyConfig {
-                http_proxy: Some(format!("http://{addr}")),
-                socks_proxy: None,
+        for max_bytes in [1024, 0] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf)).await;
+                let raw =
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\nPNG!";
+                let _ = sock.write_all(raw.as_bytes()).await;
+                let _ = sock.shutdown().await;
             });
-        let (bytes, ct) =
-            download_media_url_with_limit(&adapter, "http://93.184.216.34/pic.png", 1024)
+            let adapter =
+                BasePlatformAdapter::new("token").with_proxy(crate::adapter::AdapterProxyConfig {
+                    http_proxy: Some(format!("http://{addr}")),
+                    socks_proxy: None,
+                });
+            let (bytes, ct) =
+                download_media_url_with_limit(&adapter, "http://93.184.216.34/pic.png", max_bytes)
+                    .await
+                    .unwrap();
+            assert_eq!(bytes, b"PNG!");
+            assert_eq!(ct.as_deref(), Some("image/png"));
+            server.await.unwrap();
+        }
+    }
+
+    #[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+    #[tokio::test]
+    async fn write_temp_image_file_in_covers_success_and_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = write_temp_image_file_in(dir.path(), "test_img", "photo.jpg", b"IMG")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&written).unwrap(), b"IMG");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&written).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // create_new refuses to overwrite an existing file (or symlink target).
+        let err = write_temp_image_file_at(&written, b"OVERWRITE")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to write temp image file"));
+        assert_eq!(tokio::fs::read(&written).await.unwrap(), b"IMG");
+
+        // Write failure removes the partially written temp file.
+        let err =
+            finish_temp_image_write(&written, Err(std::io::Error::other("simulated failure")))
                 .await
-                .unwrap();
-        assert_eq!(bytes, b"PNG!");
-        assert_eq!(ct.as_deref(), Some("image/png"));
-        server.await.unwrap();
+                .unwrap_err();
+        assert!(err.to_string().contains("simulated failure"));
+        assert!(!written.exists());
+
+        let not_a_dir = dir.path().join("blocker");
+        tokio::fs::write(&not_a_dir, b"file").await.unwrap();
+        let err = write_temp_image_file_in(&not_a_dir, "test_img", "photo.png", b"IMG")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to write temp image file"));
     }
 }

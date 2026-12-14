@@ -68,11 +68,14 @@ pub fn archive_pointer(content: &str) -> Option<&str> {
         return None;
     }
     let path = content.rsplit_once(ARCHIVE_POINTER_SEP)?.1.trim();
+    is_archive(path).then_some(path)
+}
+
+pub(super) fn is_archive(path: &str) -> bool {
     let file = Path::new(path);
-    let in_archive = file.is_absolute()
+    file.is_absolute()
         && file.parent().is_some_and(is_real_archive_dir)
-        && fs::symlink_metadata(file).is_ok_and(|m| m.is_file());
-    in_archive.then_some(path)
+        && fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
 }
 
 /// True when `dir` is `cache/pruned` and resolves to that folder inside its
@@ -166,7 +169,7 @@ pub fn remove_session_archives(dir: &Path, session_id: &str) -> usize {
 
 /// Create `dir`, owner-only on Unix. Refuses a `dir` that leads outside its
 /// Hermes home through a symlink, so archives stay where their stubs say.
-fn create_archive_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_archive_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     if !is_real_archive_dir(dir) {
         return Err(std::io::Error::other("the archive folder leads elsewhere"));
@@ -199,7 +202,7 @@ fn safe_name_part(text: &str) -> String {
 }
 
 /// Write `body` to a new file in `dir` and confirm it reads back the same.
-fn write_archive(
+pub(crate) fn write_archive(
     dir: &Path,
     session_id: &str,
     tool_name: &str,

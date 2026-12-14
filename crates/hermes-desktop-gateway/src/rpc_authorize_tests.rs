@@ -27,12 +27,12 @@ fn gateway_registry_and_method_policies_match_bidirectionally_without_duplicates
             entry.method
         );
     }
-    let registered_names: BTreeSet<&'static str> = crate::chat::all_registered_method_names()
+    let registered_names: BTreeSet<&'static str> = crate::chat::registered_method_names(true)
         .into_iter()
         .collect();
     assert_eq!(
         policy_names, registered_names,
-        "METHOD_POLICIES and chat::all_registered_method_names() must be bidirectionally identical"
+        "METHOD_POLICIES and the complete method registry must be bidirectionally identical"
     );
 }
 
@@ -205,7 +205,14 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
         .persist_session("also-allowed", &[], None, Some("cli"), None, None)
         .unwrap();
     store
-        .persist_session("secret-sess-2", &[], None, Some("cli"), None, None)
+        .persist_session(
+            "secret-sess-2",
+            &[hermes_core::Message::user("private")],
+            None,
+            Some("cli"),
+            None,
+            None,
+        )
         .unwrap();
 
     let config = hermes_config::load_config(home.path().to_str()).unwrap();
@@ -228,6 +235,11 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
         .unwrap();
 
     rt.block_on(async {
+        let recent = chat
+            .call(&conn, "session.most_recent", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(recent, json!({"session_id": null}));
         // Count only permitted rows, including the lookahead for the last page.
         let listed = chat
             .call(&conn, "session.list", json!({"limit": 1, "offset": 0}))

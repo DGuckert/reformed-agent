@@ -735,12 +735,18 @@ mod tests {
         }
     }
 
-    fn registry_with_tool() -> ToolRegistry {
+    fn registry_with_tool(home: &std::path::Path) -> ToolRegistry {
+        use crate::backends::browser::browser_backend_from_env;
+        use crate::tools::browser::SharedBrowser;
+
         let registry = ToolRegistry::new();
-        crate::register_builtins::register_builtin_tools(
+        crate::register_builtins::register_builtin_tools_with_data_dir(
             &registry,
             Arc::new(NoopTerminalBackend),
             Arc::new(NoopSkillProvider),
+            home.to_owned(),
+            SharedBrowser::lazy(browser_backend_from_env),
+            true,
         );
         registry
     }
@@ -756,7 +762,7 @@ mod tests {
         )
         .expect("write config");
 
-        let registry = registry_with_tool();
+        let registry = registry_with_tool(home.path());
         let auth = json!({
             "provider": "openrouter",
             "model_hint": Value::Null,

@@ -570,9 +570,21 @@ mod tests {
         }
         let path = temp.path().join("MEMORY.md");
         assert_eq!(
-            tokio::fs::read_to_string(path).await.unwrap(),
+            tokio::fs::read_to_string(&path).await.unwrap(),
             format!("{first}{ENTRY_DELIMITER}{second}")
         );
+
+        // Identical duplicate entries resolve unambiguously to the first match.
+        assert_eq!(
+            FileMemoryBackend::select_unique_match(&["same".into(), "same".into()], "same")
+                .unwrap(),
+            0
+        );
+        tokio::fs::write(&path, format!("Dup note{ENTRY_DELIMITER}Dup note"))
+            .await
+            .unwrap();
+        let replaced = backend.replace("memory", "Dup", "Single").await.unwrap();
+        assert!(replaced.contains("Single"));
     }
 
     #[tokio::test]
@@ -871,6 +883,26 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("failed to save backup"), "{err}");
+
+        // Identical duplicate entries match multiple indices with distinct.len() == 1.
+        let dup_dir = tempfile::tempdir().unwrap();
+        let dup_backend = FileMemoryBackend::with_dir(dup_dir.path().to_path_buf());
+        std::fs::write(
+            dup_dir.path().join("MEMORY.md"),
+            "same entry\n§\nsame entry",
+        )
+        .unwrap();
+        let replaced = dup_backend
+            .replace("memory", "same", "updated entry")
+            .await
+            .unwrap();
+        assert!(replaced.contains("Entry replaced."));
+        assert!(dup_dir
+            .path()
+            .join("MEMORY.md")
+            .read_to_string()
+            .unwrap()
+            .contains("updated entry"));
     }
 
     trait ReadToString {

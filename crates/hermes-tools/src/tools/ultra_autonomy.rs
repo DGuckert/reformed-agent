@@ -1522,6 +1522,26 @@ mod tests {
             .await
             .unwrap();
         assert!(updated.contains("card.updated"));
+        let updated_no_priority = handler
+            .execute(json!({
+                "action": "board_update",
+                "board_id": "b1",
+                "card_id": "c1",
+                "status": "in_progress"
+            }))
+            .await
+            .unwrap();
+        assert!(updated_no_priority.contains("card.updated"));
+        let bad_priority = handler
+            .execute(json!({
+                "action": "board_update",
+                "board_id": "b1",
+                "card_id": "c1",
+                "priority": "invalid_priority"
+            }))
+            .await
+            .unwrap_err();
+        assert!(matches!(bad_priority, ToolError::InvalidParams(_)));
 
         let rehearsal = handler
             .execute(json!({"action": "outcome_rehearsal", "objective": "ship"}))

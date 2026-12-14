@@ -501,7 +501,7 @@ fn handle_memory_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
             emit_command_output(app, render_memory_backend_status(&app.state_root));
         }
         "pending" => {
-            let mut out = String::from("memory.write_approval = off\n\nNo pending memory writes.");
+            let mut out = String::from("This CLI does not expose a memory write approval queue.");
             out.push_str("\n\n");
             out.push_str(&render_memory_backend_status(&app.state_root));
             emit_command_output(app, out.trim_end());
@@ -697,11 +697,18 @@ fn cron_job_from_suggestion_spec(spec: &SuggestionJobSpec) -> Result<CronJob, St
     Ok(job)
 }
 
+fn local_automation_job(app: &App, job: CronJob) -> Result<CronJob, AgentError> {
+    let owner = crate::runtime_tool_wiring::local_cron_owner(&app.config);
+    hermes_cron::validate_owner_identity_and_delivery(Some(&owner), job.deliver.as_ref())
+        .map_err(|err| AgentError::Config(err.to_string()))?;
+    Ok(job.with_owner(owner))
+}
+
 async fn handle_suggestions_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
-    let store = hermes_cron::SuggestionStore::default();
+    let store = hermes_cron::SuggestionStore::for_cron_dir(app.state_root.join("cron"));
     let sub = args
         .first()
         .map(|arg| arg.to_ascii_lowercase())
@@ -741,6 +748,7 @@ async fn handle_suggestions_command(
                     return Ok(CommandResult::Handled);
                 }
             };
+            let job = local_automation_job(app, job)?;
             let job_id = app
                 .cron_scheduler
                 .create_job(job)
@@ -1035,6 +1043,7 @@ async fn schedule_filled_blueprint(
         job.skills = Some(spec.skills.clone());
     }
     job.deliver = Some(deliver);
+    let job = local_automation_job(app, job)?;
     let job_id = app
         .cron_scheduler
         .create_job(job)

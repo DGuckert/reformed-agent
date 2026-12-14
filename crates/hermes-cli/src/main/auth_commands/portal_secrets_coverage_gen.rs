@@ -445,6 +445,7 @@ async fn auth_status_and_platform_paths() {
     assert!(cfg_path.exists());
 }
 
+#[cfg(unix)]
 fn fixture_codex_state() -> hermes_cli::auth::CodexAuthState {
     hermes_cli::auth::CodexAuthState {
         tokens: hermes_cli::auth::CodexTokens {

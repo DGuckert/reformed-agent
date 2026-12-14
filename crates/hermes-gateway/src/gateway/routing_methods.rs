@@ -119,26 +119,8 @@ impl Gateway {
                 .handle_dm(&incoming.user_id, &incoming.platform)
                 .await;
 
-            match decision {
-                DmDecision::Allow => {
-                    // Proceed
-                }
-                DmDecision::Pair { message } => {
-                    // Send pairing message and return
-                    if let Some(msg) = message {
-                        self.send_message(&incoming.platform, &incoming.chat_id, &msg, None)
-                            .await?;
-                    }
-                    return Ok(RouteStep::Done);
-                }
-                DmDecision::Deny => {
-                    debug!(
-                        user_id = incoming.user_id,
-                        platform = incoming.platform,
-                        "DM denied for unauthorized user"
-                    );
-                    return Ok(RouteStep::Done);
-                }
+            if let Some(step) = self.apply_dm_decision(incoming, decision).await? {
+                return Ok(step);
             }
         }
 
@@ -437,12 +419,46 @@ impl Gateway {
         normalized.replace('\u{2014}', "--")
     }
 
+    async fn apply_dm_decision(
+        &self,
+        incoming: &IncomingMessage,
+        decision: DmDecision,
+    ) -> Result<Option<RouteStep>, GatewayError> {
+        match decision {
+            DmDecision::Allow => Ok(None),
+            DmDecision::Pair { message } => {
+                if let Some(msg) = message {
+                    self.send_message(&incoming.platform, &incoming.chat_id, &msg, None)
+                        .await?;
+                }
+                Ok(Some(RouteStep::Done))
+            }
+            DmDecision::Deny => {
+                debug!(
+                    user_id = incoming.user_id,
+                    platform = incoming.platform,
+                    "DM denied for unauthorized user"
+                );
+                Ok(Some(RouteStep::Done))
+            }
+        }
+    }
+
     async fn run_quick_exec(
         name: &str,
         command: &str,
         timeout_secs: u64,
     ) -> Result<String, GatewayError> {
-        let child = tokio::process::Command::new("sh")
+        Self::run_quick_exec_with_shell("sh", name, command, timeout_secs).await
+    }
+
+    async fn run_quick_exec_with_shell(
+        shell: &str,
+        name: &str,
+        command: &str,
+        timeout_secs: u64,
+    ) -> Result<String, GatewayError> {
+        let child = tokio::process::Command::new(shell)
             .env_clear()
             .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
             .arg("-c")

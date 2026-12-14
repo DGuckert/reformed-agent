@@ -857,7 +857,7 @@ impl ToolHandler for ProcessHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::TEST_ENV_LOCK;
+    use crate::test_env::lock_env;
     use hermes_core::AgentError;
 
     struct EnvGuard {
@@ -1120,7 +1120,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_execute() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1131,7 +1131,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_records_verification_evidence_when_enabled_in_tests() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let tmp = tempfile::tempdir().unwrap();
@@ -1171,7 +1171,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_surfaces_backend_stdout_as_user_visible_output() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1184,7 +1184,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_uses_registered_task_cwd_when_workdir_omitted() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "ssh");
         let _terminal_cwd = EnvGuard::set("TERMINAL_CWD", "/remote/env");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
@@ -1208,7 +1208,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn terminal_reports_the_fallback_for_a_deleted_session_directory() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1246,7 +1246,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_uses_non_local_terminal_cwd_without_host_validation() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "ssh");
         let _terminal_cwd = EnvGuard::set("TERMINAL_CWD", "/remote/worktree");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
@@ -1264,7 +1264,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_does_not_apply_terminal_cwd_for_local_backend() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "local");
         let _terminal_cwd = EnvGuard::set("TERMINAL_CWD", "/host/worktree");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
@@ -1282,7 +1282,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_task_cwds_are_isolated_by_task_id() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "local");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
@@ -1318,7 +1318,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_explicit_workdir_wins_over_task_cwd() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "ssh");
         let _terminal_cwd = EnvGuard::set("TERMINAL_CWD", "/remote/worktree");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
@@ -1342,7 +1342,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_rejects_foreground_timeout_above_cap() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _max = EnvGuard::remove("TERMINAL_MAX_FOREGROUND_TIMEOUT");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
@@ -1359,7 +1359,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_allows_background_timeout_above_cap() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _max = EnvGuard::remove("TERMINAL_MAX_FOREGROUND_TIMEOUT");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
@@ -1377,7 +1377,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_rejects_shell_background_wrappers_in_foreground() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1404,7 +1404,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_rejects_long_lived_server_foreground() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1418,7 +1418,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_allows_help_variant_for_server_command() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1430,7 +1430,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_execute_with_stdin_data() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1442,7 +1442,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_denies_confirmation_without_consent() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1457,7 +1457,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_yolo_bypasses_recoverable_confirmation() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::set("HERMES_YOLO_MODE", "1");
         let _interactive = EnvGuard::remove("HERMES_INTERACTIVE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
@@ -1475,7 +1475,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_yolo_does_not_bypass_hardline() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::set("HERMES_YOLO_MODE", "1");
         let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
@@ -1487,7 +1487,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_session_yolo_bypasses_recoverable_confirmation() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let _session = EnvGuard::set("HERMES_SESSION_KEY", "terminal-session-yolo");
@@ -1675,7 +1675,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_nonzero_exit_code_is_output_not_tool_failure() {
-        let _env_lock = TEST_ENV_LOCK.lock().expect("test env lock");
+        let _env_lock = lock_env();
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(Arc::new(NonzeroExitBackend));
 
@@ -1763,7 +1763,7 @@ mod tests {
             }
         });
 
-        let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = lock_env();
         let _outer = EnvGuard::set("HERMES_TERMINAL_TEST_VAR", "one");
         {
             let _inner = EnvGuard::set("HERMES_TERMINAL_TEST_VAR", "two");

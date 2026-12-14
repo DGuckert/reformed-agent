@@ -360,20 +360,13 @@ impl Gateway {
         if matches!(result, GatewayCommandResult::Unknown(_)) {
             match self.resolve_skill_slash_command(command_text) {
                 Ok(Some(message)) => {
-                    if let Some(command_name) = Self::extract_command_name(command_text) {
-                        self.emit_hook_event(
-                            &format!("command:{}", command_name),
-                            serde_json::json!({
-                                "platform": incoming.platform,
-                                "chat_id": incoming.chat_id,
-                                "user_id": incoming.user_id,
-                                "session_id": session_key,
-                                "command": command_name,
-                                "kind": "skill"
-                            }),
-                        )
-                        .await;
-                    }
+                    self.emit_slash_command_hook(
+                        incoming,
+                        session_key,
+                        command_text,
+                        Some("skill"),
+                    )
+                    .await;
                     return Ok(SlashCommandOutcome::ForwardToAgent { message });
                 }
                 Ok(None) => {}
@@ -390,19 +383,8 @@ impl Gateway {
             }
         }
         if !matches!(result, GatewayCommandResult::Unknown(_)) {
-            if let Some(command_name) = Self::extract_command_name(command_text) {
-                self.emit_hook_event(
-                    &format!("command:{}", command_name),
-                    serde_json::json!({
-                        "platform": incoming.platform,
-                        "chat_id": incoming.chat_id,
-                        "user_id": incoming.user_id,
-                        "session_id": session_key,
-                        "command": command_name
-                    }),
-                )
+            self.emit_slash_command_hook(incoming, session_key, command_text, None)
                 .await;
-            }
         }
         if let GatewayCommandResult::ForwardPrompt { prompt } = result {
             return Ok(SlashCommandOutcome::ForwardToAgent { message: prompt });
@@ -416,16 +398,10 @@ impl Gateway {
                 .resolve_command_approval(incoming, session_key, generation, choice, resolve_all)
                 .await;
         }
-        let handled = self
+        let _ = self
             .apply_command_result(incoming, session_key, result, browser, generation)
             .await?;
-        Ok(if handled {
-            SlashCommandOutcome::Handled
-        } else {
-            SlashCommandOutcome::ForwardToAgent {
-                message: command_text.to_string(),
-            }
-        })
+        Ok(SlashCommandOutcome::Handled)
     }
 
     fn approval_rejection_reply(
@@ -567,10 +543,7 @@ impl Gateway {
             .map(|warning| format!("⚠️ {warning}"))
     }
 
-    fn persist_gateway_default_model_to_config(
-        &self,
-        model: &str,
-    ) -> Result<Option<PathBuf>, String> {
+    async fn persist_gateway_default_model_to_config(&self, model: &str) -> String {
         let Some(path) = self
             .config
             .model_switch_config_path
@@ -578,14 +551,35 @@ impl Gateway {
             .map(str::trim)
             .filter(|path| !path.is_empty())
         else {
-            return Ok(None);
+            *self.default_model.write().await = Some(model.to_owned());
+            return "Saved as the gateway default for this process; no config path was configured."
+                .to_string();
         };
+        // The writer owns its place in the queue even if the requesting session
+        // disconnects. Other sessions can read the last default during disk I/O.
+        let permit = Arc::clone(&self.model_writer).lock_owned().await;
+        let default_model = Arc::clone(&self.default_model);
         let path = PathBuf::from(path);
-        let mut disk = load_user_config_file(&path)
-            .map_err(|err| format!("load {}: {err}", path.display()))?;
-        disk.model = Some(model.to_string());
-        save_config_yaml(&path, &disk).map_err(|err| format!("save {}: {err}", path.display()))?;
-        Ok(Some(path))
+        let model = model.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let note = match hermes_config::persist_model_selection(&path, &model) {
+                Ok(_) => format!("Saved to {}.", path.display()),
+                // Keep the existing process-only fallback on a file or syntax error.
+                // Never send the underlying error, which can quote profile values.
+                Err(hermes_config::ConfigError::ParseError(_)) => {
+                    warn!("Cannot read or save the gateway default model");
+                    "⚠️ Config save failed. The switch remains active for this gateway process.".into()
+                }
+                Err(_) => {
+                    return "⚠️ Config save failed. Session only. Check managed settings and concurrent edits.".into();
+                }
+            };
+            *default_model.blocking_write() = Some(model);
+            note
+        })
+        .await
+        .unwrap_or_else(|_| "⚠️ Config save failed. The configuration writer stopped.".into())
     }
 
     async fn apply_model_switch_command(
@@ -620,20 +614,7 @@ impl Gateway {
         }
 
         if persist {
-            *self.default_model.write().await = Some(request.model.clone());
-            match self.persist_gateway_default_model_to_config(&request.model) {
-                Ok(Some(path)) => lines.push(format!("Saved to {}.", path.display())),
-                Ok(None) => lines.push(
-                    "Saved as the gateway default for this process; no config path was configured."
-                        .to_string(),
-                ),
-                Err(err) => {
-                    warn!(error = %err, "Failed to persist gateway model switch");
-                    lines.push(format!(
-                        "⚠️ Config save failed: {err}. The switch remains active for this gateway process."
-                    ));
-                }
-            }
+            lines.push(self.persist_gateway_default_model_to_config(&request.model).await);
         } else {
             lines.push("Session only. Use `/model <name> --global` to persist.".to_string());
         }
@@ -678,6 +659,29 @@ impl Gateway {
                 }
                 reply
             }
+        }
+    }
+
+    async fn emit_slash_command_hook(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+        command_text: &str,
+        kind: Option<&str>,
+    ) {
+        if let Some(command_name) = Self::extract_command_name(command_text) {
+            let mut payload = serde_json::json!({
+                "platform": incoming.platform,
+                "chat_id": incoming.chat_id,
+                "user_id": incoming.user_id,
+                "session_id": session_key,
+                "command": command_name
+            });
+            if let Some(kind) = kind {
+                payload["kind"] = serde_json::json!(kind);
+            }
+            self.emit_hook_event(&format!("command:{}", command_name), payload)
+                .await;
         }
     }
 

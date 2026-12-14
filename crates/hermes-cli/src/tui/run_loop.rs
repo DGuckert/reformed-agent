@@ -39,6 +39,37 @@ pub(crate) fn draw_slash_command_frame(
     Ok(key)
 }
 
+#[cfg(unix)]
+async fn wait_for_unix_signal(
+    sigint: std::io::Result<tokio::signal::unix::Signal>,
+    sigterm: std::io::Result<tokio::signal::unix::Signal>,
+    sighup: std::io::Result<tokio::signal::unix::Signal>,
+) {
+    if let (Ok(mut sigint), Ok(mut sigterm), Ok(mut sighup)) = (sigint, sigterm, sighup) {
+        tokio::select! {
+            _ = sigint.recv() => {}
+            _ = sigterm.recv() => {}
+            _ = sighup.recv() => {}
+        }
+    }
+}
+
+async fn shutdown_event() -> TerminalEvent {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        wait_for_unix_signal(
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        )
+        .await;
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+    TerminalEvent::Shutdown
+}
+
 /// Run the interactive TUI with the given App.
 ///
 /// This is the main entry point for the interactive TUI mode.
@@ -78,26 +109,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     // Spawn OS signal bridge so terminal close / signal-driven shutdowns
     // unwind the TUI and return control cleanly.
     let signal_task = tokio::spawn(async move {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{signal, SignalKind};
-            if let (Ok(mut sigint), Ok(mut sigterm), Ok(mut sighup)) = (
-                signal(SignalKind::interrupt()),
-                signal(SignalKind::terminate()),
-                signal(SignalKind::hangup()),
-            ) {
-                tokio::select! {
-                    _ = sigint.recv() => {}
-                    _ = sigterm.recv() => {}
-                    _ = sighup.recv() => {}
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
-        let _ = signal_sender.send(TerminalEvent::Shutdown);
+        let _ = signal_sender.send(shutdown_event().await);
     });
 
     let mut frame_tick = tokio::time::interval(Duration::from_millis(60));
@@ -145,30 +157,20 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         continue;
                     }
                     TerminalEvent::Key(key) => {
-                        // Ctrl+C cancels the active turn before restoring the terminal.
-                        if is_ctrl_c(&key) {
-                            finish_tui_quit(&mut app, &mut state, &mut active_agent_task, "ctrl_c")
-                                .await;
-                            break 'main_loop;
-                        }
-
-                        if state.modal_active() {
+                        let ctrl_c = is_ctrl_c(&key);
+                        if !ctrl_c && state.modal_active() {
                             let action = state.handle_modal_key(key);
                             dispatch_modal_action(action, &mut app, &mut state).await?;
                             needs_redraw = true;
                             continue;
                         }
-
                         let input_before_key = state.input.clone();
-                        let should_quit = maybe_finish_tui_quit(
-                            state.handle_key(key, &mut app),
-                            &mut app,
-                            &mut state,
-                            &mut active_agent_task,
-                            "tui_quit",
-                        )
-                        .await;
-                        if should_quit {
+                        let quit_reason = if ctrl_c {
+                            Some("ctrl_c")
+                        } else {
+                            state.handle_key(key, &mut app).then_some("tui_quit")
+                        };
+                        if maybe_finish_tui_quit(quit_reason, &mut app, &mut state, &mut active_agent_task).await {
                             break 'main_loop;
                         }
                         let input_changed_by_key = state.input != input_before_key;
@@ -393,15 +395,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     app.interrupt_controller.interrupt(None);
     abort_and_join_task(&mut active_agent_task).await;
     app.discard_current_session_if_empty();
-    if let Some(summary) = app.tool_registry.disk_cleanup_session_end() {
-        tracing::debug!(
-            deleted = summary.deleted,
-            empty_dirs = summary.empty_dirs,
-            freed = summary.freed,
-            errors = summary.errors.len(),
-            "Rust disk-cleanup session-end quick pass completed"
-        );
-    }
+    log_disk_cleanup_session_end(app.tool_registry.disk_cleanup_session_end());
     event_shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = event_thread.is_finished().then(|| event_thread.join());
     signal_task.abort();
@@ -412,6 +406,21 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         .map_err(|e| AgentError::Config(e.to_string()))?;
 
     Ok(())
+}
+
+fn log_disk_cleanup_session_end(
+    summary: Option<hermes_tools::tools::disk_cleanup::CleanupSummary>,
+) {
+    if let Some(summary) = summary {
+        let errors = summary.errors.len();
+        tracing::debug!(
+            deleted = summary.deleted,
+            empty_dirs = summary.empty_dirs,
+            freed = summary.freed,
+            errors,
+            "Rust disk-cleanup session-end quick pass completed"
+        );
+    }
 }
 
 async fn finish_tui_quit(
@@ -429,16 +438,15 @@ async fn finish_tui_quit(
 }
 
 async fn maybe_finish_tui_quit(
-    should_quit: bool,
+    reason: Option<&str>,
     app: &mut App,
     state: &mut TuiState,
     active_agent_task: &mut Option<JoinHandle<()>>,
-    reason: &str,
 ) -> bool {
-    if should_quit {
+    if let Some(reason) = reason {
         finish_tui_quit(app, state, active_agent_task, reason).await;
     }
-    should_quit
+    reason.is_some()
 }
 
 async fn dispatch_modal_action(

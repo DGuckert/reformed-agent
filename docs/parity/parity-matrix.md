@@ -1,10 +1,10 @@
 # Parity Matrix
 
-Generated: `2026-12-06T20:53:02.881574+00:00`
+Generated: `2026-12-14T02:41:33.545842+00:00`
 
 ## Scope
 
-- Local ref: `HEAD` (`6308a77b0a25b66bbc9a7bc09708a339d3dc190c`)
+- Local ref: `HEAD` (`acc4c58c66a21387ff482445336183fdb7d95dbd`)
 - Upstream ref: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 - Merge base: `none (history divergence)`
 
@@ -13,17 +13,17 @@ Generated: `2026-12-06T20:53:02.881574+00:00`
 | Metric | Value |
 | --- | ---: |
 | Commits behind local (`upstream` ancestry only) | 1 |
-| Commits ahead local (`local` ancestry only) | 2379 |
+| Commits ahead local (`local` ancestry only) | 2516 |
 | Upstream commits missing by patch-id (`git cherry local upstream`, `+`) | 1 |
 | Upstream commits represented by patch-id (`git cherry local upstream`, `-`) | 0 |
-| Local commits unique by patch-id (`git cherry upstream local`, `+`) | 2098 |
-| Files only in upstream tree | 26785 |
-| Files only in local tree | 2671 |
+| Local commits unique by patch-id (`git cherry upstream local`, `+`) | 2247 |
+| Files only in upstream tree | 26782 |
+| Files only in local tree | 3090 |
 | Shared files identical content | 542 |
-| Shared files different content | 1074 |
-| Total files changed (`local` vs `upstream`) | 30284 |
-| Insertions (`local` vs `upstream`) | 4963810 |
-| Deletions (`local` vs `upstream`) | 1083055 |
+| Shared files different content | 1077 |
+| Total files changed (`local` vs `upstream`) | 30703 |
+| Insertions (`local` vs `upstream`) | 4963746 |
+| Deletions (`local` vs `upstream`) | 1250420 |
 
 ## Top 40 upstream-only buckets
 
@@ -108,63 +108,63 @@ Generated: `2026-12-06T20:53:02.881574+00:00`
 | `optional-skills/web-development` | 4 |
 | `plugins/disk-cleanup` | 4 |
 | `website/src` | 4 |
+| `.github/ISSUE_TEMPLATE` | 3 |
 | `plugins/kanban` | 3 |
 | `plugins/video_gen` | 3 |
 | `skills/autonomous-ai-agents` | 3 |
 | `skills/media` | 3 |
 | `website/i18n` | 3 |
-| `optional-skills/payments` | 2 |
 
 ## Top 40 local-only buckets
 
 | Bucket | Files |
 | --- | ---: |
-| `crates/hermes-cli` | 390 |
-| `crates/hermes-parity-tools` | 248 |
-| `crates/hermes-agent` | 183 |
-| `crates/hermes-tools` | 175 |
-| `crates/hermes-gateway` | 156 |
-| `crates/hermes-desktop-gateway` | 151 |
+| `crates/hermes-cli` | 441 |
+| `crates/hermes-parity-tools` | 249 |
+| `crates/hermes-tools` | 245 |
+| `crates/hermes-agent` | 220 |
+| `crates/hermes-desktop-gateway` | 173 |
+| `crates/hermes-gateway` | 172 |
 | `skills/creative` | 144 |
 | `website/docs` | 86 |
-| `crates/hermes-config` | 65 |
+| `crates/hermes-config` | 83 |
+| `crates/reformed-desktop` | 78 |
 | `skills/productivity` | 61 |
 | `skills/research` | 60 |
+| `docs/parity` | 58 |
 | `tests/tools` | 58 |
-| `docs/parity` | 57 |
+| `crates/hermes-core` | 51 |
+| `crates/hermes-skills` | 50 |
 | `skills/mlops` | 45 |
 | `optional-skills/mlops` | 42 |
-| `crates/hermes-intelligence` | 41 |
 | `crates/hermes-upstream-sync` | 41 |
+| `crates/hermes-cron` | 39 |
+| `crates/hermes-environments` | 39 |
+| `crates/hermes-intelligence` | 39 |
 | `crates/hermes-eval` | 34 |
-| `crates/hermes-environments` | 31 |
+| `crates/hermes-mcp` | 33 |
 | `third_party/rustsec-patches` | 28 |
-| `crates/hermes-acp` | 26 |
-| `crates/hermes-core` | 26 |
-| `crates/reformed-desktop` | 23 |
-| `crates/hermes-cron` | 22 |
+| `crates/hermes-acp` | 27 |
+| `crates/hermes-http` | 26 |
 | `crates/hermes-parity-tests` | 20 |
-| `crates/hermes-mcp` | 19 |
 | `plugins/google_meet` | 18 |
+| `crates/hermes-provider-runtime` | 17 |
 | `crates/hermes-source-parity-tests` | 16 |
 | `skills/github` | 16 |
-| `crates/hermes-http` | 15 |
 | `plugins/memory` | 15 |
-| `crates/hermes-skills` | 13 |
+| `crates/hermes-auth` | 13 |
 | `ui-tui/src` | 13 |
+| `.github/workflows` | 12 |
+| `crates/hermes-app-runtime` | 11 |
 | `optional-skills/creative` | 11 |
 | `tests/plugins` | 11 |
 | `tests/run_agent` | 11 |
-| `.github/workflows` | 10 |
-| `crates/hermes-auth` | 10 |
-| `tests/gateway` | 10 |
-| `plugins/teams_pipeline` | 9 |
 
 ## Workstream Routing
 
 | Workstream | Issue | Name | Upstream-only | Shared-different | Risk | Effort |
 | --- | ---: | --- | ---: | ---: | --- | --- |
-| `WS8` | #12 | Compatibility and divergence policy | 14552 | 15 | critical | XL |
+| `WS8` | #12 | Compatibility and divergence policy | 14549 | 18 | critical | XL |
 | `WS6` | #10 | Tests and CI parity | 9450 | 289 | critical | XL |
 | `WS5` | #9 | UX parity | 1163 | 436 | critical | XL |
 | `WS4` | #8 | Skills parity | 565 | 235 | high | XL |
@@ -176,7 +176,7 @@ Generated: `2026-12-06T20:53:02.881574+00:00`
 
 - Upstream missing by patch-id: `1`
 - Upstream represented by patch-id: `0`
-- Local unique by patch-id: `2098`
+- Local unique by patch-id: `2247`
 - Intentional divergence tracked items: `27` (covered files: `2806`)
 - Merge base is absent; patch-id mapping is used as primary commit equivalence signal.
 

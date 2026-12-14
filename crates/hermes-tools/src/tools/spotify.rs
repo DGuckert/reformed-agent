@@ -313,10 +313,8 @@ async fn handle_playback(backend: &dyn SpotifyBackend, params: Value) -> Result<
             let mut body = Map::new();
             if let Some(context_uri) = optional_string(&params, "context_uri") {
                 let context_type = infer_context_type(&context_uri);
-                body.insert(
-                    "context_uri".into(),
-                    Value::String(normalize_spotify_uri(&context_uri, context_type)?),
-                );
+                let normalized = normalize_spotify_uri(&context_uri, context_type)?;
+                body.insert("context_uri".into(), Value::String(normalized));
             }
             if params.get("uris").is_some() {
                 let uris = normalize_spotify_uris(as_list(params.get("uris")), Some("track"))?;
@@ -646,10 +644,8 @@ async fn handle_playlists(backend: &dyn SpotifyBackend, params: Value) -> Result
                 Value::Array(uris.into_iter().map(Value::String).collect()),
             );
             if params.get("position").is_some() {
-                body.insert(
-                    "position".into(),
-                    Value::Number(Number::from(required_i64(&params, "position")?)),
-                );
+                let position = required_i64(&params, "position")?;
+                body.insert("position".into(), Value::Number(Number::from(position)));
             }
             backend
                 .call(
@@ -1442,13 +1438,23 @@ mod tests {
                 "{params}: {err:?}"
             );
         }
-        // Also cover valid context_uri and position branches.
+        // Also cover valid context_uri and position branches (both present and omitted).
         assert!(SpotifyHandler::new(SpotifyTool::Playback, backend.clone())
             .execute(json!({"action": "play", "context_uri": "spotify:album:123"}))
             .await
             .is_ok());
-        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend)
+        assert!(SpotifyHandler::new(SpotifyTool::Playback, backend.clone())
+            .execute(json!({"action": "play"}))
+            .await
+            .is_ok());
+        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend.clone())
             .execute(json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"], "position": 0}))
+            .await
+            .is_ok());
+        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend)
+            .execute(
+                json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"]})
+            )
             .await
             .is_ok());
     }

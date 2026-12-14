@@ -239,3 +239,49 @@ fn clean_title(title: &str) -> Result<String, RpcError> {
     }
     Ok(cleaned)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Conn;
+
+    #[tokio::test]
+    async fn status_and_session_id_reject_missing_null_and_non_string_session_ids() {
+        let chat = Arc::new(Chat::new(hermes_config::GatewayConfig::default()));
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+
+        for params in [
+            Map::new(),
+            serde_json::from_value::<Map<String, Value>>(json!({"session_id": null})).unwrap(),
+        ] {
+            let err = status(Request {
+                chat: Arc::clone(&chat),
+                conn: conn.clone(),
+                params,
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(err.0, SESSION_NOT_FOUND);
+        }
+        let non_string =
+            serde_json::from_value::<Map<String, Value>>(json!({"session_id": 42})).unwrap();
+        let err = status(Request {
+            chat,
+            conn,
+            params: non_string.clone(),
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, INVALID_PARAMS);
+
+        for params in [
+            Map::new(),
+            serde_json::from_value::<Map<String, Value>>(json!({"session_id": null})).unwrap(),
+            serde_json::from_value::<Map<String, Value>>(json!({"session_id": ""})).unwrap(),
+        ] {
+            assert_eq!(session_id(&params).unwrap_err().0, SESSION_ID_REQUIRED);
+        }
+        assert_eq!(session_id(&non_string).unwrap_err().0, INVALID_PARAMS);
+    }
+}

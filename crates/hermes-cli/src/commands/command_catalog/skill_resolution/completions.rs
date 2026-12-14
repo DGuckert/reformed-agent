@@ -366,6 +366,10 @@ fn inferred_subcommands_from_description(cmd: &str) -> Vec<String> {
     let Some((_, desc)) = SLASH_COMMANDS.iter().find(|(name, _)| *name == cmd) else {
         return Vec::new();
     };
+    inferred_subcommands_from_text(cmd, desc)
+}
+
+fn inferred_subcommands_from_text(cmd: &str, desc: &str) -> Vec<String> {
     let mut segments: Vec<String> = Vec::new();
     let mut in_tick = false;
     let mut buf = String::new();

@@ -4,6 +4,50 @@ use std::os::windows::io::OwnedHandle;
 use super::*;
 
 #[test]
+fn profile_sync_retries_failed_parents_and_stops_at_the_windows_profile() {
+    let home = Path::new(r"C:\Users\Fixture");
+    let app = home.join("AppData");
+    let state = app.join("Fictional green session");
+    let skills = state.join("skills");
+    for existing in [&app, &state, &skills] {
+        for _ in 0..2 {
+            let err = sync_from_profile(existing, Some(home.into()), |dir| {
+                assert_eq!(dir, home);
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+    }
+    let mut visited = Vec::new();
+    assert!(sync_from_profile(&skills, Some(home.into()), |dir| {
+        visited.push(dir.to_owned());
+        Ok(())
+    })
+    .unwrap());
+    assert_eq!(visited, [home, &app, &state]);
+    let err = sync_from_profile(&skills, Some(home.into()), |dir| {
+        if dir == state {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn profile_sync_never_treats_another_profile_or_a_drive_root_as_its_base() {
+    let home = Path::new(r"C:\Users\Fixture");
+    let other = Path::new(r"C:\Users\Fixture2\skills");
+    let unexpected = |_: &Path| -> std::io::Result<()> { panic!("outside the profile") };
+    assert!(!sync_from_profile(home, None, unexpected).unwrap());
+    assert!(!sync_from_profile(other, Some(home.into()), unexpected).unwrap());
+    assert!(!sync_from_profile(other, Some(PathBuf::from(r"C:\")), unexpected).unwrap());
+    assert!(sync_from_profile(home, Some(home.into()), unexpected).unwrap());
+}
+
+#[test]
 fn covers_windows_proposal_fs_error_paths() {
     let base = tempfile::tempdir().unwrap();
     let reg_file = base.path().join("reg.txt");

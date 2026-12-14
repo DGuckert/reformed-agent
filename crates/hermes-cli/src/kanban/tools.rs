@@ -274,15 +274,21 @@ struct KanbanTool {
     ctx: Arc<KanbanToolContext>,
 }
 
+fn map_kanban_join_result(
+    tool: Tool,
+    joined: Result<Result<String, ToolError>, tokio::task::JoinError>,
+) -> Result<String, ToolError> {
+    joined.map_err(|e| ToolError::ExecutionFailed(format!("{} failed: {e}", tool.name())))?
+}
+
 #[async_trait]
 impl ToolHandler for KanbanTool {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
         // Read before leaving this task: the mark does not follow spawn_blocking.
         let depth = hermes_core::traits::tool_call_delegate_depth();
         let (tool, ctx) = (self.tool, Arc::clone(&self.ctx));
-        tokio::task::spawn_blocking(move || run(tool, &ctx, depth, &params))
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("{} failed: {e}", tool.name())))?
+        let joined = tokio::task::spawn_blocking(move || run(tool, &ctx, depth, &params)).await;
+        map_kanban_join_result(tool, joined)
     }
 
     fn schema(&self) -> ToolSchema {

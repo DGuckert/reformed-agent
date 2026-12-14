@@ -219,6 +219,12 @@ fn initialize_reads_env_and_seeds_soul() {
         set_env("RETAINDB_PROJECT", None);
         p1.initialize("sess-a", home_a.to_str().expect("utf8"));
         p2.initialize("sess-b", home_b.to_str().expect("utf8"));
+
+        let stale = plugin_with(state_at(&server_base, tmp.path()));
+        stale.initialize_with_client("failed", home_b.to_str().expect("utf8"), || {
+            Err("fixture client build failed".into())
+        });
+        assert!(stale.state.lock().unwrap().is_none());
     }
 
     assert!(p0.state.lock().unwrap().is_none());

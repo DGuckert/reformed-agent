@@ -491,3 +491,99 @@ fn walk_win_handle(
 #[cfg(test)]
 #[path = "admission_fs_win_tests.rs"]
 mod win_edge_tests;
+
+#[cfg(test)]
+mod win_coverage_tests {
+    use super::*;
+
+    #[repr(align(8))]
+    struct AlignedBuf([u8; 160]);
+
+    #[test]
+    fn open_root_dir_handle_rejects_regular_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_path = tmp.path().join("regular.txt");
+        std::fs::write(&file_path, "x").unwrap();
+        assert!(matches!(
+            open_root_dir_handle(&file_path),
+            Err(AdmissionError::UnsafeFile(_))
+        ));
+    }
+
+    #[test]
+    fn enumerate_handle_entries_fails_on_non_directory_handle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_path = tmp.path().join("not_dir.txt");
+        std::fs::write(&file_path, "x").unwrap();
+        let file = File::open(&file_path).unwrap();
+        let mut budget = WalkBudget::default();
+        assert!(matches!(
+            enumerate_handle_entries_bounded(&file, &mut budget),
+            Err(AdmissionError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn parse_dir_info_buffer_rejects_malformed_headers_names_and_offsets() {
+        let mut budget = WalkBudget::default();
+        let mut out = Vec::new();
+
+        assert!(matches!(
+            parse_dir_info_buffer(&[0u8; 8], &mut budget, &mut out),
+            Err(AdmissionError::Io(_))
+        ));
+
+        let zero_name = AlignedBuf([0u8; 160]);
+        assert!(matches!(
+            parse_dir_info_buffer(&zero_name.0, &mut budget, &mut out),
+            Err(AdmissionError::Io(_))
+        ));
+
+        let mut bad_next = AlignedBuf([0u8; 160]);
+        bad_next.0[0..4].copy_from_slice(&8u32.to_le_bytes());
+        bad_next.0[60..64].copy_from_slice(&2u32.to_le_bytes());
+        bad_next.0[68..70].copy_from_slice(&(b'a' as u16).to_le_bytes());
+        assert!(matches!(
+            parse_dir_info_buffer(&bad_next.0, &mut budget, &mut out),
+            Err(AdmissionError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn walk_win_handle_rejects_reparse_point_and_file_count_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        let skill = tmp.path().join("skill");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&skill).unwrap();
+        let link = skill.join("junc");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let skill_dir = open_root_dir_handle(&skill).unwrap();
+        let mut budget = WalkBudget::default();
+        let mut out = BTreeMap::new();
+        assert!(matches!(
+            walk_win_handle(&skill_dir, "", 0, &mut budget, &mut out),
+            Err(AdmissionError::UnsafeFile(_))
+        ));
+
+        let budget_dir_path = tmp.path().join("budget_skill");
+        std::fs::create_dir_all(&budget_dir_path).unwrap();
+        std::fs::write(budget_dir_path.join("overflow.txt"), "x").unwrap();
+        let budget_dir = open_root_dir_handle(&budget_dir_path).unwrap();
+        let mut full_out: BTreeMap<String, Vec<u8>> = (0..MAX_SKILL_FILE_COUNT)
+            .map(|i| (format!("f{i}"), Vec::new()))
+            .collect();
+        let mut budget = WalkBudget::default();
+        assert!(matches!(
+            walk_win_handle(&budget_dir, "", 0, &mut budget, &mut full_out),
+            Err(AdmissionError::BudgetExceeded(_))
+        ));
+    }
+}

@@ -521,3 +521,13 @@ async fn quorum_contract_skips_blank_file_and_persist_maps_write_error() {
         );
     }
 }
+
+#[test]
+fn first_non_empty_contract_returns_none_when_no_candidate_has_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let blank = dir.path().join("blank.md");
+    std::fs::write(&blank, "  \n\t ").unwrap();
+    let missing = dir.path().join("missing.md");
+    assert_eq!(App::first_non_empty_contract(vec![missing, blank]), None);
+    assert_eq!(App::first_non_empty_contract(Vec::new()), None);
+}

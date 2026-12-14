@@ -324,10 +324,7 @@ pub fn restore_checkpoint(
                 if let Some(parent) = abs.parent().filter(|p| p.exists()) {
                     cleanup_staged_temp(parent, &rel)?;
                 }
-                if require_regular_if_exists(&abs, &rel)? {
-                    std::fs::remove_file(&abs)?;
-                    abs.parent().map_or(Ok(()), sync_dir_durable)?;
-                }
+                remove_regular_if_exists(&abs, &rel)?;
                 restored.push(rel);
             }
         }
@@ -521,13 +518,18 @@ pub fn rollback_pending_checkpoint(
                 restored.push(rel);
             }
             None => {
-                if require_regular_if_exists(&abs, &rel)? {
-                    std::fs::remove_file(&abs)?;
-                    abs.parent().map_or(Ok(()), sync_dir_durable)?;
-                }
+                remove_regular_if_exists(&abs, &rel)?;
                 restored.push(rel);
             }
         }
     }
     Ok(restored)
+}
+
+pub(super) fn remove_regular_if_exists(abs: &Path, rel: &str) -> Result<(), CheckpointError> {
+    if require_regular_if_exists(abs, rel)? {
+        std::fs::remove_file(abs)?;
+        abs.parent().map_or(Ok(()), sync_dir_durable)?;
+    }
+    Ok(())
 }

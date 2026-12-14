@@ -108,6 +108,12 @@ impl AgentLoop {
         if self.tool_registry.get(&tc.function.name).is_some() {
             return false;
         }
+        let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
+        if self.tool_registry.get(canonical).is_some() {
+            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tc.function.name = canonical.to_string();
+            return true;
+        }
         let names = self.tool_registry.names();
         let target = tc.function.name.to_lowercase();
 
@@ -866,6 +872,8 @@ impl AgentLoop {
         tool_schemas: &[ToolSchema],
         contextlattice_connect_intent: bool,
         parent_budget_remaining_usd: Option<f64>,
+        parent_prompt_tokens: Option<u64>,
+        compaction_room_chars: usize,
         tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
     ) -> Vec<ToolResult> {
         let mut join_set = JoinSet::new();
@@ -971,6 +979,12 @@ impl AgentLoop {
                 );
                 orchestrated.push(ToolResult::ok(&tc.id, output));
             }
+            orch.budget_results(
+                &mut orchestrated,
+                tool_schemas,
+                parent_prompt_tokens,
+                compaction_room_chars,
+            );
         }
 
         let record_join =

@@ -859,6 +859,17 @@ async fn create_tool_saves_a_single_parent_and_the_goal_turn_limit() {
     assert_eq!(saved.goal_max_turns, Some(10000));
 }
 
+#[tokio::test]
+async fn map_kanban_join_result_formats_spawn_blocking_panic() {
+    let joined: Result<Result<String, ToolError>, tokio::task::JoinError> =
+        tokio::task::spawn_blocking(|| panic!("simulated kanban worker panic")).await;
+    let err = map_kanban_join_result(Tool::Create, joined).unwrap_err();
+    assert!(
+        matches!(&err, ToolError::ExecutionFailed(msg) if msg.contains("kanban_create failed:")),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn create_refuses_bad_input_without_a_trace() {
     let fx = fixture();

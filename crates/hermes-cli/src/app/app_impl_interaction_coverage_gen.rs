@@ -360,13 +360,20 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         .mount(&server)
         .await;
 
+    let _tracing = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::io::sink)
+            .finish(),
+    );
+
     let home = hermes_home_dir();
     std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "0");
     std::env::set_var("HERMES_FORCE_RUNTIME_AUTH_REFRESH", "1");
     std::fs::write(
         home.join("config.yaml"),
         format!(
-            "model: ollama-local:synth-model\nstreaming:\n  enabled: false\nllm_providers:\n  ollama-local:\n    base_url: {}/v1\n    discover_models: false\n    models: [synth-model]\n",
+            "model: ollama-local:synth-model\nstreaming:\n  enabled: false\nllm_providers:\n  ollama-local:\n    base_url: {}/v1\n    discover_models: false\n    models: [synth-model, 'qwen3:14b', 'llama3.1:8b']\n",
             server.uri()
         ),
     )
@@ -377,12 +384,16 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
     app.set_stream_handle(Some(StreamHandle::from(tx)));
 
     // Block session persistence so apply_agent_result_and_persist logs warning (826 & quorum_fanout:323).
-    std::fs::remove_file(app.state_root.join("sessions.db")).ok();
+    // A live SQLite connection keeps the existing file open on Windows.
+    app.state_root = app.state_root.join("blocked-autosave");
     std::fs::create_dir_all(app.state_root.join("sessions.db")).unwrap();
+    std::fs::write(app.state_root.join("sessions"), b"not-a-directory").unwrap();
 
-    // Pending agent seed dispatched after slash command (97) + forced preflight auth refresh (727-730) + autosave warn (826).
+    // Pending agent seed dispatched after slash command (59 & 97) + forced preflight auth refresh + autosave warn (826).
     app.queue_pending_agent_seed("seeded turn");
     app.handle_input("/help").await.unwrap();
+    app.queue_pending_agent_seed("seeded command turn");
+    app.handle_command("/help").await.unwrap();
 
     // Quorum armed with only 1 distinct model falls back (738).
     let _ = crate::alpha_runtime::set_quorum_policy(
@@ -391,30 +402,53 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         Some(vec!["ollama-local:synth-model".to_string()]),
     )
     .unwrap();
+    app.quorum_armed_once = true;
     app.submit_user_message("single voter fallback")
         .await
         .unwrap();
 
-    // Quorum armed with 2 distinct models runs voters, switches to synthesis model (281), warns on autosave (323), sends done (342), returns Ok(true) (737).
-    std::sync::Arc::make_mut(&mut app.config)
-        .llm_providers
-        .entry("ollama-local".to_string())
-        .or_default()
-        .models = vec![
-        "synth-model".to_string(),
-        "voter-a".to_string(),
-        "voter-b".to_string(),
-    ];
+    // Select two distinct catalogue entries so the resolver keeps both voters.
     let _ = crate::alpha_runtime::set_quorum_policy(
         true,
         Some(2),
         Some(vec![
-            "ollama-local:voter-a".to_string(),
-            "ollama-local:voter-b".to_string(),
+            "ollama-local:qwen3:14b".to_string(),
+            "ollama-local:llama3.1:8b".to_string(),
         ]),
     )
     .unwrap();
+    let assert_voters = |requests: &[wiremock::Request]| {
+        for model in ["qwen3:14b", "llama3.1:8b"] {
+            assert!(
+                requests
+                    .iter()
+                    .filter(|request| request.url.path() == "/v1/chat/completions")
+                    .any(
+                        |request| request.body_json::<serde_json::Value>().unwrap()["model"]
+                            == model
+                    ),
+                "missing quorum request for {model}"
+            );
+        }
+    };
+    let previous = server.received_requests().await.unwrap().len();
+    app.quorum_armed_once = true;
     app.submit_user_message("two voter quorum").await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_voters(&requests[previous..]);
+
+    // Force synthesis model rebuild failure so self.current_model != synthesis_model hits quorum_fanout.rs:281.
+    app.force_model_rebuild_failure_for_test("ollama-local:synth-model");
+    app.quorum_armed_once = true;
+    let synth_switch_err = app
+        .submit_user_message("quorum synthesis switch failure")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(synth_switch_err.contains("test forced rebuild failure for ollama-local:synth-model"));
+    assert_voters(&server.received_requests().await.unwrap()[requests.len()..]);
+    app.fail_model_rebuild_for = None;
+    app.try_switch_model("ollama-local:synth-model").unwrap();
 
     // Empty assistant output from voter hits quorum_fanout.rs:214-215.
     let empty_server = MockServer::start().await;
@@ -437,5 +471,210 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         .or_default()
         .base_url = Some(format!("{}/v1", empty_server.uri()));
     app.try_switch_model("ollama-local:synth-model").unwrap();
-    app.submit_user_message("empty voter quorum").await.unwrap();
+    app.messages.clear();
+    app.quorum_armed_once = true;
+    let empty_err = app
+        .submit_user_message("empty voter quorum")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        empty_err.contains("did not meet success threshold"),
+        "{empty_err}"
+    );
+
+    // HTTP 401 auth error without refreshable OAuth hits app_impl_interaction.rs:887, 933 and quorum_fanout.rs:167-172.
+    let auth_err_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "error": {"message": "unauthorized fixture"}
+        })))
+        .mount(&auth_err_server)
+        .await;
+    std::sync::Arc::make_mut(&mut app.config)
+        .llm_providers
+        .entry("ollama-local".to_string())
+        .or_default()
+        .base_url = Some(format!("{}/v1", auth_err_server.uri()));
+    app.try_switch_model("ollama-local:synth-model").unwrap();
+    app.quorum_armed_once = false;
+    let single_err = app
+        .submit_user_message("auth error turn")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        single_err.contains("401") || single_err.to_lowercase().contains("unauthorized"),
+        "{single_err}"
+    );
+    let single_reqs = auth_err_server.received_requests().await.unwrap().len();
+    assert_eq!(single_reqs, 1);
+    app.quorum_armed_once = true;
+    let quorum_err = app
+        .submit_user_message("quorum auth error turn")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        quorum_err.contains("401") || quorum_err.to_lowercase().contains("unauthorized"),
+        "{quorum_err}"
+    );
+    assert!(auth_err_server.received_requests().await.unwrap().len() > single_reqs);
+
+    // Two consecutive 404 model-not-found errors trigger auto-remediation once, then skip
+    // remediation on the second attempt (app_impl_interaction.rs:938).
+    let not_found_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "error": {"message": "The model `nonexistent-remediation-model` does not exist"}
+        })))
+        .mount(&not_found_server)
+        .await;
+    std::sync::Arc::make_mut(&mut app.config)
+        .llm_providers
+        .insert(
+            "openai".to_string(),
+            hermes_config::LlmProviderConfig {
+                base_url: Some(format!("{}/v1", not_found_server.uri())),
+                api_key: Some("sk-test-remediation".to_string()),
+                request_timeout_seconds: Some(5.0),
+                ..Default::default()
+            },
+        );
+    app.try_switch_model("openai:nonexistent-remediation-model")
+        .unwrap();
+    app.quorum_armed_once = false;
+    let remediation_err = app
+        .submit_user_message("trigger double remediation failure")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(remediation_err.contains("does not exist") || remediation_err.contains("404"));
+    // The provider may retry HTTP requests for one model before the CLI chooses its replacement.
+    let mut attempted_models: Vec<_> = not_found_server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .map(|request| {
+            let body = request.body_json::<serde_json::Value>().unwrap();
+            body["model"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    attempted_models.dedup();
+    let replacement = app.current_model.strip_prefix("openai:").unwrap();
+    assert_ne!(replacement, "nonexistent-remediation-model");
+    assert_eq!(
+        attempted_models,
+        ["nonexistent-remediation-model", replacement]
+    );
+}
+
+#[tokio::test]
+async fn rebuild_panic_recovery_and_autosave_skip_paths() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _lock = crate::test_env_lock::lock_async().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let _env = crate::test_env_lock::EnvGuard::capture(&[
+        "HERMES_HOME",
+        "NO_PROXY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ]);
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        std::env::remove_var(key);
+    }
+    std::env::set_var("HERMES_HOME", tmp.path());
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+
+    // 1. finish_model_switch_rebuild formats panic errors.
+    let panic_err =
+        App::finish_model_switch_rebuild(Err(Box::new("simulated panic")), "custom:test-model")
+            .err()
+            .unwrap();
+    assert!(
+        matches!(&panic_err, AgentError::Config(msg) if msg.contains("model switch rebuild panicked for custom:test-model")),
+        "{panic_err:?}"
+    );
+
+    // 2. apply_narrowed_agent_rebuild clears tool_schemas on panic.
+    let mut app = make_app().await;
+    app.state_root = tmp.path().to_path_buf();
+    app.tool_schemas.push(hermes_core::ToolSchema::new(
+        "dummy_tool",
+        "dummy",
+        hermes_core::JsonSchema::new("object"),
+    ));
+    app.apply_narrowed_agent_rebuild(Err(Box::new("simulated narrow panic")));
+    assert!(app.tool_schemas.is_empty());
+
+    // 3. Cover all branches of `autosave_compressed_continuation_snapshot`:
+    // empty slice, blocked `sessions` file (`Err` + warn), and writable snapshot (`Ok`).
+    app.autosave_compressed_continuation_snapshot(&[]);
+    let blocked_snapshots = tempfile::tempdir().unwrap();
+    std::fs::write(blocked_snapshots.path().join("sessions"), b"not-a-dir").unwrap();
+    app.state_root = blocked_snapshots.path().to_path_buf();
+    let compressed = [vec![hermes_core::Message::user("compressed turn")]];
+    assert!(app
+        .persist_compressed_session_snapshot(&compressed)
+        .is_err());
+    let warn_subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(std::io::sink)
+        .finish();
+    tracing::subscriber::with_default(warn_subscriber, || {
+        app.autosave_compressed_continuation_snapshot(&compressed);
+    });
+    app.state_root = tmp.path().to_path_buf();
+    app.autosave_compressed_continuation_snapshot(&compressed);
+
+    // Also block sessions.db with a directory so run_agent skips DB autosave and continues.
+    let db_path = tmp.path().join("sessions.db");
+    let _ = std::fs::remove_file(&db_path);
+    std::fs::create_dir_all(&db_path).unwrap();
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "cmpl-autosave-skip",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "autosave-model",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "Done without autosave."},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 4, "total_tokens": 8}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let config = Arc::make_mut(&mut app.config);
+    config.streaming.enabled = false;
+    config.llm_providers.insert(
+        "custom".to_string(),
+        hermes_config::LlmProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("fixture-key".to_string()),
+            request_timeout_seconds: Some(5.0),
+            ..Default::default()
+        },
+    );
+    app.try_switch_model("custom:autosave-model").unwrap();
+    app.quorum_armed_once = false;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        app.submit_user_message("run with blocked sessions db"),
+    )
+    .await
+    .expect("submit_user_message timed out")
+    .expect("run_agent should succeed even when autosave is skipped");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }

@@ -1117,14 +1117,14 @@ async fn run_lumio_with_setup(
 fn resolve_cli_cron_owner(
     cfg: &hermes_config::GatewayConfig,
 ) -> Result<hermes_cron::CronJobOwner, AgentError> {
-    let tool_scope = hermes_cron::configured_cron_tool_scope(cfg);
-    if tool_scope.is_empty() {
+    let owner = hermes_cli::runtime_tool_wiring::local_cron_owner(cfg);
+    if owner.tool_scope.is_empty() {
         return Err(AgentError::Config(
             "cron create: no tools are authorised by the current cron platform configuration"
                 .into(),
         ));
     }
-    Ok(hermes_cron::CronJobOwner::local_cli(tool_scope))
+    Ok(owner)
 }
 
 #[cfg(test)]

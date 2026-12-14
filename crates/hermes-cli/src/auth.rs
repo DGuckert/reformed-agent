@@ -347,7 +347,7 @@ fn openai_oauth_discovery_paths(extra_env_vars: &[&str]) -> Vec<PathBuf> {
             }
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::account_home() {
         candidates.push(home.join(".codex").join("auth.json"));
         candidates.push(home.join(".pi").join("agent").join("auth.json"));
     }
@@ -356,7 +356,7 @@ fn openai_oauth_discovery_paths(extra_env_vars: &[&str]) -> Vec<PathBuf> {
 
 fn hermes_auth_store_discovery_paths() -> Vec<PathBuf> {
     let mut candidates = vec![auth_json_path()];
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::account_home() {
         candidates.push(home.join(".hermes").join("auth.json"));
         candidates.push(home.join(".reformed-agent").join("auth.json"));
     }

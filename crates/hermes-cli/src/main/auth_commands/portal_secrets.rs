@@ -601,7 +601,7 @@ where
             if provider == "telegram" {
                 let token = telegram_bot_token_from_env_or_prompt().await?;
                 let cfg_path = hermes_state_root(&cli).join("config.yaml");
-                let mut disk = load_user_config_file(&cfg_path)
+                let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 let tg = disk
                     .platforms
@@ -610,7 +610,7 @@ where
                 tg.token = Some(token);
                 tg.enabled = true;
                 validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-                save_config_yaml(&cfg_path, &disk)
+                edit.save(&disk)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 println!(
                     "Telegram: token saved and platform enabled in {}",
@@ -620,7 +620,7 @@ where
             }
             if is_weixin_provider(&provider) {
                 let cfg_path = hermes_state_root(&cli).join("config.yaml");
-                let mut disk = load_user_config_file(&cfg_path)
+                let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 let qr_preferred = qr
                     || std::env::var("HERMES_WEIXIN_QR_LOGIN")
@@ -696,7 +696,7 @@ where
                 );
                 saved?;
                 validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-                save_config_yaml(&cfg_path, &disk)
+                edit.save(&disk)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 println!(
                     "Weixin: account_id/token saved and platform enabled in {}",
@@ -706,7 +706,7 @@ where
             }
             if provider == "qqbot" {
                 let cfg_path = hermes_state_root(&cli).join("config.yaml");
-                let mut disk = load_user_config_file(&cfg_path)
+                let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 let qr_preferred = qr
                     || std::env::var("HERMES_QQBOT_QR_LOGIN")
@@ -774,7 +774,7 @@ where
                     );
                 }
                 validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-                save_config_yaml(&cfg_path, &disk)
+                edit.save(&disk)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 println!(
                     "QQBot: app_id/client_secret saved and platform enabled in {}",
@@ -784,11 +784,11 @@ where
             }
             if let Some(platform_key) = gateway_platform_provider_key(&provider) {
                 let cfg_path = hermes_state_root(&cli).join("config.yaml");
-                let mut disk = load_user_config_file(&cfg_path)
+                let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 configure_platform_basic_prompts(&mut disk, platform_key).await?;
                 validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-                save_config_yaml(&cfg_path, &disk)
+                edit.save(&disk)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 println!(
                     "{}: config updated and platform enabled in {}",
@@ -996,14 +996,14 @@ where
         "logout" => {
             if provider == "telegram" {
                 let cfg_path = hermes_state_root(&cli).join("config.yaml");
-                let mut disk = load_user_config_file(&cfg_path)
+                let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 if let Some(tg) = disk.platforms.get_mut("telegram") {
                     tg.token = None;
                     tg.enabled = false;
                 }
                 validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-                save_config_yaml(&cfg_path, &disk)
+                edit.save(&disk)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 println!(
                     "Telegram: token cleared and platform disabled in {}",
@@ -1013,14 +1013,14 @@ where
             }
             if is_weixin_provider(&provider) {
                 let cfg_path = hermes_state_root(&cli).join("config.yaml");
-                let mut disk = load_user_config_file(&cfg_path)
+                let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 if let Some(wx) = disk.platforms.get_mut("weixin") {
                     wx.token = None;
                     wx.enabled = false;
                 }
                 validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-                save_config_yaml(&cfg_path, &disk)
+                edit.save(&disk)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 println!(
                     "Weixin: token cleared and platform disabled in {} (account file retained)",
@@ -1030,14 +1030,14 @@ where
             }
             if let Some(platform_key) = gateway_platform_provider_key(&provider) {
                 let cfg_path = hermes_state_root(&cli).join("config.yaml");
-                let mut disk = load_user_config_file(&cfg_path)
+                let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 if let Some(p) = disk.platforms.get_mut(platform_key) {
                     p.enabled = false;
                     p.token = None;
                 }
                 validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-                save_config_yaml(&cfg_path, &disk)
+                edit.save(&disk)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
                 println!(
                     "{}: disabled and token cleared in {}",

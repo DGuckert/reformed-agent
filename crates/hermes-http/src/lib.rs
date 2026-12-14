@@ -166,25 +166,9 @@ impl HttpServerState {
                 let config = config_arc.clone();
                 let agent_tools = agent_tools.clone();
                 Box::pin(async move {
-                    hermes_telemetry::record_llm_request();
-                    let effective_model = resolve_model_for_gateway(
-                        config.model.as_deref().unwrap_or("dynamic"),
-                        &ctx,
-                    );
                     let agent = build_agent_for_gateway_context(config.as_ref(), &ctx, agent_tools);
-                    let result = agent
-                        .run(messages, None)
-                        .await
-                        .map_err(|e| GatewayError::Platform(e.to_string()))?;
-                    ctx.add_session_spent_usd(result.session_cost_usd);
-                    persist_gateway_result(
-                        ctx.home.as_deref().or(config.home_dir.as_deref()),
-                        &ctx.session_key,
-                        &result,
-                        &effective_model,
-                        &ctx.platform,
-                    );
-                    Ok(extract_last_assistant_reply(&result.messages))
+                    let result = agent.run(messages, None).await;
+                    finish_gateway_run(&config, &ctx, &agent, result)
                 })
             }))
             .await;
@@ -194,11 +178,6 @@ impl HttpServerState {
                 let config = config_arc_stream.clone();
                 let agent_tools = agent_tools_stream.clone();
                 Box::pin(async move {
-                    hermes_telemetry::record_llm_request();
-                    let effective_model = resolve_model_for_gateway(
-                        config.model.as_deref().unwrap_or("dynamic"),
-                        &ctx,
-                    );
                     let agent = build_agent_for_gateway_context(config.as_ref(), &ctx, agent_tools);
                     let emit = on_chunk.clone();
                     let ui_state = Arc::new(Mutex::new((false, false))); // (muted, needs_break)
@@ -208,19 +187,8 @@ impl HttpServerState {
                             handle_stream_chunk(chunk, &ui_state_cb, emit.as_ref());
                         });
 
-                    let result = agent
-                        .run_stream(messages, None, Some(stream_cb))
-                        .await
-                        .map_err(|e| GatewayError::Platform(e.to_string()))?;
-                    ctx.add_session_spent_usd(result.session_cost_usd);
-                    persist_gateway_result(
-                        ctx.home.as_deref().or(config.home_dir.as_deref()),
-                        &ctx.session_key,
-                        &result,
-                        &effective_model,
-                        &ctx.platform,
-                    );
-                    Ok(extract_last_assistant_reply(&result.messages))
+                    let result = agent.run_stream(messages, None, Some(stream_cb)).await;
+                    finish_gateway_run(&config, &ctx, &agent, result)
                 })
             }))
             .await;
@@ -459,13 +427,10 @@ async fn health() -> impl IntoResponse {
 }
 
 async fn metrics_prometheus() -> impl IntoResponse {
-    let content_type = format!(
-        "text/plain; version={}; charset=utf-8",
-        env!("CARGO_PKG_VERSION")
-    );
+    let content_type = "text/plain; version=0.0.4; charset=utf-8";
     (
         [(header::CONTENT_TYPE, content_type)],
-        hermes_telemetry::prometheus_text(),
+        hermes_telemetry::http_prometheus_text(),
     )
 }
 
@@ -1072,11 +1037,40 @@ fn build_agent_for_gateway_context(
             FsPath::new(h),
         );
     }
-    let agent =
-        hermes_agent::attach_discovered_memory(AgentLoop::new(agent_config, agent_tools, provider));
+    let agent = AgentLoop::new(agent_config, agent_tools, provider).with_callbacks(
+        hermes_agent::AgentCallbacks {
+            on_step_complete: Some(Box::new(|_| hermes_telemetry::record_llm_request())),
+            ..Default::default()
+        },
+    );
+    let agent = hermes_agent::attach_discovered_memory(agent);
     agent.set_session_spent_usd(ctx.session_spent_usd());
     agent
 }
+
+fn finish_gateway_run(
+    config: &GatewayConfig,
+    ctx: &GatewayRuntimeContext,
+    agent: &AgentLoop,
+    result: Result<hermes_core::AgentResult, AgentError>,
+) -> Result<String, GatewayError> {
+    let result = result.map_err(|e| {
+        hermes_telemetry::record_error();
+        GatewayError::Platform(e.to_string())
+    })?;
+    ctx.add_session_spent_usd(result.session_cost_usd);
+    persist_gateway_result(
+        ctx.home.as_deref().or(config.home_dir.as_deref()),
+        &ctx.session_key,
+        &result,
+        &agent.config.model,
+        &ctx.platform,
+    );
+    Ok(extract_last_assistant_reply(&result.messages))
+}
+
+#[cfg(test)]
+mod gateway_history_tests;
 
 fn extract_last_assistant_reply(messages: &[Message]) -> String {
     // A run the spend cap refused or stopped ends with the guard's note, which

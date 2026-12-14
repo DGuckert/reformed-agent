@@ -148,24 +148,24 @@ async fn resolve_official_skill_source_from_catalog(
     candidate_queries.dedup();
 
     for query in candidate_queries {
-        if let Ok(record) =
-            resolve_registry_index(index_client.get(index_url), &query, Some("official")).await
+        if let Ok(RegistrySkillRecord {
+            install_source: RegistryInstallSource::GitRepo(source),
+            ..
+        }) = resolve_registry_index(index_client.get(index_url), &query, Some("official")).await
         {
-            if let RegistryInstallSource::GitRepo(source) = record.install_source {
-                let mut candidates = official_skill_path_candidates(&source.skill_dir);
-                for c in official_skill_path_candidates(&normalized) {
-                    if !candidates.iter().any(|existing| existing == &c) {
-                        candidates.push(c);
-                    }
+            let mut candidates = official_skill_path_candidates(&source.skill_dir);
+            for c in official_skill_path_candidates(&normalized) {
+                if !candidates.iter().any(|existing| existing == &c) {
+                    candidates.push(c);
                 }
-                for candidate in candidates {
-                    if has_skill_dir(&candidate) {
-                        return Ok(ResolvedSkillSource {
-                            repo: OFFICIAL_SKILLS_REPO.to_string(),
-                            branch: branch.clone(),
-                            skill_dir: candidate,
-                        });
-                    }
+            }
+            for candidate in candidates {
+                if has_skill_dir(&candidate) {
+                    return Ok(ResolvedSkillSource {
+                        repo: OFFICIAL_SKILLS_REPO.to_string(),
+                        branch: branch.clone(),
+                        skill_dir: candidate,
+                    });
                 }
             }
         }
@@ -243,14 +243,13 @@ async fn resolve_skills_sh_source_with(
         });
     }
 
-    if let Ok(resolved) =
-        resolve_registry_index(client.get(index_url), req, Some("skills.sh")).await
+    if let Ok(RegistrySkillRecord {
+        install_source: RegistryInstallSource::GitRepo(source),
+        ..
+    }) = resolve_registry_index(client.get(index_url), req, Some("skills.sh")).await
     {
-        if let RegistryInstallSource::GitRepo(source) = resolved.install_source {
-            let branch =
-                github_default_branch_with_base(client, github_api_base, &source.repo).await?;
-            return Ok(ResolvedSkillSource { branch, ..source });
-        }
+        let branch = github_default_branch_with_base(client, github_api_base, &source.repo).await?;
+        return Ok(ResolvedSkillSource { branch, ..source });
     }
 
     let payload = fetch_skills_sh_search_results(client, search_url, req, 20).await?;

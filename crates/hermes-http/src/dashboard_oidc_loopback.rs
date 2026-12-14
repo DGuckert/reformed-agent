@@ -80,13 +80,15 @@ async fn loopback_exchange(
         challenge,
         URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&form["code_verifier"]))
     );
-    let mut header = jsonwebtoken::Header::new(Algorithm::ES256);
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
     header.kid = Some("fixture".into());
     let token = jsonwebtoken::encode(
         &header,
         &json!({
             "iss": provider.issuer, "sub": "fixture-user", "aud": LOOPBACK_CLIENT,
-            "email": "reader@example.test", "name": "Fixture Reader", "nonce": nonce,
+            "email": "reader@example.test", "email_verified": true,
+            "name": "Fixture Reader", "nonce": nonce,
+            "iat": jiff::Timestamp::now().as_second(),
             "exp": jiff::Timestamp::now().as_second() + 300,
         }),
         &provider.signing_key,

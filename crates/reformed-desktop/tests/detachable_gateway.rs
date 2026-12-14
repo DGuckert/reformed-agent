@@ -282,13 +282,12 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
     let _mode_attached = DesktopApp::build_for_mode(&ctx, None, home.path(), true, true);
     let _mode_owned = DesktopApp::build_for_mode(&ctx, None, home.path(), false, true);
 
-    // Non-Unix LocalSocketProvider returns permanent unsupported error (stops immediately without backoff);
-    // Unix rejects missing socket.
+    // A missing local gateway is retryable on supported platforms.
     let local_err = LocalSocketProvider::new(home.path().to_path_buf())
         .resolve()
         .err()
         .expect("expected error");
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         assert!(local_err.starts_with("permanent: "));
         let perm_clock = Arc::new(FakeClock::new(None));
@@ -302,8 +301,8 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
         });
         assert!(perm_clock.waits.lock().unwrap().is_empty());
     }
-    #[cfg(unix)]
-    assert!(!local_err.is_empty());
+    #[cfg(any(unix, windows))]
+    assert!(!local_err.starts_with("permanent: "));
 
     server.abort();
 }
@@ -410,88 +409,5 @@ fn shared_bridge_reports_restarting_stopped_and_recovers_after_connection_loss()
     server.abort();
 }
 
-#[cfg(unix)]
-#[test]
-fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let not_dir = tmp.path().join("file-home");
-    std::fs::write(&not_dir, b"x").unwrap();
-    assert!(LocalSocketProvider::new(not_dir)
-        .resolve()
-        .err()
-        .expect("expected error")
-        .contains("not a directory"));
-
-    let world = tmp.path().join("world");
-    std::fs::create_dir(&world).unwrap();
-    std::fs::set_permissions(&world, std::fs::Permissions::from_mode(0o777)).unwrap();
-    assert!(LocalSocketProvider::new(world)
-        .resolve()
-        .err()
-        .expect("expected error")
-        .contains("writable by other users"));
-
-    let home = tmp.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let sock_path = home.join("gateway.sock");
-    std::fs::write(&sock_path, b"not-a-socket").unwrap();
-    assert!(LocalSocketProvider::new(home.clone())
-        .resolve()
-        .err()
-        .expect("expected error")
-        .contains("not a local Unix socket"));
-    std::fs::remove_file(&sock_path).unwrap();
-
-    let listener = UnixListener::bind(&sock_path).unwrap();
-    // Overly permissive socket mode (0o666) must be refused before connecting.
-    std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o666)).unwrap();
-    assert!(LocalSocketProvider::new(home.clone())
-        .resolve()
-        .err()
-        .expect("expected error")
-        .contains("not owned exclusively by current user"));
-    std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-
-    let home_link = tmp.path().join("home-link");
-    std::os::unix::fs::symlink(&home, &home_link).unwrap();
-
-    let srv = std::thread::spawn(move || {
-        for _ in 0..4 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
-            let reply = match req["verb"].as_str() {
-                Some("identify") => json!({
-                    "ok": true,
-                    "protocol": 1,
-                    "id": 1,
-                    "result": {
-                        "state": "ready",
-                        "api_origin": "http://127.0.0.1:9123",
-                        "instance_id": "inst-unix",
-                        "hermes_home": "/tmp/unix-home"
-                    }
-                }),
-                Some("session-ticket") => json!({
-                    "ok": true,
-                    "result": { "ticket": "u".repeat(40) }
-                }),
-                _ => json!({"ok": false, "error": "unexpected"}),
-            };
-            writeln!(stream, "{reply}").unwrap();
-        }
-    });
-
-    let target = LocalSocketProvider::new(home).resolve().unwrap();
-    assert_eq!(target.addr.port(), 9123);
-    assert_eq!(target.instance_id.as_deref(), Some("inst-unix"));
-    let via_link = LocalSocketProvider::new(home_link).resolve().unwrap();
-    assert_eq!(via_link.addr.port(), 9123);
-    srv.join().unwrap();
-}
+#[path = "detachable_gateway/local.rs"]
+mod local;

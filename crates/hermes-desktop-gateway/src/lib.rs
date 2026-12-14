@@ -20,10 +20,10 @@
 //! desktop) or an http(s) origin naming this listener. Each refusal happens before any
 //! session is touched.
 //!
-//! Local mode ([`local`], Unix) serves the same routes to the desktop on this machine. There the
+//! Local mode ([`local`], Unix and Windows) serves the same routes on this machine. There the
 //! token path is off: the WebSocket upgrade needs a one-use `interactive` ticket in its `ticket`
 //! query and the messages route a one-use `native-http` ticket in `X-Hermes-Gateway-Ticket`, both
-//! minted on the runtime's private control socket, and any `Origin` refuses the request. The
+//! minted over a private Unix socket or Windows named pipe. Any `Origin` refuses the request. The
 //! desktop's native dial offers its ticket as the `hermes-gateway-ticket.` subprotocol beside
 //! `hermes-gateway-v1` instead, and that connection speaks the canonical wire ([`chat`]'s
 //! `canonical` module).
@@ -53,7 +53,7 @@ mod attach;
 pub mod chat;
 mod children;
 mod config_get;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod local;
 mod private;
 pub mod rpc_authorize;
@@ -131,7 +131,7 @@ enum Auth {
     /// Remote mode: the session token.
     Token(String),
     /// Local mode: one-use tickets from the control socket, and no browser origin.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     Native(Arc<Tickets>),
 }
 
@@ -757,6 +757,7 @@ async fn session(
             "skin": {},
             "change_events": false,
             "replay_epoch": chat.replay_epoch(),
+            "supported_methods": chat::registered_method_names(canonical),
         }},
     });
     if canonical {
@@ -1440,6 +1441,25 @@ mod tests {
             axum::http::HeaderValue::from_bytes(b"\xff").unwrap(),
         );
         assert!(!origin_allowed(&headers, 9119));
+        #[cfg(not(unix))]
+        {
+            let chat = Arc::new(make_chat());
+            let api = Arc::new(webapp::api::Api {
+                chat: Arc::clone(&chat),
+                home: None,
+                profile: "default".to_string(),
+            });
+            let gw = Gateway {
+                auth: Auth::Token(new_token()),
+                port: 9119,
+                chat,
+                api,
+                children: None,
+                child: false,
+                private: None,
+            };
+            assert!(browser_admit(&gw, &headers).is_none());
+        }
 
         // Dropped watch sender keeps Revoke::ended pending.
         let (tx, rx) = tokio::sync::watch::channel(1u64);

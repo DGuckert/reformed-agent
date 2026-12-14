@@ -198,12 +198,19 @@ async fn a_submission_whose_admission_cannot_be_read_is_refused() {
 fn a_prune_that_fails_at_start_up_does_not_stop_the_gateway() {
     let home = tempfile::tempdir().unwrap();
     runtime().block_on(async {
-        let chat = gateway(home.path(), CLOSED);
+        // A closed port can take several retries on Windows. A local 400 finishes
+        // the turn immediately so this test only waits for the admission record.
+        let (api, server) = super::verify_key_tests::spawn_mock_server(
+            axum::Router::new().fallback(|| async { axum::http::StatusCode::BAD_REQUEST }),
+        )
+        .await;
+        let chat = gateway(home.path(), &api);
         let (conn, mut events) = canonical(1);
         let session = create(&chat, &conn).await;
         submit(&chat, &conn, &session, "U0", "s-0").await.unwrap();
         next_event(&mut events, "message.complete").await;
         eventually("the outcome is recorded", || settled(home.path())).await;
+        server.abort();
     });
     sql(
         home.path(),

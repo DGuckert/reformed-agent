@@ -76,7 +76,15 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
         .env(CHILD_TEST, test)
         .args(["--exact", test, "--color", "never"]);
     #[cfg(windows)]
-    for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"] {
+    for key in [
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "SystemDrive",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+    ] {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }
@@ -84,7 +92,7 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
     // Preserve LLVM_PROFILE_FILE as an intentional coverage-collection
     // inheritance exception so instrumented runs still record child profiles.
     if let Some(profile) = env::var_os("LLVM_PROFILE_FILE") {
-        command.env("LLVM_PROFILE_FILE", profile);
+        command.env("LLVM_PROFILE_FILE", resolve_llvm_profile_file(profile));
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -122,6 +130,15 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
         "isolated command test exited {status}\nstdout: {output}\nstderr: {stderr}",
     );
     false
+}
+
+fn resolve_llvm_profile_file(profile: std::ffi::OsString) -> std::ffi::OsString {
+    if profile.to_str().is_some_and(|s| s.starts_with("%t")) {
+        return profile;
+    }
+    std::path::absolute(&profile)
+        .map(std::path::PathBuf::into_os_string)
+        .unwrap_or(profile)
 }
 
 #[cfg(test)]
@@ -295,5 +312,17 @@ mod tests {
                 && message.contains("stderr:"),
             "unexpected timeout panic message: {message}"
         );
+    }
+
+    #[test]
+    fn resolve_llvm_profile_file_preserves_tmpdir_pattern_and_resolves_relative() {
+        assert_eq!(
+            super::resolve_llvm_profile_file(std::ffi::OsString::from("%t/%p.profraw")),
+            std::ffi::OsString::from("%t/%p.profraw")
+        );
+        let resolved =
+            super::resolve_llvm_profile_file(std::ffi::OsString::from("rel/cov-%p.profraw"));
+        assert!(std::path::Path::new(&resolved).is_absolute());
+        assert!(resolved.to_string_lossy().ends_with("cov-%p.profraw"));
     }
 }

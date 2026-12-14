@@ -190,45 +190,16 @@ async fn handle_cli_plugins_with_registry(
                 }
 
                 // Parse and display plugin info
-                let manifest_content = tokio::fs::read_to_string(&manifest_path)
-                    .await
-                    .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?;
-                let manifest: serde_json::Value =
-                    serde_yaml::from_str(&manifest_content).unwrap_or(serde_json::json!({}));
-
-                let p_name = manifest
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&repo_name);
-                let p_version = manifest
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                let p_desc = manifest
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-
-                // Security scan of cloned files
-                if !check_staged_plugin_security(&staged.dir, allow_untrusted_git_host) {
-                    return Ok(());
-                }
-
-                let commit = staged_commit(&staged.dir).await.ok();
-                place_plugin(&staged, &target)?;
-                println!("  ✓ Plugin installed successfully!");
-                println!("    Name:        {}", shown(p_name));
-                println!("    Version:     {}", shown(p_version));
-                println!("    Description: {}", shown(p_desc));
-                println!("    Path:        {}", target.display());
-                record_plugin_provenance(
+                finalize_staged_plugin_install(
+                    &staged,
                     &target,
-                    p_name,
-                    Some(&plugin_name),
-                    false,
-                    commit.as_deref(),
+                    &repo_name,
+                    &plugin_name,
                     git_ref.as_deref(),
-                );
+                    allow_untrusted_git_host,
+                    true,
+                )
+                .await?;
             } else if plugin_name.starts_with("gh:") || plugin_name.contains('/') {
                 // Convert gh:user/repo or user/repo to a GitHub HTTPS URL
                 let repo_path = plugin_name.trim_start_matches("gh:");
@@ -262,44 +233,16 @@ async fn handle_cli_plugins_with_registry(
                     return Ok(());
                 }
 
-                let manifest_content = tokio::fs::read_to_string(&manifest_path)
-                    .await
-                    .unwrap_or_default();
-                let manifest: serde_json::Value =
-                    serde_yaml::from_str(&manifest_content).unwrap_or(serde_json::json!({}));
-
-                let p_name = manifest
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(repo_name);
-                let p_version = manifest
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                let p_desc = manifest
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-
-                if !check_staged_plugin_security(&staged.dir, allow_untrusted_git_host) {
-                    return Ok(());
-                }
-
-                let commit = staged_commit(&staged.dir).await.ok();
-                place_plugin(&staged, &target)?;
-                println!("  ✓ Plugin installed successfully!");
-                println!("    Name:        {}", shown(p_name));
-                println!("    Version:     {}", shown(p_version));
-                println!("    Description: {}", shown(p_desc));
-                println!("    Path:        {}", target.display());
-                record_plugin_provenance(
+                finalize_staged_plugin_install(
+                    &staged,
                     &target,
-                    p_name,
-                    Some(&git_url),
-                    false,
-                    commit.as_deref(),
+                    repo_name,
+                    &git_url,
                     git_ref.as_deref(),
-                );
+                    allow_untrusted_git_host,
+                    false,
+                )
+                .await?;
             } else {
                 let target = plugins_dir.join(&plugin_name);
                 if target.exists() {
@@ -703,11 +646,7 @@ async fn handle_cli_plugins_with_registry(
                     "Status: {}",
                     if row.enabled { "enabled" } else { "disabled" }
                 );
-                let version = if row.version.trim().is_empty() {
-                    "unknown"
-                } else {
-                    row.version.as_str()
-                };
+                let version = format_plugin_surface_version(&row.version);
                 println!("Version: {}", shown(version));
                 if let Some(kind) = row.kind.as_deref().filter(|k| !k.trim().is_empty()) {
                     println!("Kind: {}", shown(kind));
@@ -722,13 +661,10 @@ async fn handle_cli_plugins_with_registry(
             let target = plugin_folder(&plugins_dir, &plugin_name)
                 .filter(|target| hermes_agent::plugin_provenance::present(target));
             let Some(target) = target else {
-                if surface_rows
+                let in_surface = surface_rows
                     .iter()
-                    .any(|row| row.name.eq_ignore_ascii_case(&plugin_name))
-                {
-                    return Ok(());
-                }
-                println!("Plugin '{}' not found.", shown(&plugin_name));
+                    .any(|row| row.name.eq_ignore_ascii_case(&plugin_name));
+                finish_missing_plugin_target(in_surface, &plugin_name);
                 return Ok(());
             };
             let manifest_path = target.join("plugin.yaml");
@@ -760,6 +696,78 @@ async fn handle_cli_plugins_with_registry(
         }
     }
     Ok(())
+}
+
+async fn finalize_staged_plugin_install(
+    staged: &StagedPlugin,
+    target: &Path,
+    repo_name: &str,
+    source_url: &str,
+    git_ref: Option<&str>,
+    allow_untrusted_git_host: bool,
+    strict_manifest_read: bool,
+) -> Result<(), hermes_core::AgentError> {
+    let manifest_path = staged.dir.join("plugin.yaml");
+    let manifest_content = if strict_manifest_read {
+        tokio::fs::read_to_string(&manifest_path)
+            .await
+            .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?
+    } else {
+        tokio::fs::read_to_string(&manifest_path)
+            .await
+            .unwrap_or_default()
+    };
+    let manifest: serde_json::Value =
+        serde_yaml::from_str(&manifest_content).unwrap_or(serde_json::json!({}));
+
+    let p_name = manifest
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(repo_name);
+    let p_version = manifest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let p_desc = manifest
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if !check_staged_plugin_security(&staged.dir, allow_untrusted_git_host) {
+        return Ok(());
+    }
+
+    let commit = staged_commit(&staged.dir).await.ok();
+    place_plugin(staged, target)?;
+    println!("  ✓ Plugin installed successfully!");
+    println!("    Name:        {}", shown(p_name));
+    println!("    Version:     {}", shown(p_version));
+    println!("    Description: {}", shown(p_desc));
+    println!("    Path:        {}", target.display());
+    record_plugin_provenance(
+        target,
+        p_name,
+        Some(source_url),
+        false,
+        commit.as_deref(),
+        git_ref,
+    );
+    Ok(())
+}
+
+fn format_plugin_surface_version(version: &str) -> &str {
+    if version.trim().is_empty() {
+        "unknown"
+    } else {
+        version
+    }
+}
+
+fn finish_missing_plugin_target(in_surface: bool, plugin_name: &str) {
+    if in_surface {
+        return;
+    }
+    println!("Plugin '{}' not found.", shown(plugin_name));
 }
 
 fn check_staged_plugin_security(staged_dir: &Path, allow_untrusted_git_host: bool) -> bool {

@@ -946,9 +946,12 @@ pub async fn build_mcp_conformance_report() -> ProtocolConformanceReport {
 }
 
 pub async fn build_acp_conformance_report() -> ProtocolConformanceReport {
-    use hermes_acp::AcpHandler;
+    build_acp_conformance_report_with(&hermes_acp::DefaultAcpHandler::default()).await
+}
 
-    let handler = hermes_acp::DefaultAcpHandler::default();
+async fn build_acp_conformance_report_with<H: hermes_acp::AcpHandler>(
+    handler: &H,
+) -> ProtocolConformanceReport {
     let mut checks = Vec::new();
 
     let initialize = handler
@@ -1380,6 +1383,47 @@ mod tests {
             .iter()
             .any(|check| check.method == "session/new"));
         assert!(report.checks.iter().any(|check| check.method == "prompt"));
+    }
+
+    #[tokio::test]
+    async fn acp_conformance_report_skips_session_checks_without_session_id() {
+        struct EmptySessionAcpHandler(hermes_acp::DefaultAcpHandler);
+
+        #[async_trait::async_trait]
+        impl hermes_acp::AcpHandler for EmptySessionAcpHandler {
+            async fn handle_request(
+                &self,
+                request: hermes_acp::AcpRequest,
+            ) -> hermes_acp::AcpResponse {
+                if request.method != "session/new" {
+                    return self.0.handle_request(request).await;
+                }
+                hermes_acp::AcpResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(json!({})),
+                    error: None,
+                }
+            }
+        }
+
+        let handler = EmptySessionAcpHandler(hermes_acp::DefaultAcpHandler::default());
+        let report = build_acp_conformance_report_with(&handler).await;
+        assert!(!report.passed);
+        let checks: Vec<_> = report
+            .checks
+            .iter()
+            .map(|check| (check.method.as_str(), check.status.as_str()))
+            .collect();
+        assert_eq!(
+            checks,
+            [
+                ("initialize", "pass"),
+                ("session/new", "fail"),
+                ("tools.list", "pass"),
+                ("status.get", "pass"),
+            ]
+        );
     }
 
     #[test]

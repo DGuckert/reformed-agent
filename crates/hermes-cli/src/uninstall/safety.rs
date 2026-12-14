@@ -179,20 +179,7 @@ pub(super) fn protected_unix_exact_paths(user_home: &Path) -> Vec<PathBuf> {
     out
 }
 
-pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    false
-}
+pub(super) use crate::source_tree::is_symlink_or_reparse;
 
 #[cfg(unix)]
 pub(super) fn is_protected_system_path(resolved: &Path) -> Result<bool, AgentError> {

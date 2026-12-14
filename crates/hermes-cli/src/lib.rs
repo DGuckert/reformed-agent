@@ -50,6 +50,17 @@ pub mod webhook_delivery;
 #[cfg(test)]
 mod isolated_test_profile;
 
+// Windows known folders ignore HOME. Keep test discovery and restores inside the fixture.
+#[cfg(all(test, windows))]
+fn account_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+#[cfg(not(all(test, windows)))]
+use dirs::home_dir as account_home;
+
 #[cfg(test)]
 pub(crate) mod test_env_lock;
 
@@ -147,6 +158,15 @@ pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R)
 #[cfg(test)]
 mod browser_guard_tests {
     use super::{browser_open_disabled, with_no_browser_env, with_no_browser_env_unlocked};
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_browser_command_keeps_the_url_separate_from_the_title() {
+        let url = "https://example.test/docs";
+        let command = super::browser_open_command(url);
+        assert_eq!(command.get_program(), "cmd");
+        assert!(command.get_args().eq(["/C", "start", "", url]));
+    }
 
     #[test]
     fn browser_open_disabled_respects_hermes_no_browser_env() {
