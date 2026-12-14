@@ -905,8 +905,50 @@ fn delete_without_where(command: &str) -> bool {
     DELETE_FROM.is_match(command) && !command.to_ascii_lowercase().contains(" where ")
 }
 
+fn strip_quoted_segments(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in command.chars() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                    out.push(' ');
+                }
+            }
+            Some('"') => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    quote = None;
+                    out.push(' ');
+                }
+            }
+            _ => {
+                if escaped {
+                    escaped = false;
+                    out.push(ch);
+                } else if ch == '\\' {
+                    escaped = true;
+                    out.push(ch);
+                } else if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                    out.push(' ');
+                } else {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn is_fork_bomb(command: &str) -> bool {
-    FORK_BOMB_PATTERN.is_match(command)
+    let unquoted = strip_quoted_segments(command);
+    FORK_BOMB_PATTERN.is_match(&unquoted)
 }
 
 /// Checks the raw command, then each simple command it runs: behind wrappers,

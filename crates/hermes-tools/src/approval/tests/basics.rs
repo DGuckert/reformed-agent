@@ -347,6 +347,8 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         "printf 'format: %s' ok",
         "echo 'not a fork bomb'",
         "echo ':(){ :|:& };:'",
+        "echo 'note; :(){ :|:& };:'",
+        r#"echo "note; :(){ :|:& };:""#,
     ] {
         assert_eq!(
             check_approval(allowed),
@@ -354,12 +356,15 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
             "expected {allowed:?} to be approved"
         );
     }
+    assert!(!is_fork_bomb(r#"echo "note; \" :(){ :|:& };:""#));
 
     for denied in [
         ":(){ :|:& };:",
         ":() { : | : & }; :",
         ":(){\n  :|:\n};:",
         "echo ok; :(){ :|:& };:",
+        "echo 'a'; :(){ :|:& };:",
+        r"echo \'; :(){ :|:& };:",
         "mkfs.ext4 /dev/sda1",
     ] {
         assert_eq!(

@@ -9,7 +9,6 @@ static DENIED_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         )
         .unwrap(),
         Regex::new(r"(?i)\b(shred|wipefs)\b").unwrap(),
-        FORK_BOMB_PATTERN.clone(),
         Regex::new(r"(?i)>\s*/dev/sd[a-z]").unwrap(),
     ]
 });
