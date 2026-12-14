@@ -153,7 +153,7 @@ pub fn native_options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(ui::TITLE)
             .with_inner_size([720.0, 480.0])
-            .with_min_inner_size([360.0, 240.0])
+            .with_min_inner_size([520.0, 440.0])
             // No icon of our own yet; an empty one keeps the toolkit's off the window.
             .with_icon(std::sync::Arc::new(egui::IconData::default())),
         // winit prefers Wayland whenever WAYLAND_DISPLAY is set, and a

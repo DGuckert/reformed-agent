@@ -216,8 +216,16 @@ fn home(ui: &mut Ui, state: &mut AppState) {
     ui.add_enabled_ui(!modal_open, |ui| {
         chat_status_banner(ui, state);
         transcript_pane(ui, state);
+        let composer_top = ui.cursor().top();
         ui.separator();
         composer_pane(ui, state);
+        let height = ui.cursor().top() - composer_top;
+        let id = egui::Id::unique(COMPOSER_HEIGHT);
+        let previous: Option<f32> = ui.data(|d| d.get_temp(id));
+        ui.data_mut(|d| d.insert_temp(id, height));
+        if previous != Some(height) {
+            ui.ctx().request_discard("composer height changed");
+        }
     });
     if let Some(verify_req) = state.onboarding.show(ui) {
         state.actions.push(UiAction::VerifyProvider(verify_req));
@@ -259,15 +267,17 @@ fn chat_status_banner(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
+/// Temp memory key for the composer's height measured on the last pass, Send row included.
+const COMPOSER_HEIGHT: &str = "composer_height";
+
 fn transcript_pane(ui: &mut Ui, state: &mut AppState) {
-    let wrap_width = (ui.available_width() - 16.0).max(40.0);
-    let visible_rows = composer::clamped_composer_rows(composer::visual_row_count(
-        ui,
-        &state.composer,
-        wrap_width,
-    ));
     let row_height = ui.text_style_height(&egui::TextStyle::Body);
-    let reserved_composer_height = 84.0 + (visible_rows as f32) * row_height;
+    // Not measured yet (first pass only): this pass is discarded; the next scrolls at real height.
+    let Some(reserved_composer_height) =
+        ui.data(|d| d.get_temp::<f32>(egui::Id::unique(COMPOSER_HEIGHT)))
+    else {
+        return;
+    };
     let available = (ui.available_height() - reserved_composer_height).max(row_height);
     egui::ScrollArea::vertical()
         // A wrapped toolbar and a six-line draft can leave less than the

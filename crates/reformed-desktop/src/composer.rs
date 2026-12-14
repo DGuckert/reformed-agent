@@ -56,7 +56,7 @@ pub fn show_composer(
 }
 
 /// Renders the docked autosizing composer with inline action-row controls beside `Send`,
-/// keeping total vertical height within the constrained viewport envelope.
+/// at its natural height; the window gives the transcript whatever space the composer leaves.
 pub fn show_composer_with_controls(
     ui: &mut Ui,
     draft: &mut String,
@@ -84,6 +84,8 @@ pub fn show_composer_with_controls(
     let response = egui::ScrollArea::vertical()
         .id_salt("composer_scroll")
         .max_height(max_scroll_height)
+        // So the composer is measured at its natural height, not squeezed by the space left.
+        .min_scrolled_height(max_scroll_height)
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(draft)
