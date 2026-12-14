@@ -80,6 +80,7 @@ mod tests {
         SqliteSessionSearchBackend {
             conn: Mutex::new(conn),
             fts_enabled: false,
+            max_limit: 5,
         }
     }
 
@@ -496,9 +497,11 @@ mod tests {
                     }
                     ("LLVM_PROFILE_FILE", file)
                 }))
-                .envs(["TMPDIR", "TEMP", "TMP", "SystemRoot"].into_iter().filter_map(|name| {
-                    std::env::var_os(name).map(|value| (name, value))
-                }))
+                .envs(
+                    ["TMPDIR", "TEMP", "TMP", "SystemRoot"]
+                        .into_iter()
+                        .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
+                )
                 .kill_on_drop(true)
                 .args(["--exact", &test, "--color", "never"]);
             let output = tokio::time::timeout(Duration::from_secs(20), child.output())
@@ -521,18 +524,26 @@ mod tests {
         let (tmp, backend) = backend_with_db();
         let conn = db_conn(&tmp);
         let long = format!("fixturetopic {}{LONG_ENDING}", "notes ".repeat(100));
-        for (id, text) in [("short-fixture", SHORT_NOTE), ("long-fixture", long.as_str())] {
+        for (id, text) in [
+            ("short-fixture", SHORT_NOTE),
+            ("long-fixture", long.as_str()),
+        ] {
             insert_session(&conn, id, None, None, None, None, "2026-01-01T00:00:00Z");
             insert_message(&conn, id, "user", text);
         }
-        let output = backend.search(Some("fixturetopic"), None, 5, None).await.unwrap();
+        let output = backend
+            .search(Some("fixturetopic"), None, 5, None)
+            .await
+            .unwrap();
         let response: Value = serde_json::from_str(&output).unwrap();
         let results = response["results"].as_array().unwrap();
         assert_eq!(results.len(), 2);
         let preview = |id: &str| {
             let row = results.iter().find(|row| row["session_id"] == id).unwrap();
             let summary = row["summary"].as_str().unwrap();
-            summary.strip_prefix("[Raw preview — summarization unavailable]\n").unwrap()
+            summary
+                .strip_prefix("[Raw preview — summarization unavailable]\n")
+                .unwrap()
         };
         assert!(preview("short-fixture").contains(SHORT_NOTE));
         let truncated = preview("long-fixture");
@@ -571,7 +582,15 @@ mod tests {
     fn deleted_and_edited_messages_keep_the_index_matching_them() {
         let (tmp, _backend) = backend_with_db();
         let conn = db_conn(&tmp);
-        insert_session(&conn, "edited", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_session(
+            &conn,
+            "edited",
+            None,
+            None,
+            None,
+            None,
+            "2026-01-01T00:00:00Z",
+        );
         insert_message(&conn, "edited", "user", "kilo nectarine");
         insert_message(&conn, "edited", "user", "lima olive");
         conn.execute(
@@ -964,7 +983,15 @@ mod tests {
              DROP TABLE messages_fts;",
         )
         .expect("drop index");
-        insert_session(&conn, "kept", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_session(
+            &conn,
+            "kept",
+            None,
+            None,
+            None,
+            None,
+            "2026-01-01T00:00:00Z",
+        );
         insert_message(&conn, "kept", "user", "foxtrot grape");
         reopen(&tmp).expect("backend");
         assert_eq!(fts_hits(&tmp, "foxtrot"), 1);
@@ -979,7 +1006,15 @@ mod tests {
         let conn = db_conn(&tmp);
         conn.execute_batch("DROP TRIGGER messages_ai")
             .expect("drop trigger");
-        insert_session(&conn, "kept", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_session(
+            &conn,
+            "kept",
+            None,
+            None,
+            None,
+            None,
+            "2026-01-01T00:00:00Z",
+        );
         insert_message(&conn, "kept", "user", "golf melon");
         reopen(&tmp).expect("backend");
         assert_eq!(fts_hits(&tmp, "golf"), 1);

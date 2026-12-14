@@ -115,10 +115,28 @@ fn immutable_uri(path: &Path) -> Result<String, String> {
 /// Opens an attached home's `state.db` when its schema version is one of
 /// [`STATE_SCHEMA_VERSIONS`]; the reason names the version found otherwise.
 /// Hermes leaves `PRAGMA user_version` at 0, so any other value is refused.
+/// Note: SQLite's C API opens by path/URI rather than a pre-opened FD, so the attached home
+/// operates within the same-user local filesystem trust boundary; symlinks are refused via
+/// `symlink_metadata` and (on Unix) an `O_NOFOLLOW` probe before opening.
 pub fn open_attached_state_db(path: &Path) -> Result<Connection, String> {
     let meta = std::fs::symlink_metadata(path).ok();
     if !meta.is_some_and(|m| !m.file_type().is_symlink() && m.is_file()) {
         return Err("not in the attached home".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .ok();
+        if !probe
+            .and_then(|f| f.metadata().ok())
+            .is_some_and(|m| m.is_file())
+        {
+            return Err("not in the attached home".into());
+        }
     }
     let conn = open_state_db(path)?;
     let failed = |error: rusqlite::Error| state_db_failure(&error);
@@ -181,7 +199,7 @@ fn search_copy(state_db: &Path) -> Result<Box<dyn SessionSearchBackend>, String>
         copy.execute("ATTACH DATABASE ?1 AS upstream", [&uri])?;
         copy.execute_batch(COPY_SQL)
     })
-    .map(|copy| Box::new(copy) as Box<dyn SessionSearchBackend>)
+    .map(|copy| Box::new(copy.with_max_limit(10)) as Box<dyn SessionSearchBackend>)
     .map_err(|error| error.to_string())
 }
 

@@ -317,37 +317,41 @@ fn symlinked_state_db_is_refused() {
 
 #[tokio::test]
 async fn overlapping_ids_still_fill_limit_with_unique_attached_matches() {
-    struct Limited(Vec<Value>);
-    #[async_trait]
-    impl SessionSearchBackend for Limited {
-        async fn search(
-            &self,
-            _: Option<&str>,
-            _: Option<&str>,
-            limit: usize,
-            _: Option<&str>,
-        ) -> Result<String, ToolError> {
-            let taken: Vec<Value> = self.0.iter().take(limit).cloned().collect();
-            Ok(json!({"success": true, "results": taken, "count": taken.len()}).to_string())
-        }
+    let attached = home(Some(35), 0);
+    let conn = Connection::open(attached.path().join("state.db")).unwrap();
+    for (i, id) in ["s1", "s2", "s3", "s4", "s5", "u6"].iter().enumerate() {
+        let ts = 1_700_000_000i64 - (i as i64) * 60;
+        conn.execute(
+            "INSERT INTO sessions (id, source, model, title, started_at, last_activity_at)
+             VALUES (?1, 'cli', 'm', ?1, ?2, ?2)",
+            rusqlite::params![id, ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp, active)
+             VALUES (?1, 'user', 'croft match', ?2, 1)",
+            rusqlite::params![id, ts],
+        )
+        .unwrap();
     }
-    let own = vec![json!({"session_id": "s1"}), json!({"session_id": "s2"})];
-    let attached = vec![
-        json!({"session_id": "s1"}),
-        json!({"session_id": "s2"}),
-        json!({"session_id": "u1"}),
-        json!({"session_id": "u2"}),
-    ];
-    let search = AttachedSessionSearch {
-        own: Arc::new(Limited(own)),
-        state_db: PathBuf::new(),
-        attached: OnceLock::from(Ok(
-            Box::new(Limited(attached)) as Box<dyn SessionSearchBackend>
-        )),
-    };
-    let out: Value =
-        serde_json::from_str(&search.search(Some("q"), None, 2, None).await.unwrap()).unwrap();
-    assert_eq!(session_ids(&results(&out)), ["s1", "u1"]);
+    drop(conn);
+    let own_rows: Vec<Value> = ["s1", "s2", "s3", "s4", "s5"]
+        .into_iter()
+        .map(|id| json!({"session_id": id}))
+        .collect();
+    let own = json!({
+        "success": true,
+        "results": own_rows,
+        "count": 5
+    });
+    let merged = search(own, attached.path(), Some("croft"), 5).await;
+    let found = ids(&merged);
+    assert!(
+        found
+            .iter()
+            .any(|(id, h)| id == "u6" && h.as_deref() == Some("attached")),
+        "expected unique 6th attached session u6 after 5 overlapping IDs: {found:?}"
+    );
 }
 
 struct OwnText(&'static str);

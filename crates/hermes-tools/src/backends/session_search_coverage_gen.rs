@@ -471,6 +471,7 @@ async fn recent_mode_prepare_failure() {
     let backend = SqliteSessionSearchBackend {
         conn: Mutex::new(Connection::open_in_memory().unwrap()),
         fts_enabled: false,
+        max_limit: 5,
     };
     let err = backend.search(None, None, 5, None).await.unwrap_err();
     assert!(err

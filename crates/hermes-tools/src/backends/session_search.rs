@@ -22,6 +22,7 @@ const HIDDEN_SESSION_SOURCES: &[&str] = &["tool", "internal"];
 pub struct SqliteSessionSearchBackend {
     conn: Mutex<Connection>,
     fts_enabled: bool,
+    max_limit: usize,
 }
 
 #[derive(Clone)]
@@ -1079,7 +1080,15 @@ impl SqliteSessionSearchBackend {
         Ok(Self {
             conn: Mutex::new(conn),
             fts_enabled,
+            max_limit: 5,
         })
+    }
+
+    /// Raises the internal candidate cap (used by attached-home deduplication while keeping the
+    /// public tool response capped at 5).
+    pub(crate) fn with_max_limit(mut self, max_limit: usize) -> Self {
+        self.max_limit = max_limit.max(1);
+        self
     }
 
     /// Open or create the default sessions database, `sessions.db` in the
@@ -1124,7 +1133,7 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
         current_session_id: Option<&str>,
     ) -> Result<String, ToolError> {
         let query = query.map(str::trim).unwrap_or("");
-        let limit = limit.clamp(1, 5);
+        let limit = limit.clamp(1, self.max_limit);
 
         let (tasks, sessions_searched, recent_payload, search_degraded): (
             Vec<SummaryTask>,

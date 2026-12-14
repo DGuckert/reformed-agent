@@ -1082,8 +1082,50 @@ pub fn load_builtin_memory_snapshot(
     )
 }
 
-/// Reads `<base>/memories/<file>` without following symlinks on `base`, `memories` or `file`,
-/// and verifies canonical containment inside `base`.
+/// Reads `<base>/memories/<file>` without following symlinks on `base`, `memories` or `file`.
+/// On Unix, each component is traversed via directory FDs + `openat(..., O_NOFOLLOW | O_CLOEXEC)`
+/// so intermediate symlink swaps cannot race the open. On non-Unix (Windows), symlink checks
+/// operate within the same-user local home trust boundary.
+#[cfg(unix)]
+fn read_attached_memory_file(base: &Path, file: &str) -> Option<String> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let open_dir = |parent: Option<&OwnedFd>, name: &std::ffi::OsStr| -> Option<OwnedFd> {
+        let c_name = CString::new(name.as_bytes()).ok()?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `c_name` is NUL-terminated and `parent` (if Some) is an open dir FD.
+        let fd = match parent {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            Some(dir) => unsafe { libc::openat(dir.as_raw_fd(), c_name.as_ptr(), flags) },
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            None => unsafe { libc::open(c_name.as_ptr(), flags) },
+        };
+        // SAFETY: `fd >= 0` is a freshly opened owned descriptor.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+    let base_fd = open_dir(None, base.as_os_str())?;
+    let mem_fd = open_dir(Some(&base_fd), std::ffi::OsStr::new("memories"))?;
+    let c_file = CString::new(file.as_bytes()).ok()?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `mem_fd` is an open directory FD and `c_file` is NUL-terminated.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let fd = unsafe { libc::openat(mem_fd.as_raw_fd(), c_file.as_ptr(), flags) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd >= 0` is a freshly opened owned file descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let mut handle = unsafe { std::fs::File::from_raw_fd(fd) };
+    handle.metadata().ok().filter(|m| m.is_file())?;
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut handle, &mut raw).ok()?;
+    Some(raw)
+}
+
+#[cfg(not(unix))]
 fn read_attached_memory_file(base: &Path, file: &str) -> Option<String> {
     std::fs::symlink_metadata(base)
         .ok()
@@ -1099,14 +1141,7 @@ fn read_attached_memory_file(base: &Path, file: &str) -> Option<String> {
     std::fs::canonicalize(&cur)
         .ok()
         .filter(|canon| canon.starts_with(&base_canon))?;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut handle = opts.open(&cur).ok()?;
+    let mut handle = std::fs::File::open(&cur).ok()?;
     handle.metadata().ok().filter(|m| m.is_file())?;
     let mut raw = String::new();
     std::io::Read::read_to_string(&mut handle, &mut raw).ok()?;
