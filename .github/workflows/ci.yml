@@ -464,6 +464,7 @@ jobs:
                 'credential_guard::tests::write_deny_judges_the_path_after_folding_dots_and_separators',
                 'credential_guard::tests::write_deny_expands_tilde_as_the_local_backend_does',
                 'credential_guard::tests::write_deny_protects_the_selected_home_and_the_profile_folder',
+                'credential_guard::tests::a_selected_home_that_cannot_be_inventoried_protects_everything',
                 'credential_guard::tests::write_deny_judges_relative_paths_from_the_terminal_directory',
                 'tools::file::read_guard_tests::unc_tests::check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loopback',
                 'git_hook_approval::',

@@ -134,8 +134,35 @@ fn write_deny_protects_the_selected_home_and_the_profile_folder() {
         );
         assert!(key_kept, "{home:?} {profile:?}");
         assert!(!notes_kept, "{home:?} {profile:?}");
-        assert_ne!(account_kept, Some(false), "{home:?} {profile:?}");
+        // Windows always has a profile folder; elsewhere HOME may be its only source.
+        match account_kept {
+            Some(kept) => assert!(kept, "{home:?} {profile:?}"),
+            None => assert!(!cfg!(windows), "no profile folder"),
+        }
     }
+}
+
+#[test]
+fn a_selected_home_that_cannot_be_inventoried_protects_everything() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let file = tmp.path().join("home-is-a-file");
+    std::fs::write(&file, "fixture").expect("file");
+    let notes = tmp.path().join("notes.txt");
+    // With HOME unset, USERPROFILE is a second home beside the profile folder
+    // on every platform, so its failed inventory reaches the merged paths.
+    let (contains, removed) = with_env(
+        &[
+            ("HOME", None),
+            ("USERPROFILE", Some(&file)),
+            ("HERMES_HOME", Some(tmp.path())),
+        ],
+        || {
+            let protected = ProtectedPaths::current();
+            (protected.contains(&notes), protected.removed_by(&notes))
+        },
+    );
+    assert!(contains);
+    assert!(removed.is_some());
 }
 
 /// Runs `check` with the given variables set (`None` removes one), under
