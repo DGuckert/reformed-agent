@@ -149,6 +149,28 @@ impl ChildGateways {
         self.start = start;
         self
     }
+
+    /// The command a child for `home` with token `token` runs as. Public so that the tests can
+    /// start one as this does and show why it did not report ready.
+    #[doc(hidden)]
+    pub fn command(&self, home: &Path, token: &str) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--exit-when-stdin-closes",
+                "--child",
+            ])
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .env("HERMES_HOME", home)
+            .env(TOKEN_ENV, token)
+            .current_dir(home);
+        command
+    }
 }
 
 /// Why a lease was refused.
@@ -389,20 +411,8 @@ async fn sweep(children: Weak<Children>) {
 /// ready in time is killed and reaped.
 async fn spawn(config: &ChildGateways, home: &Path) -> Result<Running, String> {
     let token = crate::new_token();
-    let mut child = Command::new(&config.program)
-        .args([
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "0",
-            "--exit-when-stdin-closes",
-            "--child",
-        ])
-        .env_clear()
-        .envs(config.env.iter().map(|(k, v)| (k, v)))
-        .env("HERMES_HOME", home)
-        .env(TOKEN_ENV, &token)
-        .current_dir(home)
+    let mut child = config
+        .command(home, &token)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

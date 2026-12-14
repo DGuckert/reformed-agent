@@ -19,6 +19,9 @@ use hermes_desktop_gateway::{Chat, ChildGateways};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::{self, Message};
 
+#[path = "support/children.rs"]
+mod children_support;
+
 const TOKEN: &str = "0123456789abcdef0123456789abcdef-children-token";
 const BIN: &str = env!("CARGO_BIN_EXE_hermes-desktop-gateway");
 /// The stem of the key variable every profile's provider reads; each profile's `.env` sets its
@@ -26,6 +29,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_hermes-desktop-gateway");
 const KEY_ENV: &str = "DESKTOP_PROFILE_CHILDREN_TEST_KEY";
 /// A key only the parent has (the root's `.env`); no named profile sets it.
 const PARENT_KEY_ENV: &str = "DESKTOP_PROFILE_CHILDREN_PARENT_ONLY_KEY";
+/// How long these tests give a child to report ready, not the 20 seconds a parent gives. A
+/// freshly linked debug binary can take longer to launch the first time, when several start
+/// at once and real-time malware scanning reads each new executable before it runs.
+const CHILD_START: Duration = Duration::from_secs(120);
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -57,6 +64,21 @@ struct Started {
     addr: SocketAddr,
     root: tempfile::TempDir,
     keys: Arc<Mutex<Vec<String>>>,
+    children: Option<ChildGateways>,
+}
+
+impl Drop for Started {
+    /// A failed test prints how each named profile's child starts, with its standard error.
+    fn drop(&mut self) {
+        if let Some(children) = self.children.as_ref().filter(|_| std::thread::panicking()) {
+            let names = ["inbox", "research", "bare"];
+            let root = self.root.path();
+            eprintln!(
+                "{}",
+                children_support::start_reports(children, root, &names, CHILD_START)
+            );
+        }
+    }
 }
 
 /// An install whose default profile and named `inbox` and `research` profiles all use the
@@ -75,7 +97,11 @@ async fn start_at(limit: Option<usize>, at: &str) -> Started {
 /// As [`start_at`], with children running `program`.
 async fn start_running(limit: Option<usize>, at: &str, program: &Path) -> Started {
     // As the binary does: the child environment is taken before any configuration is loaded.
-    let children = limit.map(|limit| ChildGateways::new(program.to_path_buf()).with_limit(limit));
+    let children = limit.map(|limit| {
+        ChildGateways::new(program.to_path_buf())
+            .with_limit(limit)
+            .with_start_timeout(CHILD_START)
+    });
     let keys = Arc::new(Mutex::new(Vec::new()));
     let model_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model_addr = model_listener.local_addr().unwrap();
@@ -113,7 +139,7 @@ async fn start_running(limit: Option<usize>, at: &str, program: &Path) -> Starte
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let chat = Chat::new(loaded);
-    match children {
+    match children.clone() {
         Some(children) => tokio::spawn(hermes_desktop_gateway::serve_with_profiles(
             listener,
             TOKEN.to_string(),
@@ -130,7 +156,12 @@ async fn start_running(limit: Option<usize>, at: &str, program: &Path) -> Starte
     // isolation tests need it here as a parent's own key.
     // SAFETY: tests set only this test-only name.
     unsafe { std::env::set_var(PARENT_KEY_ENV, "parent-secret") };
-    Started { addr, root, keys }
+    Started {
+        addr,
+        root,
+        keys,
+        children,
+    }
 }
 
 /// Opens `/api/ws` with `query`; the HTTP status when the upgrade is refused.
