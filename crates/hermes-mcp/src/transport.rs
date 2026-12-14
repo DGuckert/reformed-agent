@@ -1656,6 +1656,12 @@ fn is_response(message: &Value) -> bool {
     message.get("id").is_some() && message.get("method").is_none()
 }
 
+/// Fuzzing entrypoint for MCP HTTP JSON / SSE reply parsing.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_http_reply_messages(body: &str, is_sse: bool) {
+    let _ = http_reply_messages(body, is_sse);
+}
+
 /// The JSON-RPC messages in a POST reply: each SSE event's data, or the JSON
 /// body (an object, or an array of them).
 fn http_reply_messages(body: &str, is_sse: bool) -> Result<Vec<Value>, McpError> {

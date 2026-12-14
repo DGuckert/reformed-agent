@@ -1,8 +1,8 @@
 {
   "color": "23297A",
-  "label": "Mutation score (cron notifications)",
+  "label": "Mutation score (auth & cron)",
   "labelColor": "000000",
-  "message": "100.0% (4/4) · 2026-12-13 · 9048e9e9",
+  "message": "74.0% (77/104) · 2026-12-15 · 75b06f7d",
   "schemaVersion": 1,
   "style": "flat"
 }

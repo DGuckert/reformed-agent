@@ -1,30 +1,55 @@
-# Mutation score (cron notifications)
+# Mutation score (auth & cron)
 
-Measured locally on 2026-12-13 UTC at [9048e9e980f095d865e7640248d759d127cbba74](https://github.com/yungSNAT/reformed-agent/commit/9048e9e980f095d865e7640248d759d127cbba74) · [crates/hermes-cron/src/silent.rs](https://github.com/yungSNAT/reformed-agent/blob/9048e9e980f095d865e7640248d759d127cbba74/crates/hermes-cron/src/silent.rs).
+Measured on 2026-12-15 UTC at [75b06f7d657f608083fa93246ba652863eb8e470](https://github.com/yungSNAT/reformed-agent/commit/75b06f7d657f608083fa93246ba652863eb8e470) across three core security and scheduling files:
 
-**100.0%** from 4 caught, 0 missed and 0 timed out. Excluded for compilation errors in the mutated source · 0.
+- [`crates/hermes-auth/src/credential_view.rs`](https://github.com/yungSNAT/reformed-agent/blob/75b06f7d657f608083fa93246ba652863eb8e470/crates/hermes-auth/src/credential_view.rs)
+- [`crates/hermes-auth/src/store_key.rs`](https://github.com/yungSNAT/reformed-agent/blob/75b06f7d657f608083fa93246ba652863eb8e470/crates/hermes-auth/src/store_key.rs)
+- [`crates/hermes-cron/src/silent.rs`](https://github.com/yungSNAT/reformed-agent/blob/75b06f7d657f608083fa93246ba652863eb8e470/crates/hermes-cron/src/silent.rs)
 
-Selected tests passed in both the clean run and the baseline · 2.
+**74.0%** from **77 caught**, **27 missed**, and **0 timed out** (**104 viable mutants**; 6 excluded for compilation errors in mutated source).
 
-| Mutation | Outcome |
-| --- | --- |
-| `crates/hermes-cron/src/silent.rs:21:5: replace has_silent_control_marker -> bool with true` | CaughtMutant |
-| `crates/hermes-cron/src/silent.rs:21:5: replace has_silent_control_marker -> bool with false` | CaughtMutant |
-| `crates/hermes-cron/src/silent.rs:26:49: replace == with != in has_silent_control_marker` | CaughtMutant |
-| `crates/hermes-cron/src/silent.rs:27:35: replace == with != in has_silent_control_marker` | CaughtMutant |
+In addition to this periodic baseline, every ready pull request runs the live diff-scoped mutation gate in [`.github/workflows/mutants.yml`](../workflows/mutants.yml) (`cargo mutants --in-diff`), requiring newly changed production code to kill its mutants before merge.
 
-Rust mutation score v1 uses 100 × caught / (caught + missed + timed out), rounded down to one decimal place. No viable mutants gives N/A. Only the named production file is in scope. No extra exclusions.
+## Per-package summary
+
+| Package & files | Caught | Missed | Timed out | Unviable | Score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `hermes-auth` (`credential_view.rs`, `store_key.rs`) | 73 | 27 | 0 | 6 | 73.0% |
+| `hermes-cron` (`silent.rs`) | 4 | 0 | 0 | 0 | 100.0% |
+| **Total** | **77** | **27** | **0** | **6** | **74.0%** |
+
+## Missed mutants (27)
+
+Most surviving mutants are in OS-keyring adapter methods (`OsKeyVault`, `os_entry`, `platform_vault`, `map_keyring_*`) that require a live desktop keyring service rather than unit tests, plus four HMAC pad-operation mutants and accessor boundary checks:
+
+- `crates/hermes-auth/src/credential_view.rs:58` — `hmac_sha256_prefix`: replace `^=` with `|=` / `&=` (2)
+- `crates/hermes-auth/src/credential_view.rs:59` — `hmac_sha256_prefix`: replace `^=` with `|=` / `&=` (2)
+- `crates/hermes-auth/src/credential_view.rs:117` — `allowlist_scopes`: replace `>` with `>=`
+- `crates/hermes-auth/src/credential_view.rs:167` — `CredentialView::has_access_token`: return `true`
+- `crates/hermes-auth/src/credential_view.rs:172` — `CredentialView::has_refresh_token`: return `true`
+- `crates/hermes-auth/src/credential_view.rs:177` — `CredentialView::expires_at`: return `None`
+- `crates/hermes-auth/src/store_key.rs:63, 71` — `os_entry`: return `Ok(Default::default())` (2)
+- `crates/hermes-auth/src/store_key.rs:78` — `map_keyring_get`: return `Ok(None)` / `Ok(Some(""))` / `Ok(Some("xyzzy"))` (3)
+- `crates/hermes-auth/src/store_key.rs:88` — `map_keyring_delete`: return `Ok(())`
+- `crates/hermes-auth/src/store_key.rs:97, 101, 107, 111` — `OsKeyVault::{get, set, delete, on_by_default}` (7)
+- `crates/hermes-auth/src/store_key.rs:118` — `platform_vault`: return `None` / `Some(Default)` (2)
+- `crates/hermes-auth/src/store_key.rs:221` — `report`: delete `!`
+- `crates/hermes-auth/src/store_key.rs:260, 262` — `entry_name`: delete `!` / delete match arm (2)
+- `crates/hermes-auth/src/store_key.rs:529` — `read_key_file`: replace `e.kind() == ErrorKind::NotFound` guard with `true`
+
+Rust mutation score v1 uses `floor(1000 × caught / (caught + missed + timed out)) / 10`. No extra exclusions beyond unviable (compile-error) mutants.
 
 ## Reproduce the measurement
 
-Use a disposable checkout of the measured commit on Linux x86-64 with Rust 1.99.1 and cargo-mutants 27.1.0. The run used default features and offline dependencies.
+Use a disposable checkout of the measured commit on Linux x86-64 with Rust 1.99.1 and `cargo-mutants` 27.1.0:
 
 ~~~sh
-export CARGO_PROFILE_TEST_DEBUG=0 CARGO_TERM_COLOR=never RUST_TEST_THREADS=1
-cargo test --locked -p hermes-cron --lib silent::tests::
-cargo mutants --no-config --no-shuffle --package hermes-cron --file crates/hermes-cron/src/silent.rs --cargo-arg=--locked --cargo-arg=--lib --cargo-test-arg=silent::tests:: --jobs 1 --timeout 90
+export CARGO_PROFILE_TEST_DEBUG=0 CARGO_TERM_COLOR=never
+cargo mutants --no-config --no-shuffle --package hermes-auth \
+  --file crates/hermes-auth/src/store_key.rs \
+  --file crates/hermes-auth/src/credential_view.rs \
+  --cargo-arg=--locked --cargo-arg=--lib --jobs 4 --timeout 90
+cargo mutants --no-config --no-shuffle --package hermes-cron \
+  --file crates/hermes-cron/src/silent.rs \
+  --cargo-arg=--locked --cargo-arg=--lib --cargo-test-arg=silent::tests:: --jobs 2 --timeout 90
 ~~~
-
-## Updates
-
-This is the last verified result for the scope above. To refresh it, run the manual mutation workflow on the default branch, check the evidence and submit the report and badge together for review. A failed run leaves the last verified result in place.

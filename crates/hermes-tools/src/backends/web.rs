@@ -573,6 +573,12 @@ async fn read_extract_response(
     Ok(format!("{result:#}"))
 }
 
+/// Fuzzing entrypoint for the HTML tag stripper.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_strip_html_tags(html: &str) -> String {
+    strip_html_tags(html)
+}
+
 /// Minimal HTML tag stripper for producing readable text from HTML.
 fn strip_html_tags(html: &str) -> String {
     let mut result = String::with_capacity(html.len());

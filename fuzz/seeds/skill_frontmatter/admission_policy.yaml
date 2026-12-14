@@ -1,0 +1,4 @@
+default_action: allow
+blocked_sources:
+  - untrusted
+require_approval_for_high_risk: true

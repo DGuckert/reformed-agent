@@ -8,7 +8,11 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+hermes-agent = { path = "../crates/hermes-agent" }
 hermes-gateway = { path = "../crates/hermes-gateway", features = ["fuzzing"] }
+hermes-mcp = { path = "../crates/hermes-mcp", features = ["fuzzing"] }
+hermes-skills = { path = "../crates/hermes-skills" }
+hermes-tools = { path = "../crates/hermes-tools", features = ["fuzzing"] }
 libfuzzer-sys = "0.4.12"
 
 # Keep the fuzz crate out of the parent workspace.
@@ -17,6 +21,34 @@ libfuzzer-sys = "0.4.12"
 [[bin]]
 name = "webhook_request"
 path = "fuzz_targets/webhook_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "approval_command"
+path = "fuzz_targets/approval_command.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_strip"
+path = "fuzz_targets/html_strip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_jsonrpc"
+path = "fuzz_targets/mcp_jsonrpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "skill_frontmatter"
+path = "fuzz_targets/skill_frontmatter.rs"
 test = false
 doc = false
 bench = false

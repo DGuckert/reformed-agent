@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Tool registry, toolsets, and tool implementations for Hermes Agent"
 
+[features]
+fuzzing = []
+
 [dependencies]
 hermes-core = { workspace = true }
 hermes-config = { workspace = true }

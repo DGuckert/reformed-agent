@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-agent"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -729,6 +729,7 @@ dependencies = [
  "jiff",
  "jsonwebtoken",
  "lazy_static",
+ "libc",
  "regex",
  "reqwest",
  "rusqlite",
@@ -750,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-auth"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -775,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-config"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "directories",
  "hermes-core",
@@ -784,6 +785,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "url",
@@ -793,16 +795,19 @@ dependencies = [
 
 [[package]]
 name = "hermes-core"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "bytes",
  "futures",
  "indexmap",
  "jiff",
+ "libc",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
@@ -812,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-cron"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -842,13 +847,17 @@ dependencies = [
 name = "hermes-fuzz"
 version = "0.0.0"
 dependencies = [
+ "hermes-agent",
  "hermes-gateway",
+ "hermes-mcp",
+ "hermes-skills",
+ "hermes-tools",
  "libfuzzer-sys",
 ]
 
 [[package]]
 name = "hermes-gateway"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -864,6 +873,7 @@ dependencies = [
  "md5",
  "regex",
  "reqwest",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",
@@ -881,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-intelligence"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -902,8 +912,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermes-mcp"
+version = "0.24.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "hermes-config",
+ "hermes-core",
+ "hermes-tools",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hermes-skills"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -913,6 +941,7 @@ dependencies = [
  "hermes-core",
  "jiff",
  "jsonwebtoken",
+ "libc",
  "md5",
  "minijinja",
  "regex",
@@ -923,13 +952,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "uuid",
+ "windows-sys 0.61.2",
  "yaml_serde",
 ]
 
 [[package]]
 name = "hermes-tools"
-version = "0.22.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

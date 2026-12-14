@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "MCP (Model Context Protocol) integration for Hermes Agent"
 
+[features]
+fuzzing = []
+
 [dependencies]
 hermes-core = { workspace = true }
 hermes-config = { workspace = true }
