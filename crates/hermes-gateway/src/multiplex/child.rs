@@ -63,7 +63,9 @@ pub fn child_env(
             CHILD_ENV_ALLOW
                 .iter()
                 .any(|allowed| key.eq_ignore_ascii_case(allowed))
-                && !root_env_keys.contains(key.as_ref())
+                && !root_env_keys
+                    .iter()
+                    .any(|root| key.eq_ignore_ascii_case(root))
                 && !(key.to_ascii_uppercase().ends_with("_PROXY")
                     && proxy_has_credentials(&value.to_string_lossy()))
         })
@@ -106,6 +108,8 @@ pub fn child_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
     command
 }
 

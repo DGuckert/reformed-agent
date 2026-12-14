@@ -302,10 +302,34 @@ async fn next_line(lines: &mut Option<tokio::io::Lines<BufReader<ChildStdout>>>)
     }
 }
 
-/// Closes the child's stdin, which asks it to stop, and kills it if it has not within `grace`.
-async fn stop_child(mut child: Child, stdin: Option<ChildStdin>, grace: Duration) {
+/// Closes the child's stdin, which asks it to stop, and kills its process tree if it has not
+/// exited within `grace`.
+pub(super) async fn stop_child(mut child: Child, stdin: Option<ChildStdin>, grace: Duration) {
     drop(stdin);
     if tokio::time::timeout(grace, child.wait()).await.is_err() {
-        let _ = child.kill().await;
+        kill_process_tree(&mut child).await;
     }
+}
+
+async fn kill_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+        // SAFETY: `child_command` places the child in its own process group (`process_group(0)`),
+        // so `-pid` signals only that supervised child's process tree.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let _ = tokio::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
 }

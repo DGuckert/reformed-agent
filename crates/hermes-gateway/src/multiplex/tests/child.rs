@@ -71,6 +71,20 @@ fn what_the_default_profiles_env_sets_and_proxy_credentials_never_pass() {
             SUPERVISOR_TOKEN_VAR
         ]
     );
+    // Case-insensitive filtering of default `.env` keys (matches Windows env semantics).
+    let mixed = vec![
+        (OsString::from("TZ"), OsString::from("UTC")),
+        (OsString::from("lang"), OsString::from("en_AU.UTF-8")),
+    ];
+    let root_mixed = BTreeSet::from(["tz".to_string(), "LANG".to_string()]);
+    let kept_mixed = strings(child_env(mixed, &root_mixed, Path::new("/h"), "t"));
+    assert_eq!(
+        kept_mixed
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>(),
+        ["HERMES_HOME", SUPERVISOR_TOKEN_VAR]
+    );
 }
 
 #[test]

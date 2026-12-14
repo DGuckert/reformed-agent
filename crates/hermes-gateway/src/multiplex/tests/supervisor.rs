@@ -337,3 +337,47 @@ async fn a_child_that_cannot_start_waits_and_tries_again() {
     .await;
     supervisor.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_child_kills_descendant_process_tree() {
+    #[cfg(unix)]
+    let (prog, args): (&Path, Vec<OsString>) = (
+        Path::new("sh"),
+        vec![
+            OsString::from("-c"),
+            OsString::from("sleep 30 & echo $!; wait"),
+        ],
+    );
+    #[cfg(windows)]
+    let (prog, args): (&Path, Vec<OsString>) = (
+        Path::new("cmd"),
+        vec![
+            OsString::from("/C"),
+            OsString::from("ping -n 30 127.0.0.1 >nul"),
+        ],
+    );
+    let mut cmd = crate::multiplex::child::child_command(prog, &args, vec![]);
+    let mut child = cmd.spawn().expect("spawn test child");
+    let stdin = child.stdin.take();
+    #[cfg(unix)]
+    let grandchild: i32 = {
+        use tokio::io::AsyncBufReadExt;
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        lines
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    crate::multiplex::supervisor::stop_child(child, stdin, Duration::from_millis(50)).await;
+    #[cfg(unix)]
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // SAFETY: signal 0 probes whether the grandchild pid still exists.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        assert_ne!(unsafe { libc::kill(grandchild, 0) }, 0);
+    }
+}

@@ -88,3 +88,38 @@ fn the_status_file_round_trips_and_renders_each_state() {
         "Profiles served by this gateway (PID 0):\n  none besides default\n"
     );
 }
+
+#[test]
+fn concurrent_status_reads_never_see_truncated_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let initial = ChildrenStatus {
+        supervisor_pid: 1,
+        children: BTreeMap::from([("work".into(), ChildState::Running { pid: 100 })]),
+    };
+    crate::multiplex::control::write_status(&root, &initial).unwrap();
+
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_writer = done.clone();
+    let root_writer = root.clone();
+    let writer = std::thread::spawn(move || {
+        for i in 0..50u32 {
+            let status = ChildrenStatus {
+                supervisor_pid: i,
+                children: BTreeMap::from([("work".into(), ChildState::Running { pid: 100 + i })]),
+            };
+            crate::multiplex::control::write_status(&root_writer, &status).unwrap();
+        }
+        done_writer.store(true, std::sync::atomic::Ordering::Release);
+    });
+    while !done.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(read_status(&root).is_some(), "reader saw truncated status");
+    }
+    writer.join().unwrap();
+    assert_eq!(read_status(&root).unwrap().supervisor_pid, 49);
+    // Cover error cleanup paths (missing parent and rename over directory).
+    assert!(crate::multiplex::control::write_status(&root.join("missing"), &initial).is_err());
+    let dir_target = tmp.path().join("as-dir");
+    fs::create_dir_all(dir_target.join(CHILDREN_FILE)).unwrap();
+    assert!(crate::multiplex::control::write_status(&dir_target, &initial).is_err());
+}
