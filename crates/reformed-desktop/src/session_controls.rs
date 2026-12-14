@@ -206,9 +206,14 @@ fn selector(
                     - ui.spacing().scroll.allocated_width();
                 ui.set_max_width(room);
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.selectable_value(current, None, first);
+                let mut picked = ui.selectable_value(current, None, first).clicked();
                 for option in options.iter().filter(|option| !option.is_empty()) {
-                    ui.selectable_value(current, Some(option.clone()), option);
+                    picked |= ui
+                        .selectable_value(current, Some(option.clone()), option)
+                        .clicked();
+                }
+                if picked {
+                    ui.close();
                 }
             })
             .response;

@@ -242,3 +242,152 @@ fn an_open_list_stops_taking_choices_once_its_selector_is_disabled() {
     harness.run();
     assert_eq!(harness.state_mut().take_actions(), vec![]);
 }
+
+#[test]
+fn keyboard_opens_selects_and_dismisses_the_effort_list() {
+    let mut harness = window(ONE_LINE, false, 1.0, SIZE, true);
+    enable_selectors(&mut harness, vec![FITTING_MODEL.into()]);
+    harness.run();
+
+    // Open the Effort list via keyboard focus + Space, then dismiss with Escape.
+    harness.get_by_label("Effort").focus();
+    harness.run();
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert!(
+        harness.query_by_label("Auto").is_some(),
+        "Space opens the focused Effort list"
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(
+        harness.query_by_label("Auto").is_none(),
+        "Escape dismisses the keyboard-opened list"
+    );
+    assert_eq!(harness.state_mut().take_actions(), vec![]);
+
+    // Reopen via keyboard, Tab/Arrow into the popup, and press Enter on a different option.
+    harness.get_by_label("Effort").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("low").is_some());
+    harness.get_by_label("low").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(
+        harness.state_mut().take_actions(),
+        vec![UiAction::UpdateSessionDefaults(
+            SessionDefaultsPatch::set_effort(Some("low".into()))
+        )],
+        "Enter selects the focused option"
+    );
+    assert!(
+        harness.query_by_label("low").is_none(),
+        "selecting via keyboard closes the list"
+    );
+}
+
+#[test]
+fn replacing_or_emptying_available_models_while_open_drops_removed_options() {
+    let mut harness = window(ONE_LINE, false, 1.0, SIZE, true);
+    enable_selectors(&mut harness, vec!["model-a".into(), "model-b".into()]);
+    harness.run();
+    harness.get_by_label("Model").click();
+    harness.run();
+    assert!(harness.query_by_label("model-a").is_some());
+
+    // Replace the list whilst the popup stays open: removed options disappear immediately.
+    harness
+        .state_mut()
+        .chat
+        .as_mut()
+        .expect("a chat")
+        .defaults
+        .available_models = vec!["model-c".into()];
+    harness.run();
+    assert!(
+        harness.query_by_label("model-a").is_none(),
+        "removed option cannot remain selectable"
+    );
+    assert!(harness.query_by_label("model-c").is_some());
+
+    // Emptying available_models disables the selector and prevents stale patches.
+    harness
+        .state_mut()
+        .chat
+        .as_mut()
+        .expect("a chat")
+        .defaults
+        .available_models
+        .clear();
+    harness.run();
+    assert!(harness.query_by_label("model-c").is_none());
+    assert!(harness.get_by_label("Model").accesskit_node().is_disabled());
+    assert_eq!(harness.state_mut().take_actions(), vec![]);
+}
+
+#[test]
+fn resizing_the_window_with_an_open_list_keeps_the_send_row_and_options_inside() {
+    let smallest = native_options()
+        .viewport
+        .min_inner_size
+        .expect("the app sets a minimum window size");
+    let mut harness = window(SIX_LINES, true, 1.0, SIZE, true);
+    enable_selectors(&mut harness, vec![FITTING_MODEL.into(), LONG_MODEL.into()]);
+    harness.run();
+    harness.get_by_label("Model").click();
+    harness.run();
+    assert!(harness.query_by_label(LONG_MODEL).is_some());
+
+    for target_size in [smallest, egui::vec2(1024.0, 720.0)] {
+        harness.set_size(target_size);
+        harness.run();
+        assert_send_row_inside(&harness, true);
+        assert_options_reachable(&mut harness, &[FITTING_MODEL.into(), LONG_MODEL.into()]);
+    }
+}
+
+#[test]
+fn escape_dismissal_preserves_keyboard_submission_and_stop_after_focus_changes() {
+    // 1. Idle chat: Escape closes the popup, then Enter in the composer still submits.
+    let mut idle = window("hello from keyboard", false, 1.0, SIZE, true);
+    enable_selectors(&mut idle, vec![FITTING_MODEL.into()]);
+    idle.run();
+    idle.get_by_label("Model").click();
+    idle.run();
+    assert!(idle.query_by_label(FITTING_MODEL).is_some());
+    idle.key_press(egui::Key::Escape);
+    idle.run();
+    assert!(idle.query_by_label(FITTING_MODEL).is_none());
+    assert_eq!(idle.state_mut().take_actions(), vec![]);
+    idle.get_by_role(accesskit::Role::MultilineTextInput)
+        .focus();
+    idle.run();
+    idle.key_press(egui::Key::Enter);
+    idle.run();
+    assert_eq!(
+        idle.state_mut().take_actions(),
+        vec![UiAction::Submit("hello from keyboard".into())],
+        "keyboard submission still works after Escape closes a popup"
+    );
+
+    // 2. Streaming chat: Escape closes the popup, focus moves to composer, next Escape stops.
+    let mut streaming = smallest_window_with_open_list("Effort");
+    streaming.key_press(egui::Key::Escape);
+    streaming.run();
+    assert!(streaming.query_by_label("Auto").is_none());
+    assert_eq!(streaming.state_mut().take_actions(), vec![]);
+    streaming
+        .get_by_role(accesskit::Role::MultilineTextInput)
+        .focus();
+    streaming.run();
+    streaming.key_press(egui::Key::Escape);
+    streaming.run();
+    assert_eq!(
+        streaming.state_mut().take_actions(),
+        vec![UiAction::StopTurn],
+        "Escape still stops a streaming turn after focus changes"
+    );
+}
