@@ -258,7 +258,7 @@ async fn fetch_one(
             let archive = layout.root.join(d.file);
             download::fetch_to_file(client, d.url, &archive, pin, &mut progress).await?;
             let placed = place_runtime(layout, rt, &archive);
-            let _ = std::fs::remove_file(&archive);
+            let _ = tokio::fs::remove_file(&archive).await;
             placed
         }
         None => {

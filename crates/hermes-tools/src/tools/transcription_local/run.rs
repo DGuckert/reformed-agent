@@ -63,8 +63,11 @@ pub(super) async fn run_tree(
     log: &Path,
 ) -> Result<ExitStatus, String> {
     let name = program.display();
-    let log_file =
-        File::create(log).map_err(|e| format!("cannot write {} ({e})", log.display()))?;
+    let log_file = tokio::fs::File::create(log)
+        .await
+        .map_err(|e| format!("cannot write {} ({e})", log.display()))?
+        .into_std()
+        .await;
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)

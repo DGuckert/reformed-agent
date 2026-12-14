@@ -824,7 +824,9 @@ impl VoiceManager {
             .suffix(&format!(".{extension}"))
             .tempfile()
             .map_err(saving)?;
-        std::fs::write(audio.path(), audio_data).map_err(saving)?;
+        tokio::fs::write(audio.path(), audio_data)
+            .await
+            .map_err(saving)?;
         hermes_tools::tools::transcription_local::transcribe(
             &hermes_config::hermes_home(),
             &hermes_tools::tools::transcription_local::load_stt_config(),
