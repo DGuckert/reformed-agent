@@ -51,6 +51,7 @@ fn helpers_get_only_the_variables_they_need() {
 async fn wav_input_needs_no_conversion_and_other_input_needs_ffmpeg() {
     let tmp = tempfile::tempdir().unwrap();
     let wav = tmp.path().join("clip.WAV");
+    std::fs::write(&wav, b"RIFF").unwrap();
     let limit = Duration::from_secs(30);
     assert_eq!(
         prepare_audio(&wav, tmp.path(), limit, Vec::new())
@@ -58,15 +59,66 @@ async fn wav_input_needs_no_conversion_and_other_input_needs_ffmpeg() {
             .unwrap(),
         wav
     );
+    // Network URLs and directories are refused before FFmpeg is invoked.
+    let url_err = prepare_audio(
+        Path::new("http://127.0.0.1:9/clip.ogg"),
+        tmp.path(),
+        limit,
+        Vec::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(url_err.contains("cannot be read"), "{url_err}");
+    let dir_err = prepare_audio(tmp.path(), tmp.path(), limit, Vec::new())
+        .await
+        .unwrap_err();
+    assert!(dir_err.contains("not a regular file"), "{dir_err}");
     // An empty PATH finds no FFmpeg.
     let empty = tmp.path().join("empty");
     std::fs::create_dir(&empty).unwrap();
+    let ogg = tmp.path().join("clip.ogg");
+    std::fs::write(&ogg, b"OggS").unwrap();
     let env = vec![(OsString::from("PATH"), empty.into_os_string())];
-    let err = prepare_audio(&tmp.path().join("clip.ogg"), tmp.path(), limit, env)
+    let err = prepare_audio(&ogg, tmp.path(), limit, env)
         .await
         .unwrap_err();
     assert!(err.starts_with("FFmpeg is needed to convert"), "{err}");
     assert!(err.contains("could not start ffmpeg"), "{err}");
+}
+
+#[tokio::test]
+async fn helper_stderr_capture_is_capped_at_max_log_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("capped.log");
+    #[cfg(unix)]
+    let (prog, args): (&Path, Vec<OsString>) = (
+        Path::new("sh"),
+        vec![
+            "-c".into(),
+            "head -c 100000 /dev/zero | tr '\\0' 'x' >&2".into(),
+        ],
+    );
+    #[cfg(windows)]
+    let (prog, args): (&Path, Vec<OsString>) = (
+        Path::new("cmd"),
+        vec![
+            "/C".into(),
+            "for /L %i in (1,1,1000) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 1>&2".into(),
+        ],
+    );
+    let status = run_tree(
+        prog,
+        &args,
+        tmp.path(),
+        helper_env(),
+        Duration::from_secs(15),
+        &log,
+    )
+    .await
+    .unwrap();
+    assert!(status.success());
+    let len = std::fs::metadata(&log).unwrap().len() as usize;
+    assert_eq!(len, MAX_LOG_BYTES);
 }
 
 #[tokio::test]

@@ -9,9 +9,14 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use hermes_environments::local::process_tree::{self, ProcessTree};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// The most of a helper's standard error quoted in an error.
 const MAX_LOG_TAIL_BYTES: u64 = 2048;
+/// Hard ceiling on bytes written to a helper's stderr log file.
+pub(super) const MAX_LOG_BYTES: usize = 64 * 1024;
+/// Hard ceiling on converted WAV output size passed to FFmpeg (`-fs`).
+pub(super) const MAX_WAV_BYTES: u64 = 128 << 20;
 
 /// The only variables a helper is given: `PATH` and, on Windows, what the C runtime needs.
 pub(super) fn helper_env() -> Vec<(OsString, OsString)> {
@@ -50,10 +55,32 @@ pub(super) fn log_tail(path: &Path) -> String {
     String::from_utf8_lossy(&tail).trim().to_string()
 }
 
+/// Drains `reader` to EOF, writing at most `cap` bytes to `log_file`.
+async fn drain_capped(
+    mut reader: tokio::process::ChildStderr,
+    mut log_file: tokio::fs::File,
+    cap: usize,
+) {
+    let mut written = 0usize;
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = reader.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        let room = cap.saturating_sub(written);
+        if room > 0 {
+            let take = n.min(room);
+            let _ = log_file.write_all(&buf[..take]).await;
+            written += take;
+        }
+    }
+    let _ = log_file.flush().await;
+}
+
 /// Runs `program` in `cwd` with only `env`, no input, standard output discarded and
-/// standard error written to `log`. The program and everything it starts run as one
-/// process tree (a process group on Unix, a job object on Windows), which is ended when
-/// `limit` passes or this future is dropped.
+/// standard error written (bounded to [`MAX_LOG_BYTES`]) to `log`. The program and
+/// everything it starts run as one process tree (a process group on Unix, a job object on
+/// Windows), which is ended when `limit` passes or this future is dropped.
 pub(super) async fn run_tree(
     program: &Path,
     args: &[OsString],
@@ -65,9 +92,7 @@ pub(super) async fn run_tree(
     let name = program.display();
     let log_file = tokio::fs::File::create(log)
         .await
-        .map_err(|e| format!("cannot write {} ({e})", log.display()))?
-        .into_std()
-        .await;
+        .map_err(|e| format!("cannot write {} ({e})", log.display()))?;
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
@@ -76,7 +101,7 @@ pub(super) async fn run_tree(
         .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::from(log_file))
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     let (mut child, tree) = process_tree::spawn(&mut command).map_err(|e| {
         format!(
@@ -84,6 +109,23 @@ pub(super) async fn run_tree(
              stt.local.binary and stt.local.binary_sha256 to a whisper-cli built for it."
         )
     })?;
+    let drainer = child
+        .stderr
+        .take()
+        .map(|stderr| tokio::spawn(drain_capped(stderr, log_file, MAX_LOG_BYTES)));
+    let outcome = wait_with_tree(&mut child, tree, name, limit).await;
+    if let Some(task) = drainer {
+        let _ = task.await;
+    }
+    outcome
+}
+
+async fn wait_with_tree(
+    child: &mut tokio::process::Child,
+    tree: ProcessTree,
+    name: std::path::Display<'_>,
+    limit: Duration,
+) -> Result<ExitStatus, String> {
     let mut guard = TreeGuard(Some(tree));
     match tokio::time::timeout(limit, child.wait()).await {
         Ok(status) => {
@@ -101,25 +143,12 @@ pub(super) async fn run_tree(
     }
 }
 
-/// `audio` as a file `whisper-cli` reads: WAV as it is, anything else converted to 16 kHz
-/// mono WAV by FFmpeg in `work`, as upstream does (`audio.py:143-155`).
-pub(super) async fn prepare_audio(
-    audio: &Path,
-    work: &Path,
-    limit: Duration,
-    env: Vec<(OsString, OsString)>,
-) -> Result<PathBuf, String> {
-    let is_wav = audio
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
-    if is_wav {
-        return Ok(audio.to_path_buf());
-    }
-    let wav = work.join("input.wav");
-    let log = work.join("ffmpeg.log");
-    let args: Vec<OsString> = vec![
+fn ffmpeg_args(audio: &Path, wav: &Path) -> Vec<OsString> {
+    vec![
         "-nostdin".into(),
         "-y".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
         audio.into(),
         "-ar".into(),
@@ -128,8 +157,38 @@ pub(super) async fn prepare_audio(
         "1".into(),
         "-c:a".into(),
         "pcm_s16le".into(),
-        wav.clone().into(),
-    ];
+        "-fs".into(),
+        MAX_WAV_BYTES.to_string().into(),
+        wav.into(),
+    ]
+}
+
+/// `audio` as a file `whisper-cli` reads: WAV as it is, anything else converted to 16 kHz
+/// mono WAV by FFmpeg in `work`, as upstream does (`audio.py:143-155`).
+pub(super) async fn prepare_audio(
+    audio: &Path,
+    work: &Path,
+    limit: Duration,
+    env: Vec<(OsString, OsString)>,
+) -> Result<PathBuf, String> {
+    let meta = tokio::fs::metadata(audio)
+        .await
+        .map_err(|e| format!("audio file {} cannot be read ({e})", audio.display()))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "audio path {} is not a regular file",
+            audio.display()
+        ));
+    }
+    if audio
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+    {
+        return Ok(audio.to_path_buf());
+    }
+    let wav = work.join("input.wav");
+    let log = work.join("ffmpeg.log");
+    let args = ffmpeg_args(audio, &wav);
     let status = run_tree(Path::new("ffmpeg"), &args, work, env, limit, &log)
         .await
         .map_err(|e| {
