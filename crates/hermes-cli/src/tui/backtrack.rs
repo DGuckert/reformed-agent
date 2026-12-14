@@ -51,16 +51,7 @@ pub(super) fn history_fingerprint(app: &App) -> u64 {
     mix(&mut hash, app.session_id.as_bytes());
     mix(&mut hash, &(app.messages.len() as u64).to_le_bytes());
     for m in &app.messages {
-        mix(&mut hash, format!("{:?}", m.role).as_bytes());
-        mix(
-            &mut hash,
-            m.content.as_deref().unwrap_or_default().as_bytes(),
-        );
-        mix(
-            &mut hash,
-            m.tool_call_id.as_deref().unwrap_or_default().as_bytes(),
-        );
-        mix(&mut hash, m.name.as_deref().unwrap_or_default().as_bytes());
+        mix(&mut hash, &serde_json::to_vec(m).unwrap_or_default());
     }
     hash
 }

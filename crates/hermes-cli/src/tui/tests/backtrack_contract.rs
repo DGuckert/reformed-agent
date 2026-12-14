@@ -82,9 +82,14 @@ fn esc_esc_on_an_idle_empty_composer_primes_then_opens_the_picker_newest_first()
     assert!(matches!(modal.kind, PickerKind::Backtrack));
     let labels: Vec<_> = modal.items.iter().map(|item| item.label.as_str()).collect();
     assert_eq!(labels, ["3. third prompt", "2. second prompt", "1. first prompt"]);
-    // Each entry names its message's position and the history length.
+    // Each entry names its message's position and the full-history fingerprint.
     let values: Vec<_> = modal.items.iter().map(|item| item.value.as_str()).collect();
-    assert_eq!(values, ["5:7", "3:7", "1:7"]);
+    let expected = [
+        backtrack_value(&app, 5),
+        backtrack_value(&app, 3),
+        backtrack_value(&app, 1),
+    ];
+    assert_eq!(values, expected);
     assert_eq!(backtrack_contents(&app), before);
 }
 
@@ -424,7 +429,7 @@ fn a_history_that_changed_after_the_pick_refuses_the_rewind_and_keeps_the_edit()
     ) {
         return;
     }
-    let changes: [(&str, fn(&mut App)); 4] = [
+    let changes: [(&str, fn(&mut App)); 5] = [
         // Same text at the same user-turn position, different message.
         ("a duplicate prompt inserted before it", |app| {
             app.messages.splice(
@@ -437,6 +442,9 @@ fn a_history_that_changed_after_the_pick_refuses_the_rewind_and_keeps_the_edit()
         }),
         ("an earlier prompt replaced at the same length", |app| {
             app.messages[1] = Message::user("altered first prompt");
+        }),
+        ("an earlier message's reasoning changed", |app| {
+            app.messages[2].reasoning_content = Some("changed thought".into());
         }),
         ("the picked prompt rewritten", |app| {
             app.messages[3] = Message::user("rewritten elsewhere");
