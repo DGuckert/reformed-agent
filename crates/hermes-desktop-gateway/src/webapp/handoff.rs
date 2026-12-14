@@ -1,13 +1,15 @@
 //! How a browser gets the credential without it crossing a URL, argv or output (upstream
 //! hermes_cli/web_routers/webapp.py): one-use tickets, the 2 credential-free pages that spend
-//! them, `POST /webapp/window-session` and the browser's socket tickets.
+//! them, `POST /webapp/window-session` and the browser's socket tickets. Portable, so the
+//! dashboard ([`crate::dashboard`]) signs in with the same tickets, page and origin check.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::credential::random_token;
+use axum::http::{header, HeaderMap};
+use base64::Engine;
 
 /// How long a launch link works (upstream `LAUNCH_TICKET_TTL_SECONDS`).
 pub const LAUNCH_TTL: Duration = Duration::from_secs(60);
@@ -17,6 +19,36 @@ pub const WINDOW_TTL: Duration = Duration::from_secs(30);
 pub const SOCKET_TTL: Duration = Duration::from_secs(30);
 const MAX_HANDOFF: usize = 128;
 const MAX_SOCKET: usize = 256;
+
+/// 32 bytes from the OS in unpadded base64url (43 characters).
+pub fn random_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Whether `headers` hold no `Origin`, or exactly one that is [`own_origin`].
+pub fn origin_absent_or_own(headers: &HeaderMap, port: u16) -> bool {
+    headers.get_all(header::ORIGIN).iter().next().is_none() || own_origin(headers, port)
+}
+
+/// Whether `headers` hold exactly one `Origin` naming this request's own `Host`, and that `Host`
+/// is a loopback name on `port`, the listener's. The Host guard checks the same in front of every
+/// route; this does not rely on it, so a rebinding page (its own name as `Host` and `Origin`) is
+/// refused here too.
+pub fn own_origin(headers: &HeaderMap, port: u16) -> bool {
+    let origins: Vec<_> = headers.get_all(header::ORIGIN).iter().collect();
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    match (origins.as_slice(), host) {
+        ([origin], Some(host)) => {
+            crate::is_loopback_authority(host, port)
+                && origin
+                    .to_str()
+                    .is_ok_and(|o| o.eq_ignore_ascii_case(&format!("http://{host}")))
+        }
+        _ => false,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -143,6 +175,15 @@ impl Tickets {
         }
         let entry = issued.remove(ticket)?;
         (entry.expires > Instant::now()).then_some(entry.generation)
+    }
+
+    /// Moves every ticket's expiry `by` earlier, as if it were minted that long ago.
+    #[cfg(test)]
+    pub(crate) fn backdate(&self, by: Duration) {
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in issued.values_mut() {
+            entry.expires -= by;
+        }
     }
 
     /// Rotates the credential through `rotate` and drops every ticket of an older generation, all
@@ -331,6 +372,66 @@ if (!/^[a-f0-9-]{36}$/.test(id)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with(pairs: &[(header::HeaderName, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(name, value.parse().unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn an_own_origin_is_a_loopback_host_on_this_port_not_whatever_host_is_sent() {
+        let (host, origin) = (header::HOST, header::ORIGIN);
+        for name in ["127.0.0.1:9120", "localhost:9120", "[::1]:9120"] {
+            let pair = with(&[
+                (host.clone(), name),
+                (origin.clone(), &format!("http://{name}")),
+            ]);
+            assert!(own_origin(&pair, 9120), "{name}");
+            assert!(origin_absent_or_own(&pair, 9120), "{name}");
+        }
+        // A rebinding page sends its own name as both Host and Origin: refused without relying on
+        // the Host guard in front.
+        for name in [
+            "evil.example:9120",
+            "127.0.0.1:9121",
+            "127.0.0.2:9120",
+            "localhost",
+        ] {
+            let pair = with(&[
+                (host.clone(), name),
+                (origin.clone(), &format!("http://{name}")),
+            ]);
+            assert!(!own_origin(&pair, 9120), "{name}");
+            assert!(!origin_absent_or_own(&pair, 9120), "{name}");
+        }
+        let foreign = with(&[
+            (host.clone(), "127.0.0.1:9120"),
+            (origin.clone(), "http://evil.example"),
+        ]);
+        assert!(!own_origin(&foreign, 9120));
+        let absent = with(&[(host.clone(), "127.0.0.1:9120")]);
+        assert!(!own_origin(&absent, 9120));
+        assert!(origin_absent_or_own(&absent, 9120));
+        let twice = with(&[
+            (host, "127.0.0.1:9120"),
+            (origin.clone(), "http://127.0.0.1:9120"),
+            (origin, "http://127.0.0.1:9120"),
+        ]);
+        assert!(!own_origin(&twice, 9120));
+    }
+
+    #[test]
+    fn a_random_token_is_43_url_safe_characters_and_fresh() {
+        let token = random_token();
+        assert_eq!(token.len(), 43);
+        assert!(token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        assert_ne!(token, random_token());
+    }
 
     #[test]
     fn a_ticket_is_spent_once_and_only_as_its_kind() {

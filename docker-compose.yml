@@ -9,8 +9,9 @@
 # so files created in the container stay writable from the host.
 #
 # Security notes:
-#   - Dashboard binds to 127.0.0.1 by default.
+#   - The API server is off unless config.yaml or API_SERVER_ENABLED turns it on.
 #   - To expose API server beyond localhost, set API_SERVER_KEY and API_SERVER_HOST.
+#   - The dashboard is a separate command (reformed dashboard) on 127.0.0.1 only.
 #
 services:
   gateway:
@@ -28,7 +29,7 @@ services:
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
+      # - API_SERVER_ENABLED=true
       # - API_SERVER_HOST=0.0.0.0
       # - API_SERVER_KEY=${API_SERVER_KEY}
-    # Dashboard configures the API before starting this profile's single gateway.
-    command: ["reformed", "dashboard", "--host", "127.0.0.1", "--no-open"]
+    command: ["reformed", "gateway", "run"]

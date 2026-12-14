@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Status</h1>
+<dl>
+<dt>Version</dt>
+<dd>{{ version }}</dd>
+<dt>Home</dt>
+<dd><code>{{ home }}</code></dd>
+<dt>Gateway</dt>
+<dd>{% if gateway_pid %}running (PID {{ gateway_pid }}){% else %}not running{% endif %}</dd>
+<dt>Model</dt>
+<dd>{% if model %}{{ model }}{% else %}not set{% endif %}</dd>
+<dt>Platforms enabled</dt>
+<dd>{% if platforms %}{{ platforms|join(", ") }}{% else %}none{% endif %}</dd>
+</dl>
+{% if not config_read %}
+<p class="warning" role="status">config.yaml could not be read, so the model and platforms are not shown. Run <code>reformed doctor</code> to see why.</p>
+{% endif %}
+<p class="note">Model and platforms are as <code>config.yaml</code> sets them. This page is read-only.</p>
+{% endblock %}

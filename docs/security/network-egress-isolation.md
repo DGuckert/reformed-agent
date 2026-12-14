@@ -37,8 +37,9 @@ Use two Docker networks:
 - `egress`: bridge network with outbound access; attach only services that need
   platform APIs, model APIs, or update endpoints.
 
-The dashboard runs inside the gateway and listens on its loopback interface.
-It does not require a second service.
+The `gateway` service runs the gateway only. The dashboard is a separate
+command, `reformed dashboard`, run when needed; it listens on loopback only and
+needs no service of its own.
 
 ## Upgrading an existing override
 

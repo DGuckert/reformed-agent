@@ -42,7 +42,7 @@ docker run -d \
   reformed-agent reformed gateway run
 ```
 
-Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want the dashboard or external tools to reach the gateway.
+Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want external tools to reach the gateway.
 
 Note: the API server is gated on `API_SERVER_ENABLED=true`. To expose it beyond `127.0.0.1` inside the container, also set `API_SERVER_HOST=0.0.0.0` and an `API_SERVER_KEY` (minimum 8 characters — generate one with `openssl rand -hex 32`). Example:
 
@@ -63,7 +63,7 @@ Opening any port on an internet facing machine is a security risk. You should no
 
 ## Running the dashboard
 
-Run the dashboard with `reformed dashboard`. Keep the default loopback bind for local use:
+Run the read-only [web dashboard](./features/web-dashboard.md) with `reformed dashboard`. It binds loopback only, so use the host network:
 
 ```sh
 docker run -it --rm \
@@ -74,9 +74,9 @@ docker run -it --rm \
   reformed-agent reformed dashboard --host 127.0.0.1 --no-open
 ```
 
-For persistent deployments, run the dashboard as the separate service shown in this repository's `docker-compose.yml`. The compose service shares the same `/data` volume and host network namespace as the gateway, and binds the dashboard to `127.0.0.1` by default.
+With `--no-open` the dashboard prints a one-use sign-in link. Open it in a browser on the same machine within 60 seconds.
 
-Binding the dashboard/API surface to `0.0.0.0` requires an explicit `--insecure` acknowledgement on `reformed dashboard`, but that flag does **not** disable API authentication. The Rust API server still refuses network-accessible binds without `API_SERVER_KEY`.
+The dashboard refuses any host other than `127.0.0.1`, `::1` or `localhost`, with or without `--insecure`. It does not start the gateway or turn on the API server: this repository's `docker-compose.yml` runs `reformed gateway run`, and the API server is on only when `config.yaml` or `API_SERVER_ENABLED=true` turns it on. The Rust API server still refuses network-accessible binds without `API_SERVER_KEY`.
 
 :::note
 There is no `HERMES_DASHBOARD_INSECURE` Docker escape hatch in the Rust/tini entrypoint. Use loopback, SSH/Tailscale, or a real `API_SERVER_KEY` for any network-accessible bind.

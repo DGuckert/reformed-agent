@@ -52,11 +52,12 @@ def test_compose_mounts_the_selected_profile_once(tmp_path: Path) -> None:
         assert not volume.get("bind", {}).get("create_host_path", False)
 
 
-def test_compose_keeps_dashboard_localhost_by_default() -> None:
+def test_compose_runs_the_gateway_with_the_api_server_off_by_default() -> None:
     text = COMPOSE.read_text()
 
     assert "  dashboard:" not in text
     assert text.count("    command:") == 1
-    assert 'command: ["reformed", "dashboard", "--host", "127.0.0.1", "--no-open"]' in text
+    assert 'command: ["reformed", "gateway", "run"]' in text
+    assert "# - API_SERVER_ENABLED=true" in text
     assert "# - API_SERVER_HOST=0.0.0.0" in text
     assert "# - API_SERVER_KEY=${API_SERVER_KEY}" in text

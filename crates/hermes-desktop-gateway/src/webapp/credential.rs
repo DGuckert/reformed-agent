@@ -9,22 +9,16 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use base64::Engine;
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
+
+use super::handoff::random_token;
 
 pub const FOLDER: &str = "webapp";
 pub const FILE: &str = "session-token";
 
 /// The token's length: 32 random bytes in unpadded base64url, as `secrets.token_urlsafe(32)`.
 pub const TOKEN_LEN: usize = 43;
-
-/// 32 bytes from the OS in unpadded base64url (43 characters).
-pub fn random_token() -> String {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("the OS random source is available");
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
 
 /// Whether `token` has the shape [`random_token`] gives.
 pub fn well_formed(token: &str) -> bool {

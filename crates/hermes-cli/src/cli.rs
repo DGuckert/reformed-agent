@@ -116,10 +116,10 @@ pub enum CliCommand {
     /// Manage the local Kanban board without starting an interactive session.
     Kanban(KanbanArgs),
 
-    /// Start the dashboard-compatible local HTTP UI/API helper.
+    /// Serve the read-only web dashboard on this machine (127.0.0.1:9119 by default).
     Dashboard(DashboardArgs),
 
-    /// Start the headless dashboard-compatible HTTP API helper.
+    /// Alias of `dashboard`.
     Serve(DashboardArgs),
 
     /// Serve the desktop gateway as the private child of a desktop app.
@@ -607,7 +607,7 @@ pub struct DashboardArgs {
     /// Do not auto-open browser.
     #[arg(long)]
     pub no_open: bool,
-    /// Allow binding to non-localhost.
+    /// No effect yet: the dashboard binds loopback only until it has a password sign-in.
     #[arg(long)]
     pub insecure: bool,
 }

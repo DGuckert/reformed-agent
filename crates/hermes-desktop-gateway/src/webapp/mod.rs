@@ -23,7 +23,6 @@ pub mod routes;
 pub mod assets;
 #[cfg(unix)]
 pub mod credential;
-#[cfg(unix)]
 pub mod handoff;
 #[cfg(unix)]
 pub mod settings;

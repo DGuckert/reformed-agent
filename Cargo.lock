@@ -2801,6 +2801,7 @@ dependencies = [
  "hermes-tool-planning",
  "hermes-tools",
  "libc",
+ "minijinja",
  "percent-encoding",
  "reqwest",
  "rusqlite",

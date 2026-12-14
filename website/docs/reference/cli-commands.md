@@ -70,7 +70,7 @@ reformed [global-options] <command> [subcommand/options]
 | `reformed sessions` | Browse, export, prune, rename, and delete sessions. |
 | `reformed insights` | Show token/cost/activity analytics. |
 | `reformed claw` | OpenClaw migration helpers. |
-| `reformed dashboard` | Launch the web dashboard for managing config, API keys, and sessions. |
+| `reformed dashboard` | Serve the read-only web dashboard on this machine. |
 | `reformed profile` | Manage profiles — multiple isolated Hermes instances. |
 | `reformed completion` | Print shell completion scripts (bash/zsh/fish). |
 | `reformed version` | Show version information. |
@@ -1082,19 +1082,22 @@ reformed claw migrate --source /home/user/old-openclaw
 reformed dashboard [options]
 ```
 
-Launch the web dashboard-compatible local HTTP UI/API helper for managing configuration, API keys, and monitoring sessions. Reformed Agent ships this as part of the Rust runtime; do not install the app with Python extras. See [Web Dashboard](/docs/user-guide/features/web-dashboard) for full documentation.
+Serve the read-only web dashboard on this machine until Ctrl+C. The pages are built into the `reformed` binary. The browser signs in with a one-use link, which the command opens (Linux) or prints. `reformed serve` is the same command. See [Web Dashboard](/docs/user-guide/features/web-dashboard) for full documentation.
+
+The command writes nothing to `config.yaml` and does not start the gateway or the API server; turn the API server on with `platforms.api_server` (see [API Server](/docs/user-guide/features/api-server)).
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--port` | `9119` | Port to run the web server on |
-| `--host` | `127.0.0.1` | Bind address |
-| `--no-open` | — | Don't auto-open the browser |
+| `--port` | `9119` | Port to serve on |
+| `--host` | `127.0.0.1` | Loopback address to bind: `127.0.0.1`, `::1` or `localhost` |
+| `--no-open` | — | Print the sign-in link instead of opening a browser |
+| `--insecure` | — | No effect yet: other hosts are refused until the dashboard has a password sign-in |
 
 ```bash
-# Default — opens browser to http://127.0.0.1:9119
+# Default: serves on http://127.0.0.1:9119 and opens or prints the sign-in link
 reformed dashboard
 
-# Custom port, no browser
+# Custom port, print the link
 reformed dashboard --port 8080 --no-open
 ```
 
