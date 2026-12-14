@@ -1083,6 +1083,8 @@ fn read_unquoted_backslash(
             chars.next();
             if chars.peek() == Some(&'\n') {
                 chars.next();
+            } else {
+                current.push('\r');
             }
         }
         Some(next)

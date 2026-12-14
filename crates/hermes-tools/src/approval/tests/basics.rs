@@ -383,6 +383,7 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
     assert!(!is_disk_format_words(&[]));
     assert!(!is_disk_format_command(r#"echo "note \" format D:""#));
     assert!(!is_disk_format_command(r"echo \; format D:"));
+    assert_eq!(split_shell_commands("echo a\\\rb"), vec![vec!["echo", "a\rb"]]);
 
     for denied in [
         ":(){ :|:& };:",
