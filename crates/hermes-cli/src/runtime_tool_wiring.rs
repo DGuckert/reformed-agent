@@ -160,10 +160,12 @@ impl ClarifyBackend for StdioClarifyBackend {
         }
         let question_owned = question.to_string();
         let task = tokio::task::spawn_blocking(move || {
-            write_clarify_prompt(&question_owned, &choices_vec, &mut std::io::stderr().lock())?;
-            let line = crate::terminal_input::LineReader::stdin()
-                .next_line(&std::sync::atomic::AtomicBool::new(false));
-            read_clarify_answer(&choices_vec, line)
+            ask_clarify(
+                crate::terminal_input::LineReader::stdin(),
+                &mut std::io::stderr(),
+                &question_owned,
+                &choices_vec,
+            )
         })
         .await
         .map_err(clarify_join_err)??;
@@ -200,6 +202,21 @@ fn write_clarify_prompt(
     writer
         .flush()
         .map_err(|e| hermes_core::ToolError::ExecutionFailed(format!("clarify flush failed: {e}")))
+}
+
+/// Show `question` on `output`, unlocked so no lock is held while waiting,
+/// and read the answer from `input`.
+pub(crate) fn ask_clarify(
+    input: &crate::terminal_input::LineReader,
+    output: &mut dyn std::io::Write,
+    question: &str,
+    choices_vec: &[String],
+) -> Result<String, hermes_core::ToolError> {
+    let mut prompt = Vec::new();
+    write_clarify_prompt(question, choices_vec, &mut prompt)?;
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    let line = input.next_line(&ended, output, &String::from_utf8_lossy(&prompt));
+    read_clarify_answer(choices_vec, line)
 }
 
 fn read_clarify_answer(

@@ -4,7 +4,7 @@ use serde_json::json;
 use std::io::{BufRead, Cursor};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn option(value: &str, label: &str) -> ChoiceOption {
     ChoiceOption {
@@ -18,8 +18,7 @@ fn script(text: &str) -> LineReader {
     let mut lines = Cursor::new(text.as_bytes().to_vec());
     LineReader::spawn(move || {
         let mut line = String::new();
-        let read = lines.read_line(&mut line).map(|_| line);
-        (Instant::now(), read)
+        lines.read_line(&mut line).map(|_| line)
     })
 }
 
@@ -345,8 +344,7 @@ impl Drop for Recorder {
 async fn a_request_dropped_mid_read_frees_the_terminal_and_shows_nothing_more() {
     let (typing, typed) = channel::<&'static str>();
     let input: &'static LineReader = Box::leak(Box::new(LineReader::spawn(move || {
-        let text = typed.recv().unwrap_or_default();
-        (Instant::now(), Ok(text.to_string()))
+        Ok(typed.recv().unwrap_or_default().to_string())
     })));
     let shown = Arc::new(Mutex::new(Vec::new()));
     let (done, finished) = channel();
@@ -379,6 +377,34 @@ async fn a_request_dropped_mid_read_frees_the_terminal_and_shows_nothing_more() 
         .recv_timeout(Duration::from_secs(5))
         .expect("the prompt stops once its request has ended");
     assert_eq!(text(), before);
+}
+
+#[test]
+fn an_answer_typed_for_an_ended_request_is_never_the_clarify_answer() {
+    use crate::runtime_tool_wiring::ask_clarify;
+    use crate::terminal_input::tests::{typed, Shown, WAIT};
+    use crate::terminal_input::STALE;
+    let (reader, typing, asks) = typed();
+    let ended = AtomicBool::new(false);
+    let (shows, shown) = channel();
+    let reader = &reader;
+    std::thread::scope(|scope| {
+        let asking = scope.spawn(|| ask(&booking(), reader, &mut std::io::sink(), &ended));
+        asks.recv_timeout(WAIT).unwrap();
+        // The client gives up whilst the person is still typing the seats.
+        ended.store(true, Ordering::SeqCst);
+        assert!(asking.join().unwrap().is_err());
+        let choices = ["window".to_string()];
+        let clarify =
+            scope.spawn(move || ask_clarify(reader, &mut Shown(shows), "Which table?", &choices));
+        assert_eq!(shown.recv_timeout(WAIT).unwrap(), STALE);
+        typing.send("4\n").unwrap();
+        let question = shown.recv_timeout(WAIT).unwrap();
+        assert!(question.ends_with("[clarify] answer> "), "{question}");
+        asks.recv_timeout(WAIT).unwrap();
+        typing.send("corner\n").unwrap();
+        assert_eq!(clarify.join().unwrap().unwrap(), "corner");
+    });
 }
 
 #[test]

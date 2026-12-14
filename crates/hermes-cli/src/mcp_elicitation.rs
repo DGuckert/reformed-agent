@@ -12,7 +12,7 @@ use hermes_mcp::{
 };
 use serde_json::{Map, Value};
 
-use crate::terminal_input::{check_open, LineReader};
+use crate::terminal_input::{say, LineReader};
 
 /// The callback for a session where a person at this terminal can answer,
 /// else `None`, so that MCP clients do not declare elicitation.
@@ -98,15 +98,14 @@ fn described(field: &ElicitationField, value: &Value) -> String {
     parts.join(", ")
 }
 
-/// Write `text` unless the request has ended.
-fn say(output: &mut dyn Write, ended: &AtomicBool, text: &str) -> std::io::Result<()> {
-    check_open(ended)?;
-    output.write_all(text.as_bytes())?;
-    output.flush()
-}
-
-fn read(input: &LineReader, ended: &AtomicBool) -> std::io::Result<Reply> {
-    let line = input.next_line(ended)?;
+/// Show `prompt` and read the reply to it.
+fn read(
+    input: &LineReader,
+    output: &mut dyn Write,
+    ended: &AtomicBool,
+    prompt: &str,
+) -> std::io::Result<Reply> {
+    let line = input.next_line(ended, output, prompt)?;
     Ok(match line.trim() {
         _ if line.is_empty() => Reply::Stop(ElicitationResponse::Cancel),
         "/decline" => Reply::Stop(ElicitationResponse::Decline),
@@ -186,8 +185,7 @@ fn answers(
     let mut content = Map::new();
     for field in &request.fields {
         loop {
-            say(output, ended, &prompt(field))?;
-            let line = match read(input, ended)? {
+            let line = match read(input, output, ended, &prompt(field))? {
                 Reply::Line(line) => line,
                 Reply::Stop(response) => return Ok(Err(response)),
             };
@@ -226,8 +224,7 @@ fn review(
         "[mcp] Send these answers? [y]es, [e]dit, [n]o or /cancel: "
     };
     loop {
-        say(output, ended, question)?;
-        let line = match read(input, ended)? {
+        let line = match read(input, output, ended, question)? {
             Reply::Line(line) => line,
             Reply::Stop(response) => return Ok(Some(response)),
         };
