@@ -469,3 +469,5 @@ include!("tests/config_includes.rs");
 include!("tests/repository_layout.rs");
 
 include!("tests/config_edges.rs");
+
+include!("tests/lazy_fetch_probe.rs");

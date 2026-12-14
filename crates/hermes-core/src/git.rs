@@ -17,6 +17,11 @@ pub enum LazyFetchGuard {
     /// Git 2.39.1 to 2.44 have no such option, and fetch only from a promisor
     /// remote, so the snapshot is kept for a repository whose config names none.
     NoPromisorRemote,
+    /// A git without the option that a probe shows refuses to fetch when
+    /// `GIT_NO_LAZY_FETCH` is set: the maintenance releases that added it and
+    /// distribution builds that backport it under an older version string
+    /// (Ubuntu 24.04's 2.43.0). A partial clone keeps its snapshot.
+    NoLazyFetchEnv,
 }
 
 /// The guard the installed git supports, or `None` for a git that cannot
@@ -43,9 +48,104 @@ fn probe_lazy_fetch_guard(git: &std::ffi::OsStr) -> Option<LazyFetchGuard> {
     if version(Some("--no-lazy-fetch")).is_some() {
         return Some(LazyFetchGuard::Flag);
     }
-    let printed = version(None)?;
-    is_git_2_39_1_or_later(&String::from_utf8_lossy(&printed.stdout))
-        .then_some(LazyFetchGuard::NoPromisorRemote)
+    let printed = String::from_utf8_lossy(&version(None)?.stdout).into_owned();
+    if !is_git_2_39_1_or_later(&printed) {
+        return None;
+    }
+    // Measured once per process for each git and version it reports.
+    static PROBED: std::sync::Mutex<BTreeMap<(std::ffi::OsString, String), bool>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let honoured = *PROBED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry((git.to_owned(), printed))
+        .or_insert_with(|| honours_no_lazy_fetch_env(git, &std::env::temp_dir()));
+    Some(if honoured {
+        LazyFetchGuard::NoLazyFetchEnv
+    } else {
+        LazyFetchGuard::NoPromisorRemote
+    })
+}
+
+/// Whether `git` honours `GIT_NO_LAZY_FETCH`, measured in a new directory
+/// under `tmp`: a one-file repository is cloned with `--filter=blob:none` and
+/// its missing blob read with the variable set. A git that honours it fails
+/// the read and the blob stays missing. Any other outcome, including a
+/// directory that cannot be made, reads as not honoured.
+fn honours_no_lazy_fetch_env(git: &std::ffi::OsStr, tmp: &Path) -> bool {
+    let Ok(dir) = tempfile::Builder::new()
+        .prefix("hermes-lazy-fetch-")
+        .tempdir_in(tmp)
+    else {
+        return false;
+    };
+    let run = |repo: &str, args: &[&str]| {
+        output_within_timeout(
+            Command::new(git)
+                .arg("-C")
+                .arg(dir.path().join(repo))
+                .args(args)
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", dir.path().join("no-config"))
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .suppress_windows_console(),
+            GIT_SNAPSHOT_TIMEOUT,
+        )
+    };
+    let ok = |repo: &str, args: &[&str]| run(repo, args).filter(|output| output.status.success());
+    let measured = || {
+        ok("", &["init", "-q", "src"])?;
+        std::fs::write(dir.path().join("src/f"), "probe\n").ok()?;
+        ok("src", &["add", "f"])?;
+        ok(
+            "src",
+            &[
+                "-c",
+                "user.name=hermes",
+                "-c",
+                "user.email=hermes@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "probe",
+            ],
+        )?;
+        ok("src", &["config", "uploadpack.allowFilter", "true"])?;
+        let blob = ok("src", &["rev-parse", "HEAD:f"])?;
+        let sha = String::from_utf8_lossy(&blob.stdout).trim().to_owned();
+        // `--no-local` sends even a path through upload-pack, which applies the filter.
+        ok(
+            "",
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "clone",
+                "-q",
+                "--bare",
+                "--no-local",
+                "--filter=blob:none",
+                "src",
+                "dst",
+            ],
+        )?;
+        let read = run("dst", &["cat-file", "-p", &sha])?;
+        let listed = ok(
+            "dst",
+            &["rev-list", "--objects", "--missing=print", "--all"],
+        )?;
+        let missing = format!("?{sha}");
+        Some(
+            !read.status.success()
+                && String::from_utf8_lossy(&listed.stdout)
+                    .split_whitespace()
+                    .any(|entry| entry == missing),
+        )
+    };
+    measured().unwrap_or(false)
 }
 
 /// Whether `git version` printed 2.39.1 or a later version. An older git gets
@@ -240,8 +340,8 @@ fn workspace_git_with(
             }
             // Any of these keys can make a promisor remote, with or without a
             // remote name, and nothing on the command line switches one off.
-            // Whatever its value, without `--no-lazy-fetch` the repository
-            // gets no snapshot.
+            // Whatever its value, a git that neither takes `--no-lazy-fetch`
+            // nor honours `GIT_NO_LAZY_FETCH` gives the repository no snapshot.
             (b"remote", b"promisor" | b"partialclonefilter") | (b"extensions", b"partialclone")
                 if guard == LazyFetchGuard::NoPromisorRemote =>
             {
@@ -273,7 +373,9 @@ fn workspace_git_with(
         // A second barrier. Git 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1
         // and the releases after each refuse to fetch when this is set; the
         // ones before them ignore it.
-        LazyFetchGuard::NoPromisorRemote => cmd.env("GIT_NO_LAZY_FETCH", "1"),
+        LazyFetchGuard::NoPromisorRemote | LazyFetchGuard::NoLazyFetchEnv => {
+            cmd.env("GIT_NO_LAZY_FETCH", "1")
+        }
     };
     let mut config_count = 0;
     for driver in drivers.keys() {
