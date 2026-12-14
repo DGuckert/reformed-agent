@@ -1,6 +1,10 @@
 static FORK_BOMB_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[;&|\n]\s*):\(\)\s*\{[^}]*:\s*\|\s*:[^}]*\}").unwrap());
 
+/// `format` as a command word aimed at a bare drive letter (`D:`) or a `/dev/`
+/// path within the same simple command, stopping at redirections or separators.
+const FORMAT_DISK: &str = r#"(?i)(?:^|[^\w.-])format(?:\.com|\.exe)?\s+(?:[^\s;&|<>]+\s+)*?["']?(?:[a-z]:["']?(?:\s|$|[;&|<>])|/dev/)"#;
+
 static DENIED_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
         Regex::new(r"(?i)\brm\s+--no-preserve-root\s").unwrap(),
@@ -32,8 +36,10 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)\bkill\s+-9\b").unwrap(),
         Regex::new(r"(?i)\bkillall\s+(?:-[A-Za-z]*9|-[A-Za-z]*KILL|-[A-Za-z]*SIGKILL|-s\s+(?:9|KILL)|-r\b)").unwrap(),
         // Disk operations
+        Regex::new(FORMAT_DISK).unwrap(),
+        Regex::new(r"(?i)\bformat-volume\b").unwrap(),
         Regex::new(
-            r#"(?i)(?:^|[;&|\n]\s*)(?:(?:sudo|env)\s+)*(?:(?:/[\w./-]+/|[A-Za-z]:\\[\w.\\-]+\\)?format(?:\.com|\.exe)?(?:\s+/[A-Za-z0-9:_-]+)*\s+["']?(?:[A-Za-z]:|/dev/)|(?:/[\w./-]+/)?mkfs(?:\.[A-Za-z0-9_+-]+)?\b|(?:[A-Za-z]:\\[\w.\\-]+\\)?diskpart(?:\.exe)?\b)"#,
+            r#"(?i)(?:^|[;&|\n]\s*)(?:(?:sudo|env)\s+)*(?:(?:/[\w./-]+/)?mkfs(?:\.[A-Za-z0-9_+-]+)?\b|(?:[A-Za-z]:\\[\w.\\-]+\\)?diskpart(?:\.exe)?\b)"#,
         )
         .unwrap(),
         Regex::new(r"(?is)\bdd\s+.*(?:if=/dev/|of=)").unwrap(),
