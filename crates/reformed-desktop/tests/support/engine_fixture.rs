@@ -40,10 +40,26 @@ fn main() {
         }
         "parent" => return parent(&args[1..]),
         "wrong-version" => std::fs::write(value(2), "started").unwrap(),
-        // `gateway ensure`: exits 0 only when asked exactly what the app asks.
+        // `gateway ensure`: says ready only when asked exactly what the app asks.
         "ensure-ready" => {
             let asked = ["gateway", "ensure", "--json", "--timeout", "30"];
-            std::process::exit(if args[1..] == asked { 0 } else { 9 })
+            if args[1..] != asked {
+                std::process::exit(9)
+            }
+            println!(r#"{{"detail":null,"reason_code":null,"state":"ready"}}"#);
+            std::process::exit(0)
+        }
+        "ensure-unready" => std::process::exit(0),
+        "ensure-hang" => forever(),
+        // Adds its arguments after the file's name to the file, one run a line, and stops.
+        "args" => {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(value(1))
+                .unwrap();
+            writeln!(file, "{}", args[2..].join(" ")).unwrap();
+            std::process::exit(1)
         }
         "ensure-refused" => {
             println!(

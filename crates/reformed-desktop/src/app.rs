@@ -1,7 +1,7 @@
 //! The eframe application: the screens in [`ui`], and the `--exit-after-first-frame`
 //! hook used by start-up smoke tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,8 @@ pub const SHARED_NOTE: &str = "Turns, and any messaging platforms set up for thi
 /// Where the window's engine comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayMode {
-    /// The profile's shared gateway, started when none answers; a private engine if it cannot be.
+    /// The profile's shared gateway, started when none answers, once the profile has said yes to
+    /// [`ui::KEEP_QUESTION`]; otherwise, or if it cannot start, a private engine.
     Shared,
     /// Only a shared gateway that is already running.
     AttachOnly,
@@ -41,6 +42,29 @@ impl GatewayMode {
             _ => GatewayMode::Shared,
         }
     }
+}
+
+/// The file in a profile's home that holds its answer to [`ui::KEEP_QUESTION`]: `yes` or `no`.
+pub const SHARED_CHOICE_FILE: &str = "desktop-shared-gateway";
+
+/// The profile's saved answer: `Some(true)` keeps turns running after the window closes,
+/// `Some(false)` stops them with it, and `None` means it has not been asked (or the file says
+/// neither).
+pub fn read_shared_choice(home: &Path) -> Option<bool> {
+    match std::fs::read_to_string(home.join(SHARED_CHOICE_FILE))
+        .ok()?
+        .trim()
+    {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Saves the profile's answer, which takes effect the next time the app opens.
+pub fn save_shared_choice(home: &Path, keep: bool) -> std::io::Result<()> {
+    let answer = if keep { "yes\n" } else { "no\n" };
+    std::fs::write(home.join(SHARED_CHOICE_FILE), answer)
 }
 
 /// The engine `ensure` was run with and its answer, from the start-up thread.
@@ -173,6 +197,8 @@ pub struct DesktopApp {
     reported: bool,
     close_blocked: bool,
     pending_start: Option<mpsc::Receiver<StartOutcome>>,
+    /// The home whose answer to [`ui::KEEP_QUESTION`] the window is asking for.
+    choice_home: Option<PathBuf>,
 }
 
 /// The window's size, title and event loop.
@@ -216,6 +242,7 @@ impl DesktopApp {
             reported: false,
             close_blocked: false,
             pending_start: None,
+            choice_home: None,
         }
     }
 
@@ -284,19 +311,22 @@ impl DesktopApp {
             GatewayMode::Shared => {
                 let config =
                     (!exit_after_first_frame).then(|| crate::engine::Config::discover(home));
-                Self::build_shared_from(ctx, fonts, home, config)
+                Self::build_shared_from(ctx, fonts, home, config, read_shared_choice(home))
             }
         }
     }
 
-    /// Starts the profile's shared gateway off-paint with the engine in `config`, then attaches
-    /// to it; if it cannot start, runs that engine privately and says turns stop on close.
-    /// `None` is the one-frame smoke test, which starts nothing.
+    /// Follows the profile's `choice` (see [`read_shared_choice`]) with the engine in `config`.
+    /// `Some(true)` starts the profile's shared gateway off-paint, then attaches to it; if it
+    /// cannot start, runs that engine privately and says turns stop on close. `Some(false)` runs
+    /// the engine privately. `None` runs it privately and asks [`ui::KEEP_QUESTION`] for next
+    /// time. A `config` of `None` is the one-frame smoke test, which starts and asks nothing.
     pub fn build_shared_from(
         ctx: &egui::Context,
         fonts: Option<egui::FontDefinitions>,
         home: &Path,
         config: Option<Result<crate::engine::Config, String>>,
+        choice: Option<bool>,
     ) -> Self {
         let Some(config) = config else {
             return Self::build_from(ctx, fonts, None, true);
@@ -308,6 +338,13 @@ impl DesktopApp {
             Err(reason) => return app.with_bridge(bridge::Bridge::stopped(reason)),
         };
         let wake = app.wake.clone().expect("build_from sets the wake");
+        if choice != Some(true) {
+            if choice.is_none() {
+                app.choice_home = Some(home.to_owned());
+                app.state.keep_running = Some(ui::KeepRunning::Ask);
+            }
+            return app.with_bridge(bridge::Bridge::start_from(Ok(config), wake));
+        }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let outcome = crate::engine::ensure(&config);
@@ -483,6 +520,19 @@ impl DesktopApp {
                 UiAction::UpdateSessionDefaults(patch) => {
                     if let Some(bridge) = &self.bridge {
                         let _ = bridge.update_session_defaults(patch);
+                    }
+                }
+                UiAction::KeepRunning(keep) => {
+                    if let Some(home) = &self.choice_home {
+                        self.state.keep_running = match save_shared_choice(home, keep) {
+                            Err(err) => Some(ui::KeepRunning::Said(format!(
+                                "Your answer was not saved: {err}"
+                            ))),
+                            Ok(()) if keep => {
+                                Some(ui::KeepRunning::Said(ui::TAKES_EFFECT.to_owned()))
+                            }
+                            Ok(()) => None,
+                        };
                     }
                 }
             }

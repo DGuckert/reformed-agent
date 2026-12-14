@@ -9,9 +9,10 @@ connect to it through a local named pipe. No Python service is required.
 | `hermes_cli/gateway_runtime_discovery.py` and `gateway_runtime_start.py` find or start the owner | [Local runtime](crates/hermes-desktop-gateway/src/local.rs) and [Windows transport](crates/hermes-desktop-gateway/src/local/windows.rs) claim the pipe, start the gateway once and verify the gateway process on discovery. |
 | `hermes_cli/gateway_runtime_tickets.py` issues short-lived tickets | [Desktop attachment](crates/reformed-desktop/src/engine/attach.rs) checks the profile and instance before using the existing one-use ticket and loopback protocol. |
 
-The Rust desktop attaches to the profile's shared gateway by default, starting
-it with `reformed gateway ensure` and falling back to a private child if it
-cannot. When attached, the desktop records the session ID, submission ID and
+The Rust desktop attaches to the profile's shared gateway by default, once the
+user agrees in a question the window asks once per profile, starting it with
+`reformed gateway ensure` and falling back to a private child if it cannot.
+When attached, the desktop records the session ID, submission ID and
 gateway replay epoch before sending. [Recovery](crates/reformed-desktop/src/bridge/recovery.rs)
 resumes that session without submitting again. The gateway returns the saved
 messages, the matching turn's status and a position in the event stream.

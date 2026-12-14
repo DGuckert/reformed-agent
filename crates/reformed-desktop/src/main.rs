@@ -15,8 +15,8 @@ struct Cli {
     /// Attach only to a shared gateway that is already running for this home; never start one.
     #[arg(long, conflicts_with = "private_engine")]
     attach_gateway: bool,
-    /// Use a private engine that stops when the window closes, instead of the profile's shared
-    /// gateway (which the app otherwise starts when none is running, and leaves running).
+    /// Use a private engine that stops when the window closes, whatever this profile answered
+    /// when asked whether to keep turns running after the window closes.
     #[arg(long)]
     private_engine: bool,
 }
