@@ -17,7 +17,32 @@ struct OverrideEntry {
     value: Option<OsString>,
 }
 
-type OverrideMap = HashMap<OsString, Vec<OverrideEntry>>;
+#[derive(Default)]
+struct KeyOverrides {
+    base: Option<OverrideEntry>,
+    scoped: Vec<OverrideEntry>,
+}
+
+impl KeyOverrides {
+    fn effective(&self) -> Option<&Option<OsString>> {
+        match (&self.base, self.scoped.last()) {
+            (Some(b), Some(s)) => Some(if s.version > b.version {
+                &s.value
+            } else {
+                &b.value
+            }),
+            (Some(b), None) => Some(&b.value),
+            (None, Some(s)) => Some(&s.value),
+            (None, None) => None,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.base.is_none() && self.scoped.is_empty()
+    }
+}
+
+type OverrideMap = HashMap<OsString, KeyOverrides>;
 
 static OVERRIDES: OnceLock<RwLock<OverrideMap>> = OnceLock::new();
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
@@ -55,9 +80,7 @@ fn normalize_key(key: &OsStr) -> OsString {
 }
 
 fn effective_entry<'a>(map: &'a OverrideMap, norm: &OsStr) -> Option<&'a Option<OsString>> {
-    map.get(norm)
-        .and_then(|stack| stack.last())
-        .map(|e| &e.value)
+    map.get(norm).and_then(KeyOverrides::effective)
 }
 
 /// Reads `key` from the in-process override store first, falling back to `std::env::var_os`.
@@ -90,7 +113,7 @@ pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
         value: Some(value.as_ref().to_os_string()),
     };
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    guard.entry(norm).or_default().push(entry);
+    guard.entry(norm).or_default().base = Some(entry);
 }
 
 /// Records a removal tombstone for `key` so subsequent [`var`] / [`var_os`] calls see it as absent.
@@ -101,7 +124,7 @@ pub fn remove(key: impl AsRef<OsStr>) {
         value: None,
     };
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    guard.entry(norm).or_default().push(entry);
+    guard.entry(norm).or_default().base = Some(entry);
 }
 
 /// Clears any in-process override or tombstone for `key`, restoring pass-through to `std::env`.
@@ -126,7 +149,7 @@ pub fn set_if_blank(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> bool {
         .and_then(OsStr::to_str)
         .is_none_or(|s| s.trim().is_empty());
     if is_blank {
-        guard.entry(norm).or_default().push(OverrideEntry {
+        guard.entry(norm).or_default().base = Some(OverrideEntry {
             version: next_version(),
             value: Some(value.as_ref().to_os_string()),
         });
@@ -164,7 +187,7 @@ where
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
     for (key, value) in updates {
         let norm = normalize_key(key.as_ref());
-        guard.entry(norm).or_default().push(OverrideEntry {
+        guard.entry(norm).or_default().base = Some(OverrideEntry {
             version: next_version(),
             value: value.map(|v| v.as_ref().to_os_string()),
         });
@@ -189,6 +212,7 @@ impl ScopedOverride {
         guard
             .entry(norm_key.clone())
             .or_default()
+            .scoped
             .push(OverrideEntry {
                 version,
                 value: Some(value.as_ref().to_os_string()),
@@ -200,9 +224,9 @@ impl ScopedOverride {
 impl Drop for ScopedOverride {
     fn drop(&mut self) {
         let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-        if let Some(stack) = guard.get_mut(&self.norm_key) {
-            stack.retain(|entry| entry.version != self.version);
-            if stack.is_empty() {
+        if let Some(slot) = guard.get_mut(&self.norm_key) {
+            slot.scoped.retain(|entry| entry.version != self.version);
+            if slot.is_empty() {
                 guard.remove(&self.norm_key);
             }
         }
@@ -373,6 +397,20 @@ mod tests {
         apply_batch([(k1, Some("profile-b")), (k2, None::<&str>)]);
         assert_eq!(var(k1).as_deref(), Ok("profile-b"));
         assert_eq!(var(k2), Err(VarError::NotPresent));
+
+        // Repeated permanent writes stay O(1) (base overwritten, scoped stays empty).
+        for i in 0..200 {
+            set(k1, format!("v-{i}"));
+        }
+        {
+            let guard = store().read().unwrap_or_else(|e| e.into_inner());
+            let slot = guard.get(&normalize_key(OsStr::new(k1))).unwrap();
+            assert!(slot.scoped.is_empty());
+            assert_eq!(
+                slot.base.as_ref().unwrap().value,
+                Some(OsString::from("v-199"))
+            );
+        }
 
         clear_override(k1);
         clear_override(k2);

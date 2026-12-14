@@ -120,11 +120,7 @@ fn step_non_code(bytes: &[u8], i: &mut usize, st: &mut ScanState, out: &mut Vec<
         if b == b'\n' {
             st.in_line_comment = false;
         }
-        out.push(if st.is_skipping() && b != b'\n' {
-            b' '
-        } else {
-            b
-        });
+        out.push(if b == b'\n' { b'\n' } else { b' ' });
         *i += 1;
         return true;
     }
@@ -133,11 +129,11 @@ fn step_non_code(bytes: &[u8], i: &mut usize, st: &mut ScanState, out: &mut Vec<
             && *i + hashes < bytes.len()
             && bytes[*i + 1..=*i + hashes].iter().all(|&b| b == b'#')
         {
-            push_bytes(out, &bytes[*i..=*i + hashes], st.is_skipping());
+            push_bytes(out, &bytes[*i..=*i + hashes], true);
             st.raw_string_hashes = None;
             *i += 1 + hashes;
         } else {
-            push_bytes(out, &bytes[*i..=*i], st.is_skipping());
+            push_bytes(out, &bytes[*i..=*i], true);
             *i += 1;
         }
         return true;
@@ -151,7 +147,7 @@ fn step_non_code(bytes: &[u8], i: &mut usize, st: &mut ScanState, out: &mut Vec<
             }
             1
         };
-        push_bytes(out, &bytes[*i..*i + len], st.is_skipping());
+        push_bytes(out, &bytes[*i..*i + len], true);
         *i += len;
         return true;
     }
@@ -165,7 +161,7 @@ fn step_non_code(bytes: &[u8], i: &mut usize, st: &mut ScanState, out: &mut Vec<
         } else {
             1
         };
-        push_bytes(out, &bytes[*i..*i + len], st.is_skipping());
+        push_bytes(out, &bytes[*i..*i + len], true);
         *i += len;
         return true;
     }
@@ -180,30 +176,30 @@ fn enter_literal_or_comment(
 ) -> bool {
     if *i + 1 < bytes.len() && bytes[*i] == b'/' && bytes[*i + 1] == b'/' {
         st.in_line_comment = true;
-        push_bytes(out, &bytes[*i..*i + 2], st.is_skipping());
+        push_bytes(out, &bytes[*i..*i + 2], true);
         *i += 2;
         return true;
     }
     if *i + 1 < bytes.len() && bytes[*i] == b'/' && bytes[*i + 1] == b'*' {
         st.block_comment_depth = 1;
-        push_bytes(out, &bytes[*i..*i + 2], st.is_skipping());
+        push_bytes(out, &bytes[*i..*i + 2], true);
         *i += 2;
         return true;
     }
     if let Some((hashes, next)) = try_start_raw_string(bytes, *i) {
         st.raw_string_hashes = Some(hashes);
-        push_bytes(out, &bytes[*i..next], st.is_skipping());
+        push_bytes(out, &bytes[*i..next], true);
         *i = next;
         return true;
     }
     if bytes[*i] == b'"' {
         st.in_string = true;
-        push_bytes(out, &bytes[*i..=*i], st.is_skipping());
+        push_bytes(out, &bytes[*i..=*i], true);
         *i += 1;
         return true;
     }
     if let Some(len) = char_literal_len(bytes, *i) {
-        push_bytes(out, &bytes[*i..*i + len], st.is_skipping());
+        push_bytes(out, &bytes[*i..*i + len], true);
         *i += len;
         return true;
     }
@@ -329,13 +325,16 @@ use std::env::{
     set_var as sv,
 };
 pub fn aliased_prod() {
+    let _in_string = "std::env::set_var(\"NOT_CODE\", \"1\")";
+    // std::env::set_var("IN_COMMENT", "1");
+    /* std::env::remove_var("IN_BLOCK_COMMENT"); */
     process_env::set_var("ALIASED_PROD", "1");
     sv("IMPORTED_ALIAS", "1");
 }
 "##;
     let hits = find_mutations_in_source("sample.rs", sample, &pattern);
     assert_eq!(hits.len(), 3, "expected 3 hits: {hits:?}");
-    assert!(hits.iter().any(|h| h.contains("SAME_LINE_PROD")));
+    assert!(hits.iter().any(|h| h.contains("same_line_after")));
     assert!(hits.iter().any(|h| h.contains("use std::env::{ set_var")));
-    assert!(hits.iter().any(|h| h.contains("ALIASED_PROD")));
+    assert!(hits.iter().any(|h| h.contains("process_env::set_var")));
 }
