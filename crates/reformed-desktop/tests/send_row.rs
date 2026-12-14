@@ -1,6 +1,7 @@
 //! The Send row (Send, Stop, the Model and Effort pills and 'Applies next turn') stays inside
 //! the default 720x480 window and the smallest one the app allows, drawn with the app's own
-//! spacing, whatever the draft and transcript.
+//! spacing, whatever the draft and transcript. The composer's measured height settles, and the
+//! other screens keep their main actions inside the smallest window too.
 
 use eframe::egui::{self, accesskit};
 use egui_kittest::kittest::{By, Queryable};
@@ -10,8 +11,9 @@ use reformed_desktop::bridge::Status;
 use reformed_desktop::chat::{
     ChatMessage, ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState,
 };
+use reformed_desktop::onboarding::{OnboardingFlow, ProviderChoice};
 use reformed_desktop::session_controls::SessionDefaultsState;
-use reformed_desktop::ui::{self, AppState};
+use reformed_desktop::ui::{self, AppState, Screen};
 
 const SIZE: egui::Vec2 = egui::vec2(720.0, 480.0);
 const ONE_LINE: &str = "one line";
@@ -180,4 +182,132 @@ fn the_send_row_stays_inside_the_smallest_window_with_a_six_line_draft_whilst_th
     let smallest = native_options().viewport.min_inner_size;
     let smallest = smallest.expect("the app sets a minimum window size");
     assert_send_row_inside(&window(SIX_LINES, true, 1.0, smallest, true), true);
+}
+
+fn smallest() -> egui::Vec2 {
+    let smallest = native_options().viewport.min_inner_size;
+    smallest.expect("the app sets a minimum window size")
+}
+
+/// The temp memory key under which the window keeps the composer's measured height.
+fn composer_height_id() -> egui::Id {
+    egui::Id::unique("composer_height")
+}
+
+fn composer_height(harness: &Harness<'static, AppState>) -> Option<f32> {
+    harness.ctx.data(|d| d.get_temp(composer_height_id()))
+}
+
+fn passes(harness: &Harness<'static, AppState>) -> usize {
+    harness.output().platform_output.num_completed_passes
+}
+
+/// Asserts that each of `labels` lies wholly inside the window.
+fn assert_inside(harness: &Harness<'static, AppState>, labels: &[&str]) {
+    let bounds = harness.ctx.viewport_rect();
+    for label in labels {
+        let rect = harness.get_by_label(label).rect();
+        assert!(
+            bounds.contains_rect(rect),
+            "{label} at {rect:?} falls outside the window {bounds:?}"
+        );
+    }
+}
+
+#[test]
+fn at_125_percent_the_smallest_window_fits_the_send_row_the_transcript_and_the_tallest_draft() {
+    // Six rows is the most the composer shows; twelve scroll inside it at the same height.
+    let twelve_lines = (1..=12).map(|i| format!("l{i}")).collect::<Vec<_>>();
+    for draft in [SIX_LINES.to_owned(), twelve_lines.join("\n")] {
+        let harness = window(&draft, true, 1.25, smallest(), true);
+        assert_send_row_inside(&harness, true);
+        let about = harness.get_by_label("About").rect().bottom();
+        let toolbar = about.max(harness.get_by_label_contains("Engine:").rect().bottom());
+        let message = By::new()
+            .role(accesskit::Role::Label)
+            .label("Message")
+            .include_labels();
+        let composer = harness.get(message).rect().top();
+        let last = harness.get_by_label("Assistant: Reply 29 ...").rect();
+        assert!(
+            composer > toolbar
+                && last.height() > 0.0
+                && last.top() >= toolbar
+                && last.bottom() <= composer,
+            "last reply {last:?} is not between toolbar {toolbar} and composer {composer}"
+        );
+    }
+}
+
+#[test]
+fn the_first_frame_measures_the_composer_and_draws_the_transcript_and_the_next_needs_one_pass() {
+    let mut harness = window(ONE_LINE, true, 1.0, SIZE, false);
+    // As on the app's first frame: no height measured yet.
+    harness
+        .ctx
+        .data_mut(|d| d.remove::<f32>(composer_height_id()));
+    harness.step();
+    assert_eq!(passes(&harness), 2, "only the unmeasured pass is discarded");
+    let measured = composer_height(&harness).expect("the first frame measures the composer");
+    harness.get_by_label("Assistant: Reply 29 ...");
+    harness.step();
+    assert_eq!(passes(&harness), 1, "a steady window needs no second pass");
+    assert_eq!(composer_height(&harness), Some(measured));
+    harness.get_by_label("Assistant: Reply 29 ...");
+}
+
+#[test]
+fn a_growing_draft_is_measured_within_its_frame_and_the_next_frame_needs_one_pass() {
+    let mut harness = window(ONE_LINE, true, 1.0, SIZE, false);
+    assert_eq!(passes(&harness), 1);
+    let one_line = composer_height(&harness).expect("the composer was measured");
+    harness.state_mut().composer = SIX_LINES.into();
+    harness.step();
+    assert_eq!(passes(&harness), 2, "the old height's pass is discarded");
+    let grown = composer_height(&harness).expect("the composer was measured");
+    assert!(grown > one_line, "{grown} is not taller than {one_line}");
+    harness.get_by_label("Assistant: Reply 29 ...");
+    harness.step();
+    assert_eq!(passes(&harness), 1, "a steady window needs no second pass");
+    assert_eq!(composer_height(&harness), Some(grown));
+}
+
+#[test]
+fn every_other_screen_keeps_its_main_actions_inside_the_smallest_window() {
+    let screens: [(Screen, &[&str]); 3] = [
+        (Screen::Chats, &["Back", "Refresh", "New chat"]),
+        (Screen::About, &["Back"]),
+        (Screen::Proposals, &["Back", "Refresh"]),
+    ];
+    for (screen, actions) in screens {
+        let mut harness = window(ONE_LINE, false, 1.25, smallest(), true);
+        harness.state_mut().screen = screen;
+        harness.run();
+        assert_inside(&harness, actions);
+    }
+}
+
+#[test]
+fn the_provider_dialog_keeps_its_actions_inside_the_smallest_window() {
+    let providers = ProviderChoice::ALL.map(ProviderChoice::label);
+    // A cloud provider the policy blocks, and one whose check failed: the longest forms.
+    let mut blocked = OnboardingFlow::open_if_needed(false, true);
+    blocked.select_provider(ProviderChoice::OpenAi);
+    let mut failed = OnboardingFlow::open_if_needed(false, false);
+    failed.select_provider(ProviderChoice::OpenAi);
+    failed.set_api_key("sk-test");
+    let request = failed.begin_verify().expect("a key can be checked");
+    let reason = "the provider refused the key; check it and try again".repeat(3);
+    assert!(failed.apply_verification_result(request.request_id(), Err(reason)));
+    let flows: [(OnboardingFlow, &[&str]); 3] = [
+        (OnboardingFlow::open_if_needed(false, false), &providers),
+        (blocked, &["Back", "Verify & continue"]),
+        (failed, &["Back", "Verify & continue"]),
+    ];
+    for (flow, actions) in flows {
+        let mut harness = window(ONE_LINE, false, 1.25, smallest(), true);
+        harness.state_mut().onboarding = flow;
+        harness.run();
+        assert_inside(&harness, actions);
+    }
 }
