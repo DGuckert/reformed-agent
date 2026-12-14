@@ -29,6 +29,27 @@ fn text_of(map: &Map<String, Value>, key: &str, what: &str) -> Result<Option<Str
         .transpose()
 }
 
+/// Text checked against the person's answer exactly as the server sent it,
+/// refused if it holds characters that cannot be shown.
+fn exact_text_of(
+    map: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<Option<String>, String> {
+    let text = map
+        .get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| format!("{what}.{key} must be text"))
+        })
+        .transpose()?;
+    if text.is_some_and(|text| sanitize_model_text(text) != text) {
+        return Err(format!("{what}.{key} has hidden or control characters"));
+    }
+    Ok(text.map(str::to_string))
+}
+
 fn count_of(map: &Map<String, Value>, key: &str, what: &str) -> Result<Option<u64>, String> {
     map.get(key)
         .map(|value| {
@@ -142,7 +163,7 @@ fn text_kind(spec: &Map<String, Value>, what: &str) -> Result<FieldKind, String>
             .ok_or_else(|| format!("{what} has an unsupported format {format}"))?,
         ),
     };
-    let pattern = text_of(spec, "pattern", what)?;
+    let pattern = exact_text_of(spec, "pattern", what)?;
     if let Some(Err(err)) = pattern.as_deref().map(regex::Regex::new) {
         return Err(format!("{what} has an unusable pattern: {err}"));
     }

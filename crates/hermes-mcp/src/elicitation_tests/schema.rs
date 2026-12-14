@@ -124,6 +124,27 @@ fn choices_keep_their_values_and_labels() {
 }
 
 #[test]
+fn values_sent_back_are_the_servers_exact_text() {
+    let exact = "l\u{202E}g \u{200B}";
+    for spec in [
+        json!({"type": "string", "enum": [exact], "default": exact}),
+        json!({"type": "string", "oneOf": [{"const": exact}], "default": exact}),
+    ] {
+        let choice = field(spec);
+        assert_eq!(choice.kind, FieldKind::Choice(vec![option(exact, "lg ")]));
+        for typed in ["1", ""] {
+            let answer = choice.parse_answer(typed).unwrap().unwrap();
+            let content = Map::from_iter([("value".to_string(), answer)]);
+            let sent = ElicitationResponse::Accept(content).into_result();
+            assert_eq!(
+                sent["content"]["value"].as_str().unwrap().as_bytes(),
+                exact.as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
 fn requests_outside_the_restricted_form_are_refused() {
     let refused = |params: Value, expected: &str| {
         let err = parse_request("notes", &params).expect_err(expected);
@@ -198,6 +219,10 @@ fn fields_outside_the_restricted_form_are_refused() {
     refused(
         json!({"type": "string", "pattern": "("}),
         "unusable pattern",
+    );
+    refused(
+        json!({"type": "string", "pattern": "^a\u{202E}b$"}),
+        "pattern has hidden or control characters",
     );
     refused(
         json!({"type": "string", "minLength": -1}),
@@ -320,6 +345,14 @@ fn fields_that_look_like_secrets_are_refused() {
         "access_key_id",
         "passphrase",
         "auth2Token",
+        "Bank PIN",
+        "One-time code",
+        "onetime_code",
+        "TOTP",
+        "MFA code",
+        "2FA code",
+        "Seed phrase",
+        "recovery_code",
     ] {
         let err = request(json!({"type": "object", "properties": {name: {"type": "string"}}}))
             .expect_err(name);
