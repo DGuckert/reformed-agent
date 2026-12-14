@@ -1,4 +1,5 @@
 use super::*;
+use egui_kittest::{kittest::Queryable, Harness};
 use serde_json::{json, Value};
 
 fn row(id: &str, name: &str) -> Value {
@@ -143,8 +144,6 @@ fn a_message_search_rejects_the_wrong_mode_and_resumes_past_non_matching_chats()
 
 #[test]
 fn empty_message_results_offer_the_next_group_and_explain_skipped_messages() {
-    use egui_kittest::{kittest::Queryable, Harness};
-
     let mut state = AppState {
         screen: Screen::Chats,
         ..Default::default()
@@ -214,4 +213,70 @@ fn older_replies_require_the_same_chat_and_a_decreasing_cursor() {
     let page = chats.replies.unwrap();
     assert_eq!(page.points.len(), 2);
     assert_eq!(page.next_before, None);
+}
+
+#[test]
+fn an_organised_chat_is_shown_only_in_a_chosen_view() {
+    let mut value = row("a", "Plan");
+    value["organisation"] = json!({"revision":0, "pinned":false, "archived":false});
+    let entry: Entry = serde_json::from_value(value).unwrap();
+    assert!(entry.in_view(Some(View::Active)));
+    assert!(!entry.in_view(None));
+}
+
+#[test]
+fn an_empty_list_from_an_older_engine_explains_how_chats_are_saved() {
+    let state = AppState {
+        screen: Screen::Chats,
+        ..Default::default()
+    };
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(show, state);
+    h.run();
+    h.get_by_label("No saved chats here. Your first reply saves a conversation.");
+}
+
+#[test]
+fn only_unconfirmed_branches_offer_a_retry() {
+    let mut state = AppState {
+        screen: Screen::Chats,
+        ..Default::default()
+    };
+    let branch = UiAction::BranchChat {
+        id: "b".into(),
+        through: 2,
+        digest: "f".repeat(64),
+        number: 1,
+    };
+    let retries = &mut state.chats.retries;
+    retries.insert("a".into(), (UiAction::NewChat, "key".into()));
+    retries.insert("b".into(), (branch, "key".into()));
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(show, state);
+    h.run();
+    h.get_by_label("Dismiss retry for b");
+    assert!(h.query_by_label("Dismiss retry for a").is_none());
+}
+
+#[test]
+fn without_loaded_replies_only_the_way_back_is_offered() {
+    let mut h = Harness::builder().allow_missing_glyphs().build_ui_state(
+        |ui, state| replies::show_replies(ui, state, true),
+        AppState::default(),
+    );
+    h.run();
+    h.get_by_label("All chats");
+    let none = "This chat has no completed replies available to branch from.";
+    assert!(h.query_by_label(none).is_none());
+}
+
+#[test]
+fn the_project_editor_shows_nothing_without_a_chat_to_edit() {
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(projects::edit, AppState::default());
+    h.run();
+    assert!(h.query_by_label("Set project").is_none());
 }

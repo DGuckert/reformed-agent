@@ -117,11 +117,11 @@ mod tests {
 
     fn ready() -> ChatState {
         let mut state = ChatState::with_limits(2, 4);
-        let Some(ChatEffect::CreateSession { request_id, .. }) =
-            state.on_connected(7, "era".into())
-        else {
-            unreachable!()
-        };
+        assert!(state.on_connected(7, "era".into()).is_some());
+        let (_, request_id) = state
+            .pending_create
+            .clone()
+            .expect("a new run opens a chat");
         assert!(state.on_session_created(7, "era", &request_id, Ok("first".into())));
         state
     }

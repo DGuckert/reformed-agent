@@ -1,7 +1,7 @@
 //! Desktop navigation against older, busy and disconnected gateway responses.
 use super::{
-    chat, click, ready, type_field, until, window, window_and_client, DesktopApp, Harness,
-    Queryable, SessionLifecycle, UiAction, Value,
+    chat, click, ready, type_field, until, window, window_and_client, DesktopApp, Duration,
+    Harness, Queryable, SessionLifecycle, UiAction, Value,
 };
 use crate::{
     chat_helpers::{ready_with_epoch, rpc_error, rpc_reply, token, wait_until},
@@ -363,4 +363,32 @@ fn an_unconfirmed_project_change_or_replaced_history_never_switches_the_chat() {
     visible(&mut h, "Wait for the engine to connect, then refresh.");
     click(&mut h, "Back");
     assert_eq!(h.state_mut().state_mut().composer, "Keep this draft");
+}
+
+/// Opens a chat but never answers a request for the saved chats.
+async fn silent(mut ws: Ws) {
+    ws.send(ready_with_epoch("live")).await.unwrap();
+    while let Some(Ok(Message::Text(text))) = ws.next().await {
+        let request: Value = serde_json::from_str(&text).unwrap();
+        let id = &request["id"];
+        let response = match request["method"].as_str().unwrap() {
+            "session.create" => rpc_reply(id, json!({"session_id":"current"})),
+            "session.list" => continue,
+            _ => rpc_error(id, -32601, "method not found"),
+        };
+        ws.send(response).await.unwrap();
+    }
+}
+
+#[test]
+fn a_list_the_engine_never_answers_is_abandoned_at_the_deadline() {
+    let fake = Fake::start(Default::default(), |ws, _, _| Box::pin(silent(ws)));
+    let mut h = window(fake.addr);
+    ready(&mut h, 0);
+    let app = h.state_mut();
+    let window = std::mem::replace(app, DesktopApp::new(Default::default(), false));
+    *app = window.with_verify_timeout(Duration::from_millis(50));
+    click(&mut h, "Chats");
+    visible(&mut h, "Could not load the chat. Refresh and try again.");
+    click(&mut h, "Refresh");
 }
