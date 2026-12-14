@@ -528,7 +528,7 @@ jobs:
                 'windows_uninstall_removes_a_junction_without_touching_its_target',
                 'windows_uninstall_removes_a_file_link_without_touching_its_target',
                 'source_tree::tests::',
-                'windows_browser_command_keeps_the_url_separate_from_the_title',
+                'windows_browser_command_passes_the_whole_url_without_a_shell',
                 'plugins_security_scan_platform_tests::',
                 'manifest_identity_matches_exact_and_rejects_unrelated_names_and_kinds',
                 'test_app_impl_edge_branches_across_quorum_objective_snapshots_and_ui',
