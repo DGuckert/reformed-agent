@@ -120,6 +120,9 @@ paths = [
 description = "generic-password in the files it was triaged in"
 targetRules = ["generic-password"]
 paths = [
+  # Interface catalogues copied from Hermes Agent v1.0.3: the key placeholder_password holds
+  # the prompt text 'type password (hidden), Enter to ...' in each language.
+  '''^crates/hermes-config/locales/[a-z-]+\.yaml$''',
   '''^crates/hermes-desktop-gateway/src/chat/host/unix/tests/redact_spans\.rs$''',
   '''^crates/hermes-gateway/src/platforms/email\.rs$''',
   '''^optional-skills/migration/openclaw-migration/scripts/openclaw_to_hermes\.py$''',
