@@ -110,6 +110,41 @@ async fn live_gateway_returns_tool_results_to_the_complete_and_streamed_provider
     exercise_gateway_turns(TurnScenario::GatewayWithTool).await;
 }
 
+/// The launch link `reformed dashboard` prints to `log`.
+async fn wait_for_launch_link(log: &std::path::Path) -> String {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let printed = fs::read_to_string(log).unwrap_or_default();
+            if let Some(line) = printed
+                .lines()
+                .find(|line| line.contains("/launch#ticket="))
+            {
+                return line.trim().to_string();
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "no launch link: {}",
+            fs::read_to_string(log).unwrap_or_default()
+        )
+    })
+}
+
+/// Without a session the dashboard's front page is the sign-in-again page.
+async fn assert_signed_out_page(port: u16) {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let page = client
+        .get(format!("http://127.0.0.1:{port}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(page.text().await.unwrap().contains("reformed dashboard"));
+}
+
 /// `reformed dashboard` serves its own pages on its own port and leaves `config.yaml`, and so
 /// the API server, alone.
 #[tokio::test]
@@ -141,39 +176,12 @@ async fn live_dashboard_serves_its_sign_in_page_and_leaves_the_api_server_off() 
         .stderr(output)
         .spawn()
         .unwrap();
-    let link = timeout(Duration::from_secs(20), async {
-        loop {
-            let printed = fs::read_to_string(&log).unwrap_or_default();
-            if let Some(line) = printed
-                .lines()
-                .find(|line| line.contains("/launch#ticket="))
-            {
-                return line.trim().to_string();
-            }
-            sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "no launch link: {}",
-            fs::read_to_string(&log).unwrap_or_default()
-        )
-    });
+    let link = wait_for_launch_link(&log).await;
     assert!(
         link.starts_with(&format!("http://127.0.0.1:{port}/launch#ticket=")),
         "{link}"
     );
-    {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let page = client
-            .get(format!("http://127.0.0.1:{port}/"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(page.status(), reqwest::StatusCode::UNAUTHORIZED);
-        assert!(page.text().await.unwrap().contains("reformed dashboard"));
-    }
+    assert_signed_out_page(port).await;
     assert_eq!(fs::read_to_string(&config).unwrap(), initial);
 
     let pid = i32::try_from(child.id().unwrap()).unwrap();
