@@ -506,7 +506,7 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
             state.refresh_completions_for_app(Some(app));
         }
         PickerKind::Backtrack => {
-            state.backtrack_begin_edit(app, item.value.parse().unwrap_or(usize::MAX));
+            state.backtrack_begin_edit(app, &item.value);
         }
     }
     Ok(())

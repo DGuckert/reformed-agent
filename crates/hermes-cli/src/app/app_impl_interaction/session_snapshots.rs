@@ -34,7 +34,7 @@ impl App {
         merged
     }
 
-    fn prune_ui_after_current_messages(&mut self) {
+    pub(crate) fn prune_ui_after_current_messages(&mut self) {
         let cap = self.messages.len();
         self.ui_messages.retain(|m| m.insert_at <= cap);
     }

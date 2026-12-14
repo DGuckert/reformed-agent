@@ -6,33 +6,98 @@
 // first Esc primes (hint below) and the second opens a picker of the session's
 // prompts, newest first; any other key cancels the prime, which has no time limit.
 // Enter puts the picked prompt back in the composer and cuts nothing. Sending the
-// edit runs the durable rewind `/undo` uses, then sends the new text. Esc Esc
-// while editing, an empty submit or a slash command cancels and removes nothing.
+// edit archives the picked turn and everything after it in the saved session, as
+// `/undo` does, and only then trims the conversation and sends the new text.
+// Esc Esc while editing, an empty submit or a slash command cancels and removes
+// nothing.
 
-const BACKTRACK_PRIME_HINT: &str = "esc again to edit previous message";
-const BACKTRACK_NO_PREVIOUS: &str = "No previous message to edit.";
-const BACKTRACK_EDIT_CANCELLED: &str = "↺ Rewind cancelled; nothing was removed.";
+use super::*;
+use hermes_agent::SessionPersistence;
 
-/// A picked prompt waiting for its edited text to be sent.
+pub(super) const BACKTRACK_PRIME_HINT: &str = "esc again to edit previous message";
+pub(super) const BACKTRACK_NO_PREVIOUS: &str = "No previous message to edit.";
+pub(super) const BACKTRACK_EDIT_CANCELLED: &str = "↺ Rewind cancelled; nothing was removed.";
+pub(super) const BACKTRACK_STALE_PICK: &str =
+    "↺ The conversation changed while the picker was open; nothing was picked or removed.";
+
+/// A picked prompt, bound to the history it was picked from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BacktrackEdit {
-    ordinal: usize,
-    expected: String,
+pub(super) struct BacktrackEdit {
     session_id: String,
+    /// History length when the picker opened.
+    message_count: usize,
+    /// The prompt's position in that history.
+    index: usize,
+    /// The prompt's place among the user turns, oldest first.
+    ordinal: usize,
+    /// User turns in that history: the active turns the saved session must hold.
+    user_turns: usize,
+    content: Option<String>,
 }
 
-/// Text of every user turn, oldest first: the turns `/undo` counts, so an
-/// ordinal here is the turn it rewinds to.
-fn backtrack_prompts(messages: &[Message]) -> Vec<String> {
+/// Positions of every user turn, oldest first: the turns `/undo` counts.
+fn user_turns(messages: &[Message]) -> Vec<usize> {
     messages
         .iter()
-        .filter(|m| m.role == hermes_core::MessageRole::User)
-        .map(|m| m.content.clone().unwrap_or_default())
+        .enumerate()
+        .filter(|(_, m)| m.role == hermes_core::MessageRole::User)
+        .map(|(index, _)| index)
         .collect()
 }
 
+impl BacktrackEdit {
+    /// The prompt a picker entry names, if `app` still holds the history the
+    /// picker showed. Entries carry `index:message_count`.
+    fn pick(app: &App, value: &str) -> Option<Self> {
+        let (index, message_count) = value.split_once(':')?;
+        let (index, message_count): (usize, usize) =
+            (index.parse().ok()?, message_count.parse().ok()?);
+        if app.messages.len() != message_count {
+            return None;
+        }
+        let turns = user_turns(&app.messages);
+        let ordinal = turns.iter().position(|&turn| turn == index)?;
+        Some(Self {
+            session_id: app.session_id.clone(),
+            message_count,
+            index,
+            ordinal,
+            user_turns: turns.len(),
+            content: app.messages[index].content.clone(),
+        })
+    }
+
+    /// Whether `app` still holds the history this prompt was picked from.
+    fn is_current(&self, app: &App) -> bool {
+        self.session_id == app.session_id
+            && app.messages.len() == self.message_count
+            && app.messages.get(self.index).is_some_and(|m| {
+                m.role == hermes_core::MessageRole::User && m.content == self.content
+            })
+    }
+
+    /// Archive the picked turn and every later row in the saved session, the
+    /// rewind `/undo` runs, provided the saved session holds the same user turns
+    /// and the same picked prompt.
+    fn rewind_saved_session(&self, app: &App) -> Result<(), String> {
+        match SessionPersistence::new(&app.state_root).rewind_active_user_turns_checked_with(
+            &self.session_id,
+            Some(self.user_turns),
+            Some(self.content.as_deref()),
+            self.user_turns - self.ordinal,
+            |_, _, _| Ok(()),
+        ) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                Err("the saved session is missing or does not match this conversation".into())
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
+
 impl TuiState {
-    fn backtrack_unprime(&mut self) {
+    pub(super) fn backtrack_unprime(&mut self) {
         self.backtrack_primed = false;
         if self.status_message == BACKTRACK_PRIME_HINT {
             self.status_message.clear();
@@ -41,14 +106,15 @@ impl TuiState {
 
     /// Esc on an empty composer, or while an edit is armed. A running turn
     /// blocks the gesture.
-    fn backtrack_escape(&mut self, app: &App) {
+    pub(super) fn backtrack_escape(&mut self, app: &App) {
         let primed = std::mem::take(&mut self.backtrack_primed);
         if self.processing {
             return;
         }
+        let turns = user_turns(&app.messages);
         if !primed {
             self.backtrack_primed = true;
-            if self.backtrack_edit.is_none() && !backtrack_prompts(&app.messages).is_empty() {
+            if self.backtrack_edit.is_none() && !turns.is_empty() {
                 self.status_message = BACKTRACK_PRIME_HINT.to_string();
             }
             return;
@@ -57,23 +123,26 @@ impl TuiState {
             self.status_message = BACKTRACK_EDIT_CANCELLED.to_string();
             return;
         }
-        let prompts = backtrack_prompts(&app.messages);
-        if prompts.is_empty() {
+        if turns.is_empty() {
             self.status_message = BACKTRACK_NO_PREVIOUS.to_string();
             return;
         }
-        let items = prompts
+        let message_count = app.messages.len();
+        let items = turns
             .iter()
             .enumerate()
             .rev()
-            .map(|(ordinal, text)| PickerItem {
-                label: format!(
-                    "{}. {}",
-                    ordinal + 1,
-                    truncate_chars(text.lines().next().unwrap_or_default(), 100)
-                ),
-                detail: String::new(),
-                value: ordinal.to_string(),
+            .map(|(ordinal, &index)| {
+                let text = app.messages[index].content.as_deref().unwrap_or_default();
+                PickerItem {
+                    label: format!(
+                        "{}. {}",
+                        ordinal + 1,
+                        truncate_chars(text.lines().next().unwrap_or_default(), 100)
+                    ),
+                    detail: String::new(),
+                    value: format!("{index}:{message_count}"),
+                }
             })
             .collect();
         let title = "↺ Pick a prompt to edit (Enter edits, Esc closes)";
@@ -81,29 +150,27 @@ impl TuiState {
         self.status_message.clear();
     }
 
-    /// Put the picked prompt back in the composer; nothing is cut yet.
-    fn backtrack_begin_edit(&mut self, app: &App, ordinal: usize) {
+    /// Put the picked prompt back in the composer; nothing is cut yet. A pick
+    /// from a history that has since changed arms nothing.
+    pub(super) fn backtrack_begin_edit(&mut self, app: &App, value: &str) {
         self.close_modal();
-        let Some(text) = backtrack_prompts(&app.messages).into_iter().nth(ordinal) else {
-            self.status_message = BACKTRACK_NO_PREVIOUS.to_string();
+        let Some(edit) = BacktrackEdit::pick(app, value) else {
+            self.status_message = BACKTRACK_STALE_PICK.to_string();
             return;
         };
-        self.input = text.clone();
+        self.input = edit.content.clone().unwrap_or_default();
         self.cursor_position = self.input.len();
-        self.backtrack_edit = Some(BacktrackEdit {
-            ordinal,
-            expected: text,
-            session_id: app.session_id.clone(),
-        });
         self.status_message = format!(
             "↺ Editing prompt {} — Enter rewinds here and sends · Esc Esc cancels",
-            ordinal + 1
+            edit.ordinal + 1
         );
+        self.backtrack_edit = Some(edit);
     }
 
     /// Settle an armed edit as the composer is submitted: rewind to just before
-    /// the picked prompt, or cancel. False keeps the composer and sends nothing.
-    fn backtrack_settle_submit(&mut self, app: &mut App) -> bool {
+    /// the picked prompt, or cancel. False keeps the composer, changes nothing
+    /// and sends nothing.
+    pub(super) fn backtrack_settle_submit(&mut self, app: &mut App) -> bool {
         let Some(edit) = self.backtrack_edit.take() else {
             return true;
         };
@@ -113,16 +180,22 @@ impl TuiState {
             return true;
         }
         let number = edit.ordinal + 1;
-        let prompts = backtrack_prompts(&app.messages);
-        if edit.session_id != app.session_id || prompts.get(edit.ordinal) != Some(&edit.expected) {
+        if !edit.is_current(app) {
             self.status_message = format!(
                 "The session changed since you picked prompt {number}; nothing was removed. \
-                 Your edit is still in the composer."
+                 Your edit is still in the composer; Enter sends it as a new message."
             );
             return false;
         }
-        app.undo_last_n(prompts.len() - edit.ordinal);
-        app.take_pending_input_prefill(); // the edit replaces the prompt /undo stages
+        if let Err(err) = edit.rewind_saved_session(app) {
+            self.status_message = format!(
+                "Could not rewind to prompt {number}: {err}. Nothing was removed. \
+                 Your edit is still in the composer; Enter sends it as a new message."
+            );
+            return false;
+        }
+        app.messages.truncate(edit.index);
+        app.prune_ui_after_current_messages();
         self.push_activity(format!("↺ Rewound to prompt {number}; sending the edit."));
         true
     }

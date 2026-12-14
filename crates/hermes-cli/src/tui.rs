@@ -47,7 +47,8 @@ use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
 // and test surfaces for maintainable follow-up refactors.
 include!("tui/core.rs");
 include!("tui/state.rs");
-include!("tui/backtrack.rs");
+mod backtrack;
+use backtrack::BacktrackEdit;
 include!("tui/rendering.rs");
 include!("tui/run_loop.rs");
 include!("tui/stream.rs");
