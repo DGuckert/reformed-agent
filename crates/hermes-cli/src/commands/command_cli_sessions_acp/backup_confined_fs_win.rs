@@ -287,10 +287,12 @@ fn mark_delete_on_close(file: &File) {
     };
 }
 
+/// Without `replace`, a leaf that appeared after inspection makes the rename fail.
 fn rename_handle_in_same_dir(
     parent_dir: &File,
     file: &File,
     leaf: &OsStr,
+    replace: bool,
 ) -> Result<(), ConfinedFsError> {
     let wide: Vec<u16> = leaf.encode_wide().collect();
     let name_bytes = u32::try_from(wide.len().saturating_mul(2))
@@ -303,7 +305,7 @@ fn rename_handle_in_same_dir(
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         (*ptr).Anonymous = FILE_RENAME_INFO_0 {
-            ReplaceIfExists: true,
+            ReplaceIfExists: replace,
         };
         (*ptr).RootDirectory = parent_dir.as_raw_handle() as _;
         (*ptr).FileNameLength = name_bytes;
@@ -389,7 +391,7 @@ pub(super) fn write_confined_file(
                     .map_err(ConfinedFsError::Extract)?;
             }
             let current_id = file_identity_from_handle(&tmp)?;
-            rename_handle_in_same_dir(&parent_dir, &tmp, leaf)?;
+            rename_handle_in_same_dir(&parent_dir, &tmp, leaf, existing.is_some())?;
             Ok(current_id)
         });
     match result {

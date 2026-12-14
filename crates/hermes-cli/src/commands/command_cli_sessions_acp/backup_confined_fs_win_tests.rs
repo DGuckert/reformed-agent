@@ -1,6 +1,21 @@
 use super::*;
 use tempfile::tempdir;
 
+/// Yields `data`, running `hook` once before the first byte is staged.
+struct HookReader<F: FnOnce()> {
+    hook: Option<F>,
+    data: &'static [u8],
+}
+
+impl<F: FnOnce()> Read for HookReader<F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(hook) = self.hook.take() {
+            hook();
+        }
+        self.data.read(buf)
+    }
+}
+
 fn write(root: &Path, rel: &str) -> Result<WrittenFileOutcome, ConfinedFsError> {
     write_confined_file(root, Path::new(rel), &mut &b"data"[..], RestoredFileMeta::default())
 }
@@ -46,7 +61,15 @@ fn temp_creation_and_rename_failures_are_reported() {
     // A rename never replaces a directory.
     let parent = ensure_confined_dir(&root, Path::new("")).unwrap();
     let tmp_file = create_sibling_temp_file(&parent, None).unwrap();
-    let err = rename_handle_in_same_dir(&parent, &tmp_file, OsStr::new("occupied")).unwrap_err();
+    let err =
+        rename_handle_in_same_dir(&parent, &tmp_file, OsStr::new("occupied"), true).unwrap_err();
+    assert!(
+        matches!(&err, ConfinedFsError::Extract(e) if e.to_string().contains("rename temp file failed")),
+        "{err:?}"
+    );
+    // Nor does a rename for an absent leaf replace a file.
+    let err =
+        rename_handle_in_same_dir(&parent, &tmp_file, OsStr::new("plain.txt"), false).unwrap_err();
     mark_delete_on_close(&tmp_file);
     drop(tmp_file);
     assert!(
@@ -54,7 +77,36 @@ fn temp_creation_and_rename_failures_are_reported() {
         "{err:?}"
     );
     assert!(root.join("occupied").is_dir());
+    assert_eq!(std::fs::read(root.join("plain.txt")).unwrap(), b"plain");
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+}
+
+fn assert_restore_refused(root: &Path, mut reader: impl Read) {
+    let meta = RestoredFileMeta::default();
+    let err = write_confined_file(root, Path::new("new.txt"), &mut reader, meta).unwrap_err();
+    assert!(
+        matches!(&err, ConfinedFsError::Extract(e) if e.to_string().contains("rename temp file failed")),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+}
+
+#[test]
+fn a_leaf_that_appears_after_inspection_is_never_replaced() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (outside, competitor) = (root.join("outside.txt"), root.join("new.txt"));
+    std::fs::write(&outside, b"outside").unwrap();
+
+    let create_file = || std::fs::write(&competitor, b"competing").unwrap();
+    assert_restore_refused(&root, HookReader { hook: Some(create_file), data: b"restored" });
+    assert_eq!(std::fs::read(&competitor).unwrap(), b"competing");
+    std::fs::remove_file(&competitor).unwrap();
+
+    let create_link = || std::os::windows::fs::symlink_file(&outside, &competitor).unwrap();
+    assert_restore_refused(&root, HookReader { hook: Some(create_link), data: b"restored" });
+    assert_eq!(std::fs::read_link(&competitor).unwrap(), outside);
+    assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
 }
 
 #[test]
