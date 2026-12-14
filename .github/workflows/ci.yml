@@ -498,7 +498,8 @@ jobs:
                 'configured_home_keeps_the_channel_cache_and_provider_discovery_local',
                 'a_start_takes_over_only_records_that_stopped_processes_left',
                 'windows_reaps_a_running_bridge_child',
-                'stop_child_kills_descendant_process_tree'
+                'stop_child_kills_descendant_process_tree',
+                'stop_child_kills_descendant_after_graceful_exit'
               )
             },
             @{

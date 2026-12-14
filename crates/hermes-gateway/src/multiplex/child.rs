@@ -108,8 +108,6 @@ pub fn child_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
     command
 }
 

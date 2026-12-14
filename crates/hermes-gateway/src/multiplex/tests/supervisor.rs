@@ -357,7 +357,8 @@ async fn stop_child_kills_descendant_process_tree() {
         ],
     );
     let mut cmd = crate::multiplex::child::child_command(prog, &args, vec![]);
-    let mut child = cmd.spawn().expect("spawn test child");
+    let (mut child, tree) =
+        hermes_environments::local::process_tree::spawn(&mut cmd).expect("spawn test child");
     let stdin = child.stdin.take();
     #[cfg(unix)]
     let grandchild: i32 = {
@@ -372,7 +373,7 @@ async fn stop_child_kills_descendant_process_tree() {
             .parse()
             .unwrap()
     };
-    crate::multiplex::supervisor::stop_child(child, stdin, Duration::from_millis(50)).await;
+    crate::multiplex::supervisor::stop_child(child, stdin, tree, Duration::from_millis(50)).await;
     #[cfg(unix)]
     {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -382,20 +383,52 @@ async fn stop_child_kills_descendant_process_tree() {
     }
 }
 
-#[cfg(unix)]
+fn assert_pid_dead(pid: u32) {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 probes whether the grandchild pid still exists.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0);
+    }
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&status.stdout);
+        assert!(!out.contains(&pid.to_string()), "pid {pid} survived: {out}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_child_kills_descendant_after_graceful_exit() {
     use tokio::io::AsyncBufReadExt;
-    let args = vec![
-        OsString::from("-c"),
-        OsString::from("sleep 30 >/dev/null 2>&1 & echo $!; cat >/dev/null"),
-    ];
-    let mut child = crate::multiplex::child::child_command(Path::new("sh"), &args, vec![])
-        .spawn()
-        .expect("spawn graceful child");
+    #[cfg(unix)]
+    let (prog, args): (&Path, Vec<OsString>) = (
+        Path::new("sh"),
+        vec![
+            OsString::from("-c"),
+            OsString::from("sleep 30 >/dev/null 2>&1 & echo $!; cat >/dev/null"),
+        ],
+    );
+    #[cfg(windows)]
+    let (prog, args): (&Path, Vec<OsString>) = (
+        Path::new("powershell"),
+        vec![
+            OsString::from("-NoProfile"),
+            OsString::from("-Command"),
+            OsString::from(
+                "$p = Start-Process -PassThru -WindowStyle Hidden cmd -ArgumentList '/C ping -n 30 127.0.0.1 >nul'; Write-Output $p.Id; [Console]::In.ReadToEnd() | Out-Null",
+            ),
+        ],
+    );
+    let mut cmd = crate::multiplex::child::child_command(prog, &args, vec![]);
+    let (mut child, tree) =
+        hermes_environments::local::process_tree::spawn(&mut cmd).expect("spawn graceful child");
     let stdin = child.stdin.take();
     let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
-    let grandchild: i32 = lines
+    let grandchild: u32 = lines
         .next_line()
         .await
         .unwrap()
@@ -403,9 +436,7 @@ async fn stop_child_kills_descendant_after_graceful_exit() {
         .trim()
         .parse()
         .unwrap();
-    crate::multiplex::supervisor::stop_child(child, stdin, Duration::from_secs(5)).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    // SAFETY: signal 0 probes whether the grandchild pid still exists.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    assert_ne!(unsafe { libc::kill(grandchild, 0) }, 0);
+    crate::multiplex::supervisor::stop_child(child, stdin, tree, Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_pid_dead(grandchild);
 }

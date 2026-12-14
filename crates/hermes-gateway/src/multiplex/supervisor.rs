@@ -239,8 +239,10 @@ impl Watcher {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let config = self.config.clone();
         let env = child_env((config.env)(), &config.root_env_keys, &self.home, &token);
-        let mut child = match child_command(&config.program, &config.args, env).spawn() {
-            Ok(child) => child,
+        let mut command = child_command(&config.program, &config.args, env);
+        let (mut child, tree) = match hermes_environments::local::process_tree::spawn(&mut command)
+        {
+            Ok(spawned) => spawned,
             Err(err) => {
                 tracing::warn!(profile = %self.name, %err, "multi-profile gateway: child not started");
                 return Ended::Exited { stable: false };
@@ -250,7 +252,7 @@ impl Watcher {
         let stdout = child.stdout.take();
         let started = Instant::now();
         let ended = self.watch(&mut child, stdout, &token).await;
-        stop_child(child, stdin, config.stop_grace).await;
+        stop_child(child, stdin, tree, config.stop_grace).await;
         match ended {
             Some(ended) => ended,
             None => Ended::Exited {
@@ -302,36 +304,20 @@ async fn next_line(lines: &mut Option<tokio::io::Lines<BufReader<ChildStdout>>>)
     }
 }
 
-/// Closes the child's stdin, which asks it to stop, waits up to `grace`, and ensures both the
-/// child and any remaining descendants in its process group/tree are terminated.
-pub(super) async fn stop_child(mut child: Child, stdin: Option<ChildStdin>, grace: Duration) {
-    let pid = child.id();
+/// Closes the child's stdin, which asks it to stop, waits up to `grace`, and terminates its
+/// process tree (Unix process group / Linux tracked sessions / Windows Job Object) whether it
+/// exited gracefully or timed out.
+pub(super) async fn stop_child(
+    mut child: Child,
+    stdin: Option<ChildStdin>,
+    tree: hermes_environments::local::process_tree::ProcessTree,
+    grace: Duration,
+) {
     drop(stdin);
     let exited = tokio::time::timeout(grace, child.wait()).await.is_ok();
-    terminate_process_group(pid).await;
+    let _ = tree.kill();
     if !exited {
         let _ = child.kill().await;
         let _ = child.wait().await;
-    }
-}
-
-async fn terminate_process_group(pid: Option<u32>) {
-    #[cfg(unix)]
-    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
-        // SAFETY: `child_command` places the child in its own process group (`process_group(0)`),
-        // so `-pid` signals only that supervised child's process tree.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-    }
-    #[cfg(windows)]
-    if let Some(pid) = pid {
-        let _ = tokio::process::Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await;
     }
 }

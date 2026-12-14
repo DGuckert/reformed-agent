@@ -17,7 +17,7 @@ use std::io;
 use tokio::process::{Child, Command};
 
 #[cfg(unix)]
-pub(super) struct ProcessTree {
+pub struct ProcessTree {
     pgid: libc::pid_t,
     #[cfg(target_os = "linux")]
     tracked: std::sync::Mutex<Tracked>,
@@ -40,7 +40,7 @@ struct Tracked {
 }
 
 #[cfg(windows)]
-pub(super) struct ProcessTree {
+pub struct ProcessTree {
     job: std::os::windows::io::OwnedHandle,
 }
 
@@ -88,7 +88,7 @@ fn spawn_locked(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
 
 /// Spawns `cmd` as the root of a new process tree.
 #[cfg(unix)]
-pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+pub fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     use std::os::unix::process::CommandExt;
 
     cmd.as_std_mut().process_group(0);
@@ -162,7 +162,7 @@ fn kill_child_on_err<T>(child: &mut Child, result: io::Result<T>) -> io::Result<
 /// suspended and runs only once it is in the job, so no descendant can start
 /// outside it.
 #[cfg(windows)]
-pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+pub fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 
     cmd.creation_flags(hermes_core::subprocess::windows_no_window_creation_flags(
@@ -203,7 +203,7 @@ impl ProcessTree {
     }
 
     /// Stops every process in the tree (SIGKILL).
-    pub(super) fn kill(&self) -> io::Result<()> {
+    pub fn kill(&self) -> io::Result<()> {
         self.signal(libc::SIGKILL)
     }
 
@@ -673,7 +673,7 @@ impl ProcessTree {
     }
 
     /// Stops every process in the job.
-    pub(super) fn kill(&self) -> io::Result<()> {
+    pub fn kill(&self) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
