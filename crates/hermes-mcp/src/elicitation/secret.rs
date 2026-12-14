@@ -17,6 +17,13 @@ const SECRET_WORDS: &[&str] = &[
     "cvv",
     "cvc",
     "cardnumber",
+    "pin",
+    "onetime",
+    "totp",
+    "mfa",
+    "2fa",
+    "seedphrase",
+    "recoverycode",
 ];
 
 /// Whether `text` names a secret, such as `password`, `apiKey` or
