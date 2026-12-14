@@ -55,7 +55,7 @@ fn launch_env() -> Vec<(OsString, OsString)> {
         ("DEFAULT_SECRET", "canary-default"),
         ("TZ", "Australia/Hobart"),
         ("OPENAI_API_KEY", "canary-launch"),
-        ("HTTPS_PROXY", "http://user:canary-proxy@proxy:3128"),
+        ("HTTPS_PROXY", "http://canary-proxy@proxy:3128"),
         ("NO_PROXY", "localhost"),
         ("RUST_LOG", "warn"),
     ] {

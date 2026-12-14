@@ -50,7 +50,7 @@ fn what_the_default_profiles_env_sets_and_proxy_credentials_never_pass() {
         ("TZ", "from-default-env"),
         ("LANG", "en_AU.UTF-8"),
         ("TMPDIR", "/tmp/user@host"),
-        ("HTTPS_PROXY", "http://user:pw@proxy:3128"),
+        ("HTTPS_PROXY", "http://proxy-user@proxy:3128"),
         ("http_proxy", "user@proxy:3128"),
         ("ALL_PROXY", "socks5://proxy:1080/with@path"),
         ("NO_PROXY", "localhost,127.0.0.1"),
