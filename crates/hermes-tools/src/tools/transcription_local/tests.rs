@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use std::time::Duration;
 
 fn pin(file: &str, bytes: &[u8]) -> Download {
     Download {
