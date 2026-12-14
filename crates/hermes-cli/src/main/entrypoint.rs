@@ -408,6 +408,9 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
         CliCommand::Gateway(GatewayArgs {
             action, timeout, ..
         }) if action.as_deref() == Some("ensure") => return run_gateway_ensure(&timeout),
+        CliCommand::Gateway(args) if args.action.as_deref() == Some("migrate") => {
+            return run_gateway_migrate_here(&args)
+        }
         CliCommand::Gateway(GatewayArgs {
             action,
             platform,
@@ -417,6 +420,7 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             run_as_user,
             replace,
             dry_run,
+            multiplex: _,
             yes,
             deep,
             json: _,

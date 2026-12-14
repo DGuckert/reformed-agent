@@ -217,12 +217,15 @@ Subcommands:
 | `install` | Install as a systemd (Linux) or launchd (macOS) background service. |
 | `uninstall` | Remove the installed service. |
 | `setup` | Interactive messaging-platform setup. |
+| `migrate --multiplex` | Plan serving every profile from the default profile's gateway. Read-only: it prints the plan and changes nothing. See [Profiles](/docs/user-guide/profiles#one-gateway-for-several-profiles). |
 
 Options:
 
 | Option | Description |
 |--------|-------------|
 | `--all` | On `start` / `restart` / `stop`: act on **every profile's** gateway, not just the active `HERMES_HOME`. Useful if you run multiple profiles side-by-side and want to restart them all after `reformed update`. |
+| `--multiplex` | With `migrate`: the multi-profile plan. Run it as `reformed gateway migrate --multiplex --dry-run`; it exits 0 when clean, 3 when a credential could not be checked and 4 when there is a blocker. `--yes` is refused: nothing applies the plan yet. |
+| `--json` | With `migrate --multiplex`: print the plan as JSON. |
 
 :::tip WSL users
 Use `reformed gateway run` instead of `reformed gateway start` — WSL's systemd support is unreliable. Wrap it in tmux for persistence: `tmux new -s hermes 'hermes gateway run'`. See [WSL FAQ](/docs/reference/faq#wsl-gateway-keeps-disconnecting-or-hermes-gateway-start-fails) for details.
