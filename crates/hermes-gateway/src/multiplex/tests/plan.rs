@@ -274,21 +274,26 @@ fn the_default_profile_reports_its_flag_routes_and_ignored_markers() {
     let plan = plan(root);
     assert!(plan.multiplex_profiles);
     assert_eq!(
-        plan.notices,
+        plan.blockers,
         [
-            "default: gateway.parked is ignored on the default profile; stop its gateway instead",
-            "default: gateway.standalone is ignored on the default profile, whose gateway is the \
-             host",
             "gateway.profile_routes entry 5: it needs both platform and profile, so it is skipped",
             "gateway.profile_routes sends slack chats to 'research', which would not be served, \
              so those chats would be refused",
             "gateway.profile_routes sends discord chats to 'ghost', which would not be served, so \
              those chats would be refused",
+        ]
+    );
+    assert_eq!(
+        plan.notices,
+        [
+            "default: gateway.parked is ignored on the default profile; stop its gateway instead",
+            "default: gateway.standalone is ignored on the default profile, whose gateway is the \
+             host",
             "work: gateway.profile_routes is read only from the default profile's config.yaml, \
              so these routes are ignored",
         ]
     );
-    assert_eq!(plan.status(), PlanStatus::Clean);
+    assert_eq!(plan.status(), PlanStatus::Blocked);
     let text = plan.render();
     assert!(text.contains("gateway.multiplex_profiles: on\n"), "{text}");
     assert!(

@@ -160,10 +160,10 @@ fn check_default(
         );
     }
     let (routes, problems) = parse_profile_routes(&hosting.profile_routes);
-    plan.notices.extend(problems);
+    plan.blockers.extend(problems);
     for route in routes {
         if route.profile != "default" && !plan.served.contains(&route.profile) {
-            plan.notices.push(format!(
+            plan.blockers.push(format!(
                 "gateway.profile_routes sends {} chats to '{}', which would not be served, so \
                  those chats would be refused",
                 route.platform, route.profile
