@@ -343,6 +343,29 @@ async fn install_from_plugin_catalogue(
     Ok(())
 }
 
+/// Resolves `subdir` inside `root` without following any symlink at any
+/// path component, and verifies the canonical directory stays inside `root`.
+fn safe_staged_subdir(root: &Path, subdir: &str) -> Option<PathBuf> {
+    let mut current = root.to_path_buf();
+    let mut saw_component = false;
+    for component in Path::new(subdir).components() {
+        let std::path::Component::Normal(part) = component else {
+            return None;
+        };
+        current.push(part);
+        if !hermes_agent::plugin_provenance::plain_dir(&current) {
+            return None;
+        }
+        saw_component = true;
+    }
+    if !saw_component {
+        return None;
+    }
+    let root_canon = std::fs::canonicalize(root).ok()?;
+    let target_canon = std::fs::canonicalize(&current).ok()?;
+    target_canon.starts_with(&root_canon).then_some(current)
+}
+
 /// Clone `entry` at the commit it pins, refuse any other commit, narrow the
 /// staged plugin to the entry's folder (moved out of the clone, so the
 /// clone's `.git` stays behind) and refuse anything but a portable package.
@@ -371,13 +394,12 @@ async fn stage_plugin_catalogue_entry(
         Err(why) => return Ok(Err(format!("cannot read the fetched commit ({why})"))),
     }
     if let Some(subdir) = entry.subdir.as_deref() {
-        let package = staged.dir.join(subdir);
-        if !hermes_agent::plugin_provenance::plain_dir(&package) {
+        let Some(package) = safe_staged_subdir(&staged.dir, subdir) else {
             return Ok(Err(format!(
                 "the repository has no folder {}",
                 shown(subdir)
             )));
-        }
+        };
         let moved = staged.folder.path().join("package");
         tokio::fs::rename(&package, &moved)
             .await
@@ -386,6 +408,9 @@ async fn stage_plugin_catalogue_entry(
     }
     Ok(match plugin_catalogue::package_format(&staged.dir) {
         plugin_catalogue::PackageFormat::Portable => Ok(staged),
+        plugin_catalogue::PackageFormat::InvalidManifest(why) => {
+            Err(format!("invalid Agent Plugins v1 manifest ({why})"))
+        }
         plugin_catalogue::PackageFormat::NativePython => Err(plugin_catalogue::NO_PYTHON.into()),
         plugin_catalogue::PackageFormat::Other(found) => Err(format!(
             "not an Agent Plugins v1 package, as it has no plugin.json at its root; found: {}",

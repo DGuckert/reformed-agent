@@ -199,16 +199,28 @@ impl Catalogue {
         let raw: Raw = serde_json::from_str(text)
             .map_err(|error| format!("not a plugin catalogue: {error}"))?;
         let mut skipped = 0;
-        let mut entries: Vec<Entry> = raw
-            .entries
-            .iter()
-            .filter_map(|value| {
-                let entry = entry_from(value);
-                skipped += usize::from(entry.is_none());
-                entry
-            })
-            .collect();
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut by_name: std::collections::BTreeMap<String, Option<Entry>> =
+            std::collections::BTreeMap::new();
+        for value in &raw.entries {
+            let Some(entry) = entry_from(value) else {
+                skipped += 1;
+                continue;
+            };
+            let key = entry.name.to_ascii_lowercase();
+            match by_name.get_mut(&key) {
+                None => {
+                    by_name.insert(key, Some(entry));
+                }
+                Some(slot) if slot.as_ref() == Some(&entry) => {}
+                Some(slot) => {
+                    if slot.take().is_some() {
+                        skipped += 1;
+                    }
+                    skipped += 1;
+                }
+            }
+        }
+        let entries: Vec<Entry> = by_name.into_values().flatten().collect();
         let removed = raw
             .removed
             .iter()
@@ -376,18 +388,40 @@ pub fn compare_url(repo: &str, old: &str, new: &str) -> Option<String> {
 /// What a fetched plugin tree is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageFormat {
-    /// `plugin.json` at its root: an Agent Plugins v1 portable package.
+    /// Valid `plugin.json` at its root: an Agent Plugins v1 portable package.
     Portable,
+    /// `plugin.json` is present but not a valid Agent Plugins v1 manifest.
+    InvalidManifest(String),
     /// `plugin.yaml` and Python files, and no `plugin.json`.
     NativePython,
     /// Neither; the names at its root, sorted, `.git` left out.
     Other(Vec<String>),
 }
 
+/// Validates that `plugin.json` text is a JSON object with a non-empty `"name"`.
+fn validate_portable_manifest_text(text: &str) -> Result<(), String> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| format!("plugin.json is not valid JSON: {error}"))?;
+    let valid_name = value
+        .as_object()
+        .and_then(|obj| obj.get("name"))
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.trim().is_empty());
+    if !valid_name {
+        return Err("plugin.json must be a JSON object with a non-empty \"name\"".into());
+    }
+    Ok(())
+}
+
 /// What the plugin tree in `dir` is, read without following links.
 pub fn package_format(dir: &Path) -> PackageFormat {
-    if plain_file(&dir.join("plugin.json")) {
-        return PackageFormat::Portable;
+    let manifest = dir.join("plugin.json");
+    if plain_file(&manifest) {
+        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+        return match validate_portable_manifest_text(&text) {
+            Ok(()) => PackageFormat::Portable,
+            Err(why) => PackageFormat::InvalidManifest(why),
+        };
     }
     if plain_file(&dir.join("plugin.yaml")) && holds_python(dir) {
         return PackageFormat::NativePython;

@@ -309,7 +309,7 @@ async fn exercise_catalogue(home: &Path) {
     // a plugin.yaml plugin is updated as before.
     let portable = plugin_root.join("portable");
     fs::create_dir_all(&portable).unwrap();
-    fs::write(portable.join("plugin.json"), "{}\n").unwrap();
+    fs::write(portable.join("plugin.json"), "{\"name\": \"portable\"}\n").unwrap();
     let yaml_only = plugin_root.join("yamlonly");
     fs::create_dir_all(&yaml_only).unwrap();
     fs::write(yaml_only.join("plugin.yaml"), "name: yamlonly\n").unwrap();

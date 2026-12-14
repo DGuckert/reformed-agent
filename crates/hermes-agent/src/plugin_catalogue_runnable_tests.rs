@@ -175,13 +175,45 @@ fn package_format_tells_portable_python_and_other_trees_apart() {
     );
 
     std::fs::write(root.join("plugin.yaml"), "name: x\n").unwrap();
+    // Invalid JSON or missing required "name" is rejected, not portable.
+    std::fs::write(root.join("plugin.json"), "{bad json\n").unwrap();
+    assert!(matches!(
+        package_format(root),
+        PackageFormat::InvalidManifest(msg) if msg.contains("not valid JSON")
+    ));
     std::fs::write(root.join("plugin.json"), "{}\n").unwrap();
+    assert!(matches!(
+        package_format(root),
+        PackageFormat::InvalidManifest(msg) if msg.contains("non-empty \"name\"")
+    ));
+    std::fs::write(root.join("plugin.json"), "{\"name\": \"demo\"}\n").unwrap();
     assert_eq!(package_format(root), PackageFormat::Portable);
 
     // A folder named plugin.json is not the manifest.
     std::fs::remove_file(root.join("plugin.json")).unwrap();
     std::fs::create_dir(root.join("plugin.json")).unwrap();
     assert_eq!(package_format(root), PackageFormat::NativePython);
+}
+
+#[test]
+fn parse_rejects_conflicting_duplicate_names_and_deduplicates_identical_ones() {
+    let sha_b = "b".repeat(40);
+    let mut conflict = entry_json("dup");
+    conflict["sha"] = json!(sha_b);
+    let body = json!({
+        "entries": [
+            entry_json("dup"),
+            conflict,
+            entry_json("same"),
+            entry_json("same"),
+        ]
+    })
+    .to_string();
+    let parsed = Catalogue::parse(&body).unwrap();
+    assert_eq!(parsed.find("dup"), None);
+    assert_eq!(parsed.entries.len(), 1);
+    assert_eq!(parsed.entries[0].name, "same");
+    assert_eq!(parsed.skipped, 2);
 }
 
 #[test]
