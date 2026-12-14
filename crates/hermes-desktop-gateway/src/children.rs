@@ -75,6 +75,24 @@ const ALLOWED_ENV: [&str; 25] = [
 ];
 const ALLOWED_ENV_PREFIXES: [&str; 2] = ["LC_", "XDG_"];
 
+/// Whether a child keeps the variable `name`. Windows ignores the case of a name, and how it is
+/// spelt depends on what started this process: `Path` from Explorer, `SYSTEMROOT` from an MSYS
+/// shell. Without `SystemRoot` a Windows child cannot open a socket.
+fn allowed_env(name: &str) -> bool {
+    let same = |a: &str, b: &str| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    ALLOWED_ENV.iter().any(|allowed| same(allowed, name))
+        || ALLOWED_ENV_PREFIXES.iter().any(|prefix| {
+            name.get(..prefix.len())
+                .is_some_and(|start| same(prefix, start))
+        })
+}
+
 /// The header a parent's dial names its client's [`Origin`] in; a child (`--child`) trusts it
 /// on a dial with its private token, so a forwarded request keeps the client's restrictions.
 pub(crate) const CHILD_ORIGIN_HEADER: &str = "x-hermes-child-origin";
@@ -116,12 +134,7 @@ impl ChildGateways {
     /// Children run `program`, this crate's binary.
     pub fn new(program: PathBuf) -> Self {
         let env = std::env::vars_os()
-            .filter(|(name, _)| {
-                name.to_str().is_some_and(|name| {
-                    ALLOWED_ENV.contains(&name)
-                        || ALLOWED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
-                })
-            })
+            .filter(|(name, _)| name.to_str().is_some_and(allowed_env))
             .collect();
         Self {
             program,
@@ -777,6 +790,33 @@ impl Forwards {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_child_keeps_only_allowed_variables_and_on_windows_whatever_their_case() {
+        use super::allowed_env;
+        for name in [
+            "PATH",
+            "SystemRoot",
+            "http_proxy",
+            "LC_ALL",
+            "XDG_CONFIG_HOME",
+        ] {
+            assert!(allowed_env(name), "{name}");
+        }
+        for name in [
+            "OPENAI_API_KEY",
+            "HERMES_HOME",
+            "LC",
+            "XDG",
+            "PATHS",
+            "\u{e9}LC_ALL",
+        ] {
+            assert!(!allowed_env(name), "{name}");
+        }
+        for name in ["Path", "SYSTEMROOT", "WINDIR", "lc_all", "Xdg_Data_Home"] {
+            assert_eq!(allowed_env(name), cfg!(windows), "{name}");
+        }
+    }
+
     use super::*;
 
     #[test]
