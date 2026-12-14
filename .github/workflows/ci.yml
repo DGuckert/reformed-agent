@@ -585,6 +585,8 @@ jobs:
                 'context_files',
                 'plugin_provenance',
                 'context_references::tests::',
+                'context_references::tests::blocks_the_default_home_credential_stores_when_the_workspace_is_home',
+                'context_references::tests::blocks_sensitive_paths_in_the_profile_folder_and_the_selected_home',
                 'explicit_state::io::unit_tests::',
                 'memory_plugins::config_io::tests::',
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',

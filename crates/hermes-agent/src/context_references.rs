@@ -868,6 +868,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blocks_the_default_home_credential_stores_when_the_workspace_is_home() {
+        super::coverage_gen::in_isolated_env(
+            module_path!(),
+            "blocks_the_default_home_credential_stores_when_the_workspace_is_home",
+            |home| async move {
+                // The child runs only this test, so it can select the default home.
+                for name in ["HERMES_HOME", "REFORMED_AGENT_HOME", "HERMES_AGENT_ULTRA_HOME"] {
+                    std::env::remove_var(name);
+                }
+                let stores = [
+                    ".env",
+                    "auth.json",
+                    "auth/tokens.json",
+                    "mcp_auth.json",
+                    "mcp-tokens/server.json",
+                    "hub_token",
+                ];
+                let mut references: Vec<String> = Vec::new();
+                for store in stores {
+                    let path = home.join(".reformed-agent").join(store);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(&path, format!("SECRET-{store}\n")).unwrap();
+                    references.push(format!(".reformed-agent/{store}"));
+                }
+                std::fs::write(home.join("oauth.json"), "SECRET-override\n").unwrap();
+                std::env::set_var("HERMES_AUTH_FILE", home.join("oauth.json"));
+                references.push("oauth.json".to_string());
+                if cfg!(windows) {
+                    // Other spellings of the same files.
+                    references.push(".REFORMED-AGENT/AUTH.JSON".to_string());
+                    references.push(".reformed-agent/.env::$DATA".to_string());
+                }
+                let message: String = references
+                    .iter()
+                    .map(|reference| format!(" @file:{reference}"))
+                    .collect();
+
+                let result =
+                    preprocess_context_references_async(&message, &home, 100_000, Some(&home))
+                        .await;
+
+                assert!(!result.message.contains("SECRET-"), "{}", result.message);
+                let blocked = result
+                    .warnings
+                    .iter()
+                    .filter(|w| w.contains("sensitive credential"))
+                    .count();
+                assert_eq!(blocked, references.len(), "{:?}", result.warnings);
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn blocks_sensitive_paths_in_the_profile_folder_and_the_selected_home() {
+        super::coverage_gen::in_isolated_env(
+            module_path!(),
+            "blocks_sensitive_paths_in_the_profile_folder_and_the_selected_home",
+            |home| async move {
+                // On Windows the profile folder ignores HOME and USERPROFILE,
+                // so it differs from the sandbox the child selects.
+                for root in [dirs::home_dir().unwrap(), home] {
+                    let key = canonicalize_or_normalize(&root).join(".ssh/id_rsa");
+                    assert!(ensure_reference_path_allowed(&key).is_err(), "{key:?}");
+                }
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn expands_valid_workspace_file_reference() {
         let td = tempdir().unwrap();
         let source = td.path().join("src/lib.rs");
