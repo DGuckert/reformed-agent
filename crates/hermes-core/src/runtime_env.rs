@@ -13,11 +13,11 @@ use std::sync::{OnceLock, RwLock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OverrideEntry {
-    value: Option<OsString>,
     version: u64,
+    value: Option<OsString>,
 }
 
-type OverrideMap = HashMap<OsString, OverrideEntry>;
+type OverrideMap = HashMap<OsString, Vec<OverrideEntry>>;
 
 static OVERRIDES: OnceLock<RwLock<OverrideMap>> = OnceLock::new();
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
@@ -34,22 +34,30 @@ fn normalize_key(key: &OsStr) -> OsString {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        let wide: Vec<u16> = key
-            .encode_wide()
-            .map(|u| {
-                if (u16::from(b'a')..=u16::from(b'z')).contains(&u) {
-                    u - 32
-                } else {
-                    u
+        let mut wide = Vec::new();
+        let mut buf = [0u16; 2];
+        for decoded in char::decode_utf16(key.encode_wide()) {
+            match decoded {
+                Ok(ch) => {
+                    for upper in ch.to_uppercase() {
+                        wide.extend_from_slice(upper.encode_utf16(&mut buf));
+                    }
                 }
-            })
-            .collect();
+                Err(unpaired) => wide.push(unpaired.unpaired_surrogate()),
+            }
+        }
         OsString::from_wide(&wide)
     }
     #[cfg(not(windows))]
     {
         key.to_os_string()
     }
+}
+
+fn effective_entry<'a>(map: &'a OverrideMap, norm: &OsStr) -> Option<&'a Option<OsString>> {
+    map.get(norm)
+        .and_then(|stack| stack.last())
+        .map(|e| &e.value)
 }
 
 /// Reads `key` from the in-process override store first, falling back to `std::env::var_os`.
@@ -59,8 +67,8 @@ pub fn var_os(key: impl AsRef<OsStr>) -> Option<OsString> {
     let raw = key.as_ref();
     let norm = normalize_key(raw);
     let guard = store().read().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = guard.get(&norm) {
-        return entry.value.clone();
+    if let Some(entry) = effective_entry(&guard, &norm) {
+        return entry.clone();
     }
     drop(guard);
     std::env::var_os(raw)
@@ -78,22 +86,22 @@ pub fn var(key: impl AsRef<OsStr>) -> Result<String, VarError> {
 pub fn set(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
     let norm = normalize_key(key.as_ref());
     let entry = OverrideEntry {
-        value: Some(value.as_ref().to_os_string()),
         version: next_version(),
+        value: Some(value.as_ref().to_os_string()),
     };
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    guard.insert(norm, entry);
+    guard.entry(norm).or_default().push(entry);
 }
 
 /// Records a removal tombstone for `key` so subsequent [`var`] / [`var_os`] calls see it as absent.
 pub fn remove(key: impl AsRef<OsStr>) {
     let norm = normalize_key(key.as_ref());
     let entry = OverrideEntry {
-        value: None,
         version: next_version(),
+        value: None,
     };
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    guard.insert(norm, entry);
+    guard.entry(norm).or_default().push(entry);
 }
 
 /// Clears any in-process override or tombstone for `key`, restoring pass-through to `std::env`.
@@ -109,8 +117,8 @@ pub fn set_if_blank(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> bool {
     let raw = key.as_ref();
     let norm = normalize_key(raw);
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-    let current = match guard.get(&norm) {
-        Some(entry) => entry.value.clone(),
+    let current = match effective_entry(&guard, &norm) {
+        Some(entry) => entry.clone(),
         None => std::env::var_os(raw),
     };
     let is_blank = current
@@ -118,13 +126,10 @@ pub fn set_if_blank(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> bool {
         .and_then(OsStr::to_str)
         .is_none_or(|s| s.trim().is_empty());
     if is_blank {
-        guard.insert(
-            norm,
-            OverrideEntry {
-                value: Some(value.as_ref().to_os_string()),
-                version: next_version(),
-            },
-        );
+        guard.entry(norm).or_default().push(OverrideEntry {
+            version: next_version(),
+            value: Some(value.as_ref().to_os_string()),
+        });
         true
     } else {
         false
@@ -141,8 +146,8 @@ pub fn snapshot_for_child(allowed_keys: &[&str]) -> Vec<(OsString, Option<OsStri
     let mut out = Vec::new();
     for &key in allowed_keys {
         let norm = normalize_key(OsStr::new(key));
-        if let Some(entry) = guard.get(&norm) {
-            out.push((OsString::from(key), entry.value.clone()));
+        if let Some(entry) = effective_entry(&guard, &norm) {
+            out.push((OsString::from(key), entry.clone()));
         }
     }
     out
@@ -159,22 +164,19 @@ where
     let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
     for (key, value) in updates {
         let norm = normalize_key(key.as_ref());
-        guard.insert(
-            norm,
-            OverrideEntry {
-                value: value.map(|v| v.as_ref().to_os_string()),
-                version: next_version(),
-            },
-        );
+        guard.entry(norm).or_default().push(OverrideEntry {
+            version: next_version(),
+            value: value.map(|v| v.as_ref().to_os_string()),
+        });
     }
 }
 
-/// RAII guard that sets an in-process override and restores the prior override
-/// state when dropped, provided no newer concurrent write superseded it.
+/// RAII guard that pushes an in-process override and removes its own entry when
+/// dropped, preserving both newer concurrent writes and remaining nested guards
+/// even under out-of-order drops.
 pub struct ScopedOverride {
     norm_key: OsString,
     version: u64,
-    previous: Option<OverrideEntry>,
 }
 
 impl ScopedOverride {
@@ -184,32 +186,23 @@ impl ScopedOverride {
         let norm_key = normalize_key(key.as_ref());
         let version = next_version();
         let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-        let previous = guard.insert(
-            norm_key.clone(),
-            OverrideEntry {
-                value: Some(value.as_ref().to_os_string()),
+        guard
+            .entry(norm_key.clone())
+            .or_default()
+            .push(OverrideEntry {
                 version,
-            },
-        );
-        Self {
-            norm_key,
-            version,
-            previous,
-        }
+                value: Some(value.as_ref().to_os_string()),
+            });
+        Self { norm_key, version }
     }
 }
 
 impl Drop for ScopedOverride {
     fn drop(&mut self) {
         let mut guard = store().write().unwrap_or_else(|e| e.into_inner());
-        if guard.get(&self.norm_key).map(|e| e.version) != Some(self.version) {
-            return;
-        }
-        match self.previous.take() {
-            Some(entry) => {
-                guard.insert(self.norm_key.clone(), entry);
-            }
-            None => {
+        if let Some(stack) = guard.get_mut(&self.norm_key) {
+            stack.retain(|entry| entry.version != self.version);
+            if stack.is_empty() {
                 guard.remove(&self.norm_key);
             }
         }
@@ -301,6 +294,8 @@ mod tests {
         assert!(envs.contains(&(OsStr::new(tomb), None)));
         assert!(!envs.iter().any(|(k, _)| *k == OsStr::new(secret)));
 
+        // Verify an actual inherited OS variable (PATH) is excluded when env_clear() is applied.
+        assert!(std::env::var_os("PATH").is_some());
         let mut strict_cmd = std::process::Command::new("echo");
         apply_allowlisted_to_command(&mut strict_cmd, &[allowed, tomb]);
         let strict_envs: Vec<_> = strict_cmd.get_envs().collect();
@@ -308,6 +303,7 @@ mod tests {
             strict_envs,
             vec![(OsStr::new(allowed), Some(OsStr::new("1")))]
         );
+        assert!(!strict_envs.iter().any(|(k, _)| *k == OsStr::new("PATH")));
 
         clear_override(allowed);
         clear_override(tomb);
@@ -348,24 +344,22 @@ mod tests {
     }
 
     #[test]
-    fn scoped_override_preserves_newer_concurrent_writes_and_batch_is_atomic() {
+    fn scoped_override_handles_out_of_order_drops_concurrent_writes_and_batch() {
         let k1 = "HERMES_RUNTIME_ENV_TEST_SCOPED_1";
         let k2 = "HERMES_RUNTIME_ENV_TEST_SCOPED_2";
         clear_override(k1);
         clear_override(k2);
 
-        {
-            let _g1 = ScopedOverride::set(k1, "outer");
-            assert_eq!(var(k1).as_deref(), Ok("outer"));
-            {
-                let _g2 = ScopedOverride::set(k1, "inner");
-                assert_eq!(var(k1).as_deref(), Ok("inner"));
-            }
-            assert_eq!(var(k1).as_deref(), Ok("outer"));
-        }
+        // Out-of-order drop: outer drops first, inner drops second -> never restores outer's stale value.
+        let outer = ScopedOverride::set(k1, "outer");
+        let inner = ScopedOverride::set(k1, "inner");
+        assert_eq!(var(k1).as_deref(), Ok("inner"));
+        drop(outer);
+        assert_eq!(var(k1).as_deref(), Ok("inner"));
+        drop(inner);
         assert_eq!(var(k1), Err(VarError::NotPresent));
 
-        // Dropping an older ScopedOverride must NOT clobber a newer write.
+        // Dropping an older ScopedOverride must NOT clobber a newer concurrent write.
         {
             let _older = ScopedOverride::set(k1, "older");
             set(k1, "newer-concurrent-write");
@@ -386,14 +380,14 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_normalize_key_preserves_unpaired_surrogates_without_lossy_collapse() {
+    fn windows_normalize_key_preserves_unpaired_surrogates_and_folds_unicode() {
         use std::os::windows::ffi::OsStringExt;
         let k_a = OsString::from_wide(&[0xD800, b'a' as u16]);
         let k_b = OsString::from_wide(&[0xD801, b'a' as u16]);
         assert_ne!(normalize_key(&k_a), normalize_key(&k_b));
         assert_eq!(
-            normalize_key(&OsString::from_wide(&[0xD800, b'a' as u16])),
-            normalize_key(&OsString::from_wide(&[0xD800, b'A' as u16]))
+            normalize_key(&OsString::from_wide(&[0xD800, 0x00E9])), // é
+            normalize_key(&OsString::from_wide(&[0xD800, 0x00C9]))  // É
         );
     }
 }

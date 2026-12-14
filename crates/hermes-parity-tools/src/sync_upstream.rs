@@ -129,9 +129,36 @@ fn die(message: &str) -> i32 {
     1
 }
 
+const SYNC_CHILD_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_SSH_COMMAND",
+    "SSH_AUTH_SOCK",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "LANG",
+    "LC_ALL",
+];
+
 fn sync_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
-    hermes_core::runtime_env::apply_to_command(&mut cmd, &["PATH"]);
+    hermes_core::runtime_env::apply_allowlisted_to_command(&mut cmd, SYNC_CHILD_ENV_ALLOWLIST);
     cmd
 }
 

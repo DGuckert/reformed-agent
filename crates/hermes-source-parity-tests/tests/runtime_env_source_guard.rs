@@ -256,7 +256,7 @@ fn strip_cfg_test_blocks(text: &str) -> String {
 
 fn mutation_pattern() -> Regex {
     Regex::new(
-        r"(?:\b[A-Za-z_][A-Za-z0-9_]*\s*::\s*(?:set_var|remove_var)\s*\(|\buse\s+[^;]*\benv\s*::[^;]*\b(?:set_var|remove_var)\b)",
+        r"(?s)(?:\b[A-Za-z_][A-Za-z0-9_]*\s*::\s*(?:set_var|remove_var)\s*\(|\buse\s+[^;]*\benv\s*::[^;]*\b(?:set_var|remove_var)\b)",
     )
     .unwrap()
 }
@@ -264,14 +264,18 @@ fn mutation_pattern() -> Regex {
 fn find_mutations_in_source(path: &str, text: &str, pattern: &Regex) -> Vec<String> {
     let stripped = strip_cfg_test_blocks(text);
     let mut found = Vec::new();
-    for (index, line) in stripped.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") {
+    for m in pattern.find_iter(&stripped) {
+        let line_no = stripped[..m.start()]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count()
+            + 1;
+        let line = stripped.lines().nth(line_no - 1).unwrap_or("").trim();
+        if line.starts_with("//") {
             continue;
         }
-        if pattern.is_match(trimmed) {
-            found.push(format!("{path}:{}: {trimmed}", index + 1));
-        }
+        let snippet = m.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
+        found.push(format!("{path}:{line_no}: {snippet} :: {line}"));
     }
     found
 }
@@ -321,7 +325,9 @@ mod tests {
 } fn same_line_after() { std::env::set_var("SAME_LINE_PROD", "1"); }
 
 use std::env as process_env;
-use std::env::set_var as sv;
+use std::env::{
+    set_var as sv,
+};
 pub fn aliased_prod() {
     process_env::set_var("ALIASED_PROD", "1");
     sv("IMPORTED_ALIAS", "1");
@@ -330,6 +336,6 @@ pub fn aliased_prod() {
     let hits = find_mutations_in_source("sample.rs", sample, &pattern);
     assert_eq!(hits.len(), 3, "expected 3 hits: {hits:?}");
     assert!(hits.iter().any(|h| h.contains("SAME_LINE_PROD")));
-    assert!(hits.iter().any(|h| h.contains("set_var as sv")));
+    assert!(hits.iter().any(|h| h.contains("use std::env::{ set_var")));
     assert!(hits.iter().any(|h| h.contains("ALIASED_PROD")));
 }
