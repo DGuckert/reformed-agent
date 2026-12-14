@@ -1072,10 +1072,7 @@ impl AgentLoop {
 
     fn attach_subfolder_instructions(&self, tool_calls: &[ToolCall], results: &mut [ToolResult]) {
         if let (Some(root), Ok(mut tracker)) = (
-            self.config
-                .working_dir
-                .clone()
-                .or_else(|| std::env::current_dir().ok()),
+            std::env::current_dir().ok(),
             self.subfolder_instructions.lock(),
         ) {
             crate::subfolder_context::attach_to_tool_results(
