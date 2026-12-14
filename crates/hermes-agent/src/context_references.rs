@@ -792,7 +792,7 @@ mod tests {
 
     #[test]
     fn an_empty_home_falls_back_to_userprofile_for_tilde_and_the_credential_block() {
-        let _lock = crate::memory_plugins::config_io::TEST_ENV_LOCK
+        let _lock = crate::memory_plugins::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sandbox = tempdir().unwrap();
