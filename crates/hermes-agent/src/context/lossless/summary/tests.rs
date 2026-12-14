@@ -380,11 +380,11 @@ fn a_compaction_without_an_archive_leaves_nothing_pending() {
     // A file where the `cache` folder should be: the archive folder cannot be made.
     std::fs::write(home.path().join("cache"), "not a folder").unwrap();
     failed.set_lossless_context("s", archive_dir(&home));
-    for cm in [&mut off, &mut failed] {
+    for (cm, expected_transcripts) in [(&mut off, 1), (&mut failed, 0)] {
         cm.add_message(Message::system("System prompt"));
         add_turns(cm, 0);
         cm.compress_now();
-        assert_eq!(cm.compressed_transcripts().len(), 1);
+        assert_eq!(cm.compressed_transcripts().len(), expected_transcripts);
         assert_eq!(cm.take_lossless_pending(), None);
     }
 }

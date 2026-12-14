@@ -140,6 +140,8 @@ fn publish_archive(tmp: &Path, dir: &Path, stem: &str) -> io::Result<PathBuf> {
         match fs::hard_link(tmp, &target) {
             Ok(()) => {
                 let _ = fs::remove_file(tmp);
+                #[cfg(unix)]
+                fs::File::open(dir)?.sync_all()?;
                 return Ok(target);
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
