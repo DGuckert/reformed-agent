@@ -189,6 +189,12 @@ impl McpClient {
         name: &str,
         arguments: Value,
     ) -> Result<Value, (McpError, bool)> {
+        if !self.config.allows_tool(name) {
+            return Err((
+                McpError::Config(format!("MCP tool '{name}' is disabled by server policy")),
+                false,
+            ));
+        }
         self.recover_modern_stdio()
             .await
             .map_err(|err| (err, false))?;

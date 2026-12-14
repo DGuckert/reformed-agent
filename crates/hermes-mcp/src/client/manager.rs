@@ -97,7 +97,12 @@ fn make_managed_client(
     client: McpClient,
     tool_registry: &ToolRegistry,
 ) -> ManagedMcpClient {
-    let cached_tools = client.cached_tools().to_vec();
+    let cached_tools: Vec<ToolSchema> = client
+        .cached_tools()
+        .iter()
+        .filter(|tool| client.config.allows_tool(&tool.name))
+        .cloned()
+        .collect();
     let cached_resources = client.cached_resources().to_vec();
     let transport_type = transport_type_for_config(&client.config).to_string();
     let config = client.config.clone();
@@ -158,6 +163,13 @@ fn register_mcp_tools_in_registry(
     let mut seen = HashSet::new();
     let mut registered = Vec::new();
     for tool in tools {
+        if !config.allows_tool(&tool.name) {
+            debug!(
+                "Skipping MCP tool '{}' on '{}' (filtered by server tool policy)",
+                tool.name, server_name
+            );
+            continue;
+        }
         let registered_name = mcp_registered_tool_name(server_name, &tool.name);
         if !seen.insert(registered_name.clone()) {
             warn!("Skipping duplicate MCP tool '{registered_name}' on '{server_name}'");
@@ -377,7 +389,11 @@ impl McpManager {
                 let result = client.connect().await;
                 match result {
                     Ok(()) => {
-                        let tool_count = client.cached_tools().len();
+                        let tool_count = client
+                            .cached_tools()
+                            .iter()
+                            .filter(|tool| client.config.allows_tool(&tool.name))
+                            .count();
                         (
                             index,
                             McpDiscoveryReport {
@@ -526,9 +542,14 @@ impl McpManager {
             .clients
             .get_mut(server_name)
             .ok_or_else(|| McpError::ServerNotFound(server_name.to_string()))?;
-        let tools = {
+        let tools: Vec<ToolSchema> = {
             let mut client = managed.client.lock().await;
-            client.list_tools().await?
+            client
+                .list_tools()
+                .await?
+                .into_iter()
+                .filter(|tool| managed.config.allows_tool(&tool.name))
+                .collect()
         };
         deregister_mcp_tools(
             self.tool_registry.as_ref(),
@@ -662,9 +683,14 @@ impl McpManager {
             .clients
             .get_mut(server_name)
             .ok_or_else(|| McpError::ServerNotFound(server_name.to_string()))?;
-        let tools = {
+        let tools: Vec<ToolSchema> = {
             let mut client = managed.client.lock().await;
-            client.list_tools().await?
+            client
+                .list_tools()
+                .await?
+                .into_iter()
+                .filter(|tool| managed.config.allows_tool(&tool.name))
+                .collect()
         };
         let tool_count = tools.len();
         debug!("Re-discovered {tool_count} tools from server '{server_name}'");

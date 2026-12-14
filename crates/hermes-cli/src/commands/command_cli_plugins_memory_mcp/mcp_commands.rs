@@ -596,6 +596,7 @@ fn update_yaml_mcp_server(
             headers: Default::default(),
             supports_parallel_tool_calls,
             keepalive_interval,
+            ..Default::default()
         });
         cfg.mcp_servers.sort_by(|a, b| a.name.cmp(&b.name));
     }

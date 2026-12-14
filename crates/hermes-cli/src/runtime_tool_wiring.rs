@@ -281,6 +281,8 @@ pub(crate) fn session_mcp_server_configs(
         };
         config.supports_parallel_tool_calls = server.supports_parallel_tool_calls;
         config.keepalive_interval = server.keepalive_interval;
+        config.allowed_tools = server.allowed_tools.clone();
+        config.denied_tools = server.denied_tools.clone();
         if url.is_some() {
             config.headers = server.headers.clone().into_iter().collect();
             config.modern_http = server.modern_http;
@@ -316,6 +318,14 @@ pub(crate) fn session_mcp_server_configs(
                     config.modern_http = config.modern_http.or(record.modern_http);
                 }
                 config.env = record.env.clone().into_iter().collect();
+                if config.allowed_tools.is_empty() {
+                    config.allowed_tools = record.allowed_tools.clone();
+                }
+                for denied in &record.denied_tools {
+                    if !config.denied_tools.contains(denied) {
+                        config.denied_tools.push(denied.clone());
+                    }
+                }
             }
         }
         configs.push((name.to_string(), config));

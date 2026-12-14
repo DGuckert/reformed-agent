@@ -261,6 +261,7 @@ async fn stop_and_about_commands_cover_interrupt_mcp_and_absent_repo() {
             headers: Default::default(),
             supports_parallel_tool_calls: false,
             keepalive_interval: None,
+            ..Default::default()
         });
     handle_about_command(&mut app).unwrap();
 }

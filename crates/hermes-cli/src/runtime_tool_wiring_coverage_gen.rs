@@ -362,3 +362,34 @@ async fn corrupt_launch_records_are_warned_about_and_targetless_servers_are_skip
         "{warnings:?}"
     );
 }
+
+#[test]
+fn session_mcp_server_configs_merges_allowed_and_denied_tools() {
+    const URL: &str = "https://mcp.example.com/tools";
+    let servers = vec![
+        hermes_config::McpServerEntry {
+            name: "inherit".to_string(),
+            url: Some(URL.to_string()),
+            denied_tools: vec!["drop_db".to_string()],
+            ..Default::default()
+        },
+        hermes_config::McpServerEntry {
+            name: "explicit".to_string(),
+            url: Some(URL.to_string()),
+            allowed_tools: vec!["read_doc".to_string()],
+            denied_tools: vec!["drop_db".to_string()],
+            ..Default::default()
+        },
+    ];
+    let records = crate::mcp_config::parse_mcp_config_json(&format!(
+        r#"{{"mcpServers":{{"inherit":{{"url":"{URL}","allowed_tools":["read_doc","write_doc"],"denied_tools":["drop_db","write_doc"]}},"explicit":{{"url":"{URL}","allowed_tools":["other"],"denied_tools":["exec_sql"]}}}}}}"#
+    ))
+    .expect("parse mcp records");
+
+    let configs = session_mcp_server_configs(&servers, Some(&records));
+    assert_eq!(configs.len(), 2);
+    assert_eq!(configs[0].1.allowed_tools, vec!["read_doc", "write_doc"]);
+    assert_eq!(configs[0].1.denied_tools, vec!["drop_db", "write_doc"]);
+    assert_eq!(configs[1].1.allowed_tools, vec!["read_doc"]);
+    assert_eq!(configs[1].1.denied_tools, vec!["drop_db", "exec_sql"]);
+}

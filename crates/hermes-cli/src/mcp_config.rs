@@ -47,6 +47,10 @@ pub struct McpServerEntry {
     pub supports_parallel_tool_calls: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive_interval: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_tools: Vec<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -164,6 +168,10 @@ struct RawMcpServerEntry {
     supports_parallel_tool_calls: bool,
     #[serde(default)]
     keepalive_interval: Option<u64>,
+    #[serde(default)]
+    allowed_tools: Vec<String>,
+    #[serde(default)]
+    denied_tools: Vec<String>,
 }
 
 fn default_enabled() -> bool {
@@ -225,6 +233,8 @@ fn parse_entry(name: &str, raw: RawMcpServerEntry) -> Result<McpServerEntry, Str
         enabled: raw.enabled.unwrap_or(true),
         supports_parallel_tool_calls: raw.supports_parallel_tool_calls,
         keepalive_interval: raw.keepalive_interval,
+        allowed_tools: raw.allowed_tools,
+        denied_tools: raw.denied_tools,
         warnings,
     })
 }

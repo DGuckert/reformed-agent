@@ -264,6 +264,14 @@ pub struct McpServerConfig {
     /// Optional runtime approval callback for untrusted MCP servers.
     #[serde(skip)]
     pub approval_gate: Option<crate::boundary::McpApprovalGate>,
+    /// Optional allowlist of MCP tool names exposed from this server.
+    /// When non-empty, only listed tools are registered and callable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
+    /// Optional denylist of MCP tool names blocked from this server.
+    /// Deny always takes precedence over `allowed_tools`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_tools: Vec<String>,
 }
 
 impl std::fmt::Debug for McpServerConfig {
@@ -295,6 +303,8 @@ impl std::fmt::Debug for McpServerConfig {
                 "auth_provider",
                 &self.auth_provider.as_ref().map(|_| "<McpAuthProvider>"),
             )
+            .field("allowed_tools", &self.allowed_tools)
+            .field("denied_tools", &self.denied_tools)
             .finish()
     }
 }
@@ -313,6 +323,8 @@ impl PartialEq for McpServerConfig {
             && self.sampling == other.sampling
             && self.suppress_interactive_oauth == other.suppress_interactive_oauth
             && self.untrusted == other.untrusted
+            && self.allowed_tools == other.allowed_tools
+            && self.denied_tools == other.denied_tools
             && match (&self.approval_gate, &other.approval_gate) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
@@ -339,6 +351,8 @@ impl McpServerConfig {
             suppress_interactive_oauth: false,
             untrusted: false,
             approval_gate: None,
+            allowed_tools: Vec::new(),
+            denied_tools: Vec::new(),
         }
     }
 
@@ -359,7 +373,29 @@ impl McpServerConfig {
             suppress_interactive_oauth: false,
             untrusted: false,
             approval_gate: None,
+            allowed_tools: Vec::new(),
+            denied_tools: Vec::new(),
         }
+    }
+
+    /// Restrict exposed tools to an explicit allowlist.
+    pub fn with_allowed_tools(mut self, tools: Vec<String>) -> Self {
+        self.allowed_tools = tools;
+        self
+    }
+
+    /// Block specific tool names from this server (deny wins over allow).
+    pub fn with_denied_tools(mut self, tools: Vec<String>) -> Self {
+        self.denied_tools = tools;
+        self
+    }
+
+    /// Returns `true` if `tool_name` is permitted by this server's allow/deny policy.
+    pub fn allows_tool(&self, tool_name: &str) -> bool {
+        if self.denied_tools.iter().any(|d| d == tool_name) {
+            return false;
+        }
+        self.allowed_tools.is_empty() || self.allowed_tools.iter().any(|a| a == tool_name)
     }
 
     /// Mark this server as untrusted so every tool call requires explicit approval.
