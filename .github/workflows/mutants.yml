@@ -29,8 +29,10 @@ on:
 permissions:
   contents: read
 
+# Manual runs group by head commit, so runs for different drafts do not cancel
+# each other.
 concurrency:
-  group: mutants-${{ github.event.pull_request.number || github.event_name }}
+  group: mutants-${{ github.event.pull_request.number || inputs.head || github.event_name }}
   cancel-in-progress: true
 
 jobs:
