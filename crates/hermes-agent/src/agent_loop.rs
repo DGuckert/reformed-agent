@@ -101,6 +101,7 @@ pub(crate) mod tests {
     include!("agent_loop/tests/tool_result_prune.rs");
     include!("agent_loop/tests/lossless_context.rs");
     include!("agent_loop/tests/lossless_summary.rs");
+    include!("agent_loop/tests/lossless_summary_status.rs");
 }
 
 #[cfg(test)]
