@@ -161,8 +161,17 @@ fn interactive_lock_replaces_a_lock_whose_holder_cannot_be_seen() {
     let cli = cli_with_dir(tmp.path());
     let lock_path = interactive_lock_path_for_cli(&cli);
     std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
-    std::fs::write(&lock_path, "999999\n").unwrap();
-    assert!(!process_pid_is_alive(999_999));
+    // Spawn and reap a short-lived child so its PID is demonstrably exited.
+    let mut exited = Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+        .args(["--list", "--exact", "__nonexistent_pid_probe__"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let dead_pid = exited.id();
+    assert!(exited.wait().unwrap().success());
+    std::fs::write(&lock_path, format!("{dead_pid}\n")).unwrap();
+    assert!(!process_pid_is_alive(dead_pid));
 
     let guard = InteractiveSessionLockGuard::acquire(&cli)
         .unwrap()
@@ -250,7 +259,13 @@ fn gateway_shutdown_signal_resolves_on_ctrl_c() {
         .build()
         .unwrap()
         .block_on(async {
-            let shutdown = gateway_shutdown_signal().unwrap();
+            let mut shutdown = Box::pin(gateway_shutdown_signal().unwrap());
+            // Poll once before sending Ctrl+C so the signal handler is registered.
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => panic!("shutdown resolved before Ctrl+C"),
+                _ = tokio::task::yield_now() => {}
+            }
             // SAFETY: group 0 is every process on this child's own console, which is only it.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
