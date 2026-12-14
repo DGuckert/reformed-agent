@@ -302,18 +302,22 @@ async fn next_line(lines: &mut Option<tokio::io::Lines<BufReader<ChildStdout>>>)
     }
 }
 
-/// Closes the child's stdin, which asks it to stop, and kills its process tree if it has not
-/// exited within `grace`.
+/// Closes the child's stdin, which asks it to stop, waits up to `grace`, and ensures both the
+/// child and any remaining descendants in its process group/tree are terminated.
 pub(super) async fn stop_child(mut child: Child, stdin: Option<ChildStdin>, grace: Duration) {
+    let pid = child.id();
     drop(stdin);
-    if tokio::time::timeout(grace, child.wait()).await.is_err() {
-        kill_process_tree(&mut child).await;
+    let exited = tokio::time::timeout(grace, child.wait()).await.is_ok();
+    terminate_process_group(pid).await;
+    if !exited {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
     }
 }
 
-async fn kill_process_tree(child: &mut Child) {
+async fn terminate_process_group(pid: Option<u32>) {
     #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
         // SAFETY: `child_command` places the child in its own process group (`process_group(0)`),
         // so `-pid` signals only that supervised child's process tree.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -322,7 +326,7 @@ async fn kill_process_tree(child: &mut Child) {
         }
     }
     #[cfg(windows)]
-    if let Some(pid) = child.id() {
+    if let Some(pid) = pid {
         let _ = tokio::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .stdout(std::process::Stdio::null())
@@ -330,6 +334,4 @@ async fn kill_process_tree(child: &mut Child) {
             .status()
             .await;
     }
-    let _ = child.kill().await;
-    let _ = child.wait().await;
 }

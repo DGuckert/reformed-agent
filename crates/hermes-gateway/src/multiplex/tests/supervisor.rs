@@ -381,3 +381,31 @@ async fn stop_child_kills_descendant_process_tree() {
         assert_ne!(unsafe { libc::kill(grandchild, 0) }, 0);
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_child_kills_descendant_after_graceful_exit() {
+    use tokio::io::AsyncBufReadExt;
+    let args = vec![
+        OsString::from("-c"),
+        OsString::from("sleep 30 >/dev/null 2>&1 & echo $!; cat >/dev/null"),
+    ];
+    let mut child = crate::multiplex::child::child_command(Path::new("sh"), &args, vec![])
+        .spawn()
+        .expect("spawn graceful child");
+    let stdin = child.stdin.take();
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let grandchild: i32 = lines
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    crate::multiplex::supervisor::stop_child(child, stdin, Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // SAFETY: signal 0 probes whether the grandchild pid still exists.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    assert_ne!(unsafe { libc::kill(grandchild, 0) }, 0);
+}
