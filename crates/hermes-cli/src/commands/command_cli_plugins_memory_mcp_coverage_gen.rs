@@ -36,7 +36,16 @@ fn run_isolated(case: &str) -> String {
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("APPDATA", root.join("appdata"))
         .env("LOCALAPPDATA", root.join("localappdata"))
-        .env("PATH", bin)
+        // Catalogue installs pin commits, so those cases run real Git on local
+        // repositories; every other case finds only the mock, or no Git.
+        .env(
+            "PATH",
+            if case.ends_with("-real-git") {
+                env::var_os("PATH").unwrap_or_default()
+            } else {
+                bin.into_os_string()
+            },
+        )
         .env("HERMES_COVERAGE_GIT_LOG", root.join("git.log"));
 
     // Keep subprocess coverage in the same collection as the parent test.
@@ -78,6 +87,7 @@ async fn plugins(action: &str, name: Option<&str>) -> Result<(), AgentError> {
         Some(action.into()),
         name.map(str::to_owned),
         None,
+        false,
         false,
         false,
     )
@@ -129,12 +139,15 @@ async fn isolated_worker() {
     match case.as_str() {
         "plugins-local" => exercise_local_plugins(&home).await,
         "plugins-update-local" => exercise_local_updates(&home).await,
+        "plugins-catalogue" => exercise_catalogue(&home).await,
+        #[cfg(unix)]
+        "plugins-catalogue-real-git" => exercise_catalogue_installs(&root, &home).await,
+        #[cfg(unix)]
+        "plugins-catalogue-mock-git" => exercise_catalogue_mock_git(&root, &home).await,
         "memory-state" => exercise_memory_state(&home).await,
         "memory-errors" => exercise_memory_errors(&home).await,
         #[cfg(unix)]
         "plugins-install-git" => exercise_git_installs(&root, &home).await,
-        #[cfg(unix)]
-        "plugins-install-registry" => exercise_registry_installs(&root, &home).await,
         #[cfg(unix)]
         "plugins-update-git" => exercise_git_updates(&root, &home).await,
         #[cfg(unix)]
@@ -412,3 +425,4 @@ async fn exercise_memory_state(home: &Path) {
 include!("command_cli_plugins_memory_mcp_part2_coverage_gen.rs");
 include!("command_cli_plugins_memory_mcp_provenance_tests.rs");
 include!("command_cli_plugins_memory_mcp_remove_tests.rs");
+include!("command_cli_plugins_memory_mcp_catalogue_tests.rs");

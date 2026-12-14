@@ -472,68 +472,18 @@ pub async fn handle_cli_external_plugin_subcommand(raw: Vec<String>) -> Result<(
 // Plugin security (remote Git installs)
 // ---------------------------------------------------------------------------
 
-fn default_git_host_allowlist() -> Vec<&'static str> {
-    vec![
-        "github.com",
-        "www.github.com",
-        "raw.githubusercontent.com",
-        "gitlab.com",
-        "www.gitlab.com",
-        "codeberg.org",
-        "www.codeberg.org",
-        "gitea.com",
-        "bitbucket.org",
-    ]
-}
-
 fn plugin_git_host_allowed(url: &str, allow_untrusted: bool) -> bool {
-    if allow_untrusted {
-        return true;
-    }
-    let extra = std::env::var("HERMES_PLUGIN_GIT_EXTRA_HOSTS").unwrap_or_default();
-    let mut hosts: Vec<String> = default_git_host_allowlist()
-        .into_iter()
-        .map(|s| s.to_string())
-        .collect();
-    for part in extra.split(',') {
-        let p = part.trim();
-        if !p.is_empty() {
-            hosts.push(p.to_lowercase());
-        }
-    }
-    let lower = url.to_lowercase();
-    let host_part = if lower.contains("://") {
-        lower.split("://").nth(1).unwrap_or("")
-    } else if lower.starts_with("git@") {
-        lower
-            .trim_start_matches("git@")
-            .split(':')
-            .next()
-            .unwrap_or("")
-    } else {
-        return false;
-    };
-    let host = host_part
-        .split('/')
-        .next()
-        .unwrap_or(host_part)
-        .split('@')
-        .next_back()
-        .unwrap_or(host_part);
-    let host = host.split(':').next().unwrap_or(host).to_lowercase();
-    hosts
-        .iter()
-        .any(|h| host == *h || host.ends_with(&format!(".{}", h)))
+    allow_untrusted || hermes_agent::plugin_catalogue::git_host_allowed(url)
 }
 
 fn short_sha(sha: &str) -> String {
     sha.chars().take(8).collect()
 }
 
-#[path = "plugin_security_scan_io.rs"]
-mod plugin_security_scan_io;
 #[path = "plugin_security_scan.rs"]
 mod plugin_security_scan;
+#[path = "plugin_security_scan_io.rs"]
+mod plugin_security_scan_io;
 
 fn inspect_plugin_install(root: &std::path::Path) -> (Vec<String>, bool) {
     plugin_security_scan::inspect_plugin_install(root)

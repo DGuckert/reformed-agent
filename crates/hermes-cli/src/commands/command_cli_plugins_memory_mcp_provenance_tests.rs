@@ -79,7 +79,7 @@ async fn exercise_provenance(root: &Path, home: &Path) {
         dir
     };
     let record_local =
-        |name: &str| handle_cli_plugins(Some("record".into()), Some(name.into()), None, false, true);
+        |name: &str| handle_cli_plugins(Some("record".into()), Some(name.into()), None, false, true, false);
 
     assert_config_error(plugins("record", None).await, "record <name> [--local]");
     plugins("record", Some("coverage-missing")).await.unwrap();
@@ -234,6 +234,7 @@ async fn exercise_refs(root: &Path, home: &Path) {
             Some("install".into()),
             Some(format!("gh:example/{repo}")),
             Some(git_ref.into()),
+            false,
             false,
             false,
         )

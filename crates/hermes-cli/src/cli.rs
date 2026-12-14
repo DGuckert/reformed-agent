@@ -928,9 +928,11 @@ pub struct SkillsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct PluginsArgs {
-    /// Action: install/update/remove/list/enable/disable/inspect/record/verify
+    /// Action: install/update/remove/list/enable/disable/inspect/show/record/verify,
+    /// or for upstream's plugin catalogue refresh (fetch it, only when asked)
+    /// and search/browse (read the cached copy).
     pub action: Option<String>,
-    /// Plugin name.
+    /// Plugin name, or search term for `search`.
     pub name: Option<String>,
     /// Git branch, tag, or commit to checkout after clone (remote installs only).
     #[arg(long = "ref")]
@@ -941,6 +943,9 @@ pub struct PluginsArgs {
     /// With `record`: mark a plugin you develop in place, so your edits show as `local-edited`, not `changed`.
     #[arg(long)]
     pub local: bool,
+    /// With `search` or `browse`: print the entries as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]

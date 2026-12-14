@@ -1,4 +1,5 @@
 include!("command_cli_plugins_memory_mcp/plugins.rs");
+include!("command_cli_plugins_memory_mcp/catalogue.rs");
 
 use hermes_agent::plugin_provenance::shown;
 
@@ -8,31 +9,43 @@ pub async fn handle_cli_plugins(
     git_ref: Option<String>,
     allow_untrusted_git_host: bool,
     local: bool,
+    json: bool,
 ) -> Result<(), hermes_core::AgentError> {
-    handle_cli_plugins_with_registry(
+    let cache = plugin_catalogue::cache_path(&hermes_config::hermes_home());
+    let cached = || plugin_catalogue::load_cached(&cache);
+    handle_cli_plugins_from(
         action,
         name,
         git_ref,
         allow_untrusted_git_host,
         local,
-        "https://plugins.hermes.run/api/v1",
+        json,
+        &PluginCatalogueAccess {
+            origin: plugin_catalogue::OFFICIAL,
+            cached: &cached,
+        },
     )
     .await
 }
 
-async fn handle_cli_plugins_with_registry(
+async fn handle_cli_plugins_from(
     action: Option<String>,
     name: Option<String>,
     git_ref: Option<String>,
     allow_untrusted_git_host: bool,
     local: bool,
-    registry_url: &str,
+    json: bool,
+    catalogue: &PluginCatalogueAccess<'_>,
 ) -> Result<(), hermes_core::AgentError> {
     let plugins_dir = hermes_config::hermes_home().join("plugins");
 
     match action.as_deref() {
         None => {
             run_plugins_interactive_toggle()?;
+        }
+        Some("refresh") => refresh_plugin_catalogue(catalogue).await?,
+        Some("search") | Some("browse") => {
+            search_plugin_catalogue(catalogue, name.as_deref(), json)?;
         }
         Some("list") | Some("verify") => {
             let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
@@ -244,94 +257,14 @@ async fn handle_cli_plugins_with_registry(
                 )
                 .await?;
             } else {
-                let target = plugins_dir.join(&plugin_name);
-                if target.exists() {
-                    println!("Plugin '{}' is already installed.", shown(&plugin_name));
-                    return Ok(());
-                }
-                // Registry lookup
-                println!(
-                    "  Looking up '{}' in plugin registry...",
-                    shown(&plugin_name)
-                );
-                match reqwest::Client::new()
-                    .get(format!("{registry_url}/{plugin_name}"))
-                    .timeout(std::time::Duration::from_secs(10))
-                    .send()
-                    .await
-                {
-                    Ok(resp) if resp.status().is_success() => {
-                        if let Ok(data) = resp.json::<serde_json::Value>().await {
-                            let version = data
-                                .get("version")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("latest");
-                            let git_url = data.get("git_url").and_then(|v| v.as_str());
-                            println!("  Found {} v{}", shown(&plugin_name), shown(version));
-
-                            if let Some(url) = git_url {
-                                let Some(url) = installable(url) else {
-                                    return Ok(());
-                                };
-                                if !plugin_git_host_allowed(&url, allow_untrusted_git_host) {
-                                    println!("  ✗ Registry git_url host is not allow-listed. Use --allow-untrusted-git-host or HERMES_PLUGIN_GIT_EXTRA_HOSTS.");
-                                    return Ok(());
-                                }
-                                tokio::fs::create_dir_all(&plugins_dir)
-                                    .await
-                                    .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-
-                                let staged =
-                                    match stage_plugin(&plugins_dir, &url, git_ref.as_deref())
-                                        .await?
-                                    {
-                                        Ok(staged) => staged,
-                                        Err(e) => {
-                                            println!("  ✗ {}", e);
-                                            return Ok(());
-                                        }
-                                    };
-                                let (suspicious, hard_block) = inspect_plugin_install(&staged.dir);
-                                if hard_block && !allow_untrusted_git_host {
-                                    println!("  ✗ High-risk patterns — removed clone.");
-                                    return Ok(());
-                                }
-                                if !suspicious.is_empty() {
-                                    println!("  ⚠ Security warnings: {}", suspicious.len());
-                                    for w in &suspicious {
-                                        println!("    - {}", w);
-                                    }
-                                }
-                                let commit = staged_commit(&staged.dir).await.ok();
-                                place_plugin(&staged, &target)?;
-                                println!(
-                                    "  ✓ Plugin '{}' v{} installed.",
-                                    shown(&plugin_name),
-                                    shown(version)
-                                );
-                                // Named as its manifest names it, as every other install records it.
-                                let named =
-                                    listed(&target).map_or(plugin_name, |manifest| manifest.name);
-                                record_plugin_provenance(
-                                    &target,
-                                    &named,
-                                    Some(&url),
-                                    false,
-                                    commit.as_deref(),
-                                    git_ref.as_deref(),
-                                );
-                            } else {
-                                println!("  No git_url in registry response. Cannot install.");
-                            }
-                        }
-                    }
-                    _ => {
-                        println!("  Plugin '{}' not found in registry.", shown(&plugin_name));
-                        println!("  Try installing from a URL or GitHub repo instead:");
-                        println!("    hermes plugins install https://github.com/user/repo");
-                        println!("    hermes plugins install gh:user/repo");
-                    }
-                }
+                install_from_plugin_catalogue(
+                    catalogue,
+                    &plugins_dir,
+                    &plugin_name,
+                    git_ref.as_deref(),
+                    allow_untrusted_git_host,
+                )
+                .await?;
             }
         }
         Some("remove") | Some("uninstall") => {
@@ -433,6 +366,12 @@ async fn handle_cli_plugins_with_registry(
                 println!("No plugins installed.");
                 return Ok(());
             }
+            // Read once, with no network; a catalogue that cannot be read
+            // leaves catalogue plugins alone, as having none does.
+            let pins = (catalogue.cached)().unwrap_or_else(|error| {
+                println!("  \u{26a0} The plugin catalogue cannot be read ({error}); catalogue plugins are left alone.");
+                None
+            });
             if let Ok(entries) = read_dir_entries(&plugins_dir).await {
                 for entry in entries {
                     let path = entry.path();
@@ -448,6 +387,21 @@ async fn handle_cli_plugins_with_registry(
                         if dir_name != target {
                             continue;
                         }
+                    }
+                    if let Some(done) = update_from_plugin_catalogue(
+                        pins.as_ref(),
+                        &record,
+                        &path,
+                        &dir_name,
+                        &plugins_dir,
+                        &hermes_home,
+                        allow_untrusted_git_host,
+                    )
+                    .await?
+                    {
+                        checked += 1;
+                        updated += u32::from(done);
+                        continue;
                     }
                     let manifest = path.join("plugin.yaml");
                     if hermes_agent::plugin_provenance::plain_file(&manifest) {
@@ -629,7 +583,7 @@ async fn handle_cli_plugins_with_registry(
             }
             record_plugin_provenance(&target, &name, source.as_deref(), local, None, None);
         }
-        Some("inspect") | Some("info") => {
+        Some("inspect") | Some("info") | Some("show") => {
             let plugin_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
                     "Missing plugin name. Usage: hermes plugins inspect <name>".into(),
@@ -664,6 +618,10 @@ async fn handle_cli_plugins_with_registry(
                 let in_surface = surface_rows
                     .iter()
                     .any(|row| row.name.eq_ignore_ascii_case(&plugin_name));
+                // Not installed: the catalogue's entry, when it has one.
+                if !in_surface && show_plugin_catalogue_entry(catalogue, &plugin_name) {
+                    return Ok(());
+                }
                 finish_missing_plugin_target(in_surface, &plugin_name);
                 return Ok(());
             };
@@ -691,7 +649,7 @@ async fn handle_cli_plugins_with_registry(
         Some(other) => {
             println!("Plugins action '{}' is not recognized.", shown(other));
             println!(
-                "Available: list, install, remove, enable, disable, update, inspect, record, verify"
+                "Available: list, install, remove, enable, disable, update, inspect, show, record, verify, refresh, search, browse"
             );
         }
     }

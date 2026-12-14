@@ -288,21 +288,68 @@ pub fn record(
     git_ref: Option<&str>,
     local: bool,
 ) -> Result<ProvenanceEntry, String> {
+    let entry = entry_for(plugin_dir, name, source, commit, git_ref, None, local)?;
+    store(hermes_dir, plugin_dir, entry)
+}
+
+/// [`record`] a plugin installed at `commit`, with no ref, from the folder
+/// `subfolder` of `source`, or from its root when that is none.
+pub fn record_subfolder(
+    hermes_dir: &Path,
+    plugin_dir: &Path,
+    name: &str,
+    source: &str,
+    commit: &str,
+    subfolder: Option<&str>,
+) -> Result<ProvenanceEntry, String> {
+    let entry = entry_for(
+        plugin_dir,
+        name,
+        Some(source),
+        Some(commit),
+        None,
+        subfolder,
+        false,
+    )?;
+    store(hermes_dir, plugin_dir, entry)
+}
+
+/// What [`record`] records for the files in `plugin_dir` now.
+fn entry_for(
+    plugin_dir: &Path,
+    name: &str,
+    source: Option<&str>,
+    commit: Option<&str>,
+    git_ref: Option<&str>,
+    subfolder: Option<&str>,
+    local: bool,
+) -> Result<ProvenanceEntry, String> {
     let source = source.map(canonical_source).transpose()?;
-    let entry = ProvenanceEntry {
+    Ok(ProvenanceEntry {
         name: name.to_string(),
         source: source.unwrap_or_else(|| lexical(plugin_dir).to_string_lossy().into_owned()),
         commit: commit.map(str::to_string),
         git_ref: git_ref.map(str::to_string),
-        subfolder: None,
+        subfolder: subfolder.map(str::to_string),
         recorded_at: jiff::Timestamp::now().to_string(),
         fingerprint: fingerprint(plugin_dir)
             .map_err(|error| format!("cannot fingerprint {}: {error}", plugin_dir.display()))?,
         local,
-    };
+    })
+}
+
+/// Put `entry` in the record for `plugin_dir`, dropping the record of a
+/// plugin of the same name whose folder beside it is gone.
+fn store(
+    hermes_dir: &Path,
+    plugin_dir: &Path,
+    entry: ProvenanceEntry,
+) -> Result<ProvenanceEntry, String> {
     let root = plugin_dir.parent().unwrap_or(plugin_dir);
     change_record(hermes_dir, |record| {
-        drop_gone(record, root, |_, gone| gone.name.eq_ignore_ascii_case(name));
+        drop_gone(record, root, |_, gone| {
+            gone.name.eq_ignore_ascii_case(&entry.name)
+        });
         put(record, key(plugin_dir), entry.clone());
         true
     })?;
@@ -316,6 +363,23 @@ pub fn record(
 /// folder. On an error the old folder and its record are as they were, unless
 /// the error says the old folder could not be put back and where its copy is.
 pub fn replace(
+    hermes_dir: &Path,
+    fresh: &Path,
+    plugin_dir: &Path,
+    recorded: &ProvenanceEntry,
+    commit: Option<&str>,
+) -> Result<ProvenanceEntry, String> {
+    // The fresh tree is the repository's root, whatever the old one was.
+    let recorded = ProvenanceEntry {
+        subfolder: None,
+        ..recorded.clone()
+    };
+    replace_subfolder(hermes_dir, fresh, plugin_dir, &recorded, commit)
+}
+
+/// [`replace`] for a plugin whose fresh tree is the folder
+/// `recorded.subfolder` of its source, which the new record keeps.
+pub fn replace_subfolder(
     hermes_dir: &Path,
     fresh: &Path,
     plugin_dir: &Path,
@@ -346,8 +410,6 @@ fn replace_with(
         recorded_at: jiff::Timestamp::now().to_string(),
         fingerprint: fingerprint(fresh)
             .map_err(|error| format!("cannot fingerprint {}: {error}", fresh.display()))?,
-        // The fresh tree is the repository's root, whatever the old one was.
-        subfolder: None,
         ..recorded.clone()
     };
     // The marker is outside the fingerprint, so a disabled plugin stays

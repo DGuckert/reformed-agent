@@ -362,7 +362,7 @@ fn external_plugin_subcommand_named_errors() {
 
 #[test]
 fn default_allowlist_contents() {
-    let hosts = default_git_host_allowlist();
+    let hosts = hermes_agent::plugin_catalogue::DEFAULT_GIT_HOSTS;
     assert_eq!(hosts.len(), 9);
     assert!(hosts.contains(&"github.com"));
     assert!(hosts.contains(&"codeberg.org"));

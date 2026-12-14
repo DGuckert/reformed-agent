@@ -72,6 +72,8 @@ case "$1" in
                 printf 'name: Mock fixture\n' > "$target/plugin.yaml"
                 printf 'eval(x)\n' > "$target/tool.py"
                 ;;
+            # An Agent Plugins v1 package, as the catalogue installs.
+            *-portable) printf '{"name": "mock"}\n' > "$target/plugin.json" ;;
             *) printf 'name: Mock fixture\nversion: "4.5.6"\ndescription: Offline clone\n' > "$target/plugin.yaml" ;;
         esac
         [ -z "$planted" ] || printf 'name: Planted\n' > "$target/plugin.yaml"
@@ -92,6 +94,9 @@ case "$1" in
         case "$1" in
             rev-parse)
                 if [ "$#" -eq 2 ] && [ "$2" = HEAD ]; then
+                    case "$repo" in
+                        *-head-unreadable) printf 'simulated unreadable HEAD\n' >&2; exit 1 ;;
+                    esac
                     if [ -f .git/mock-head ]; then
                         /bin/cat .git/mock-head
                     else
@@ -115,6 +120,8 @@ case "$1" in
                     coverage-bad-checkout) printf 'dddddddddddddddddddddddddddddddddddddddd\n' > .git/mock-fetch ;;
                     coverage-file-ref) printf 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n' > .git/mock-fetch ;;
                     coverage-not-commit) ;;
+                    # A catalogue pin: a full commit id starting ca.
+                    ca??????????????????????????????????????) printf '%s\n' "$5" > .git/mock-fetch ;;
                     *) printf 'simulated checkout rejection\n' >&2; exit 1 ;;
                 esac
                 ;;
@@ -210,119 +217,6 @@ fn plugin_git_installs_short_circuit_or_use_the_mock_clone() {
 }
 
 #[cfg(unix)]
-#[test]
-fn plugin_registry_install_handles_lookup_and_clone_results() {
-    let stdout = run_isolated("plugins-install-registry");
-    assert_output(
-        &stdout,
-        &[
-            "Plugin 'unlisted' not found in registry",
-            "Found preview vlatest",
-            "No git_url in registry response",
-            "Registry git_url host is not allow-listed",
-            "Plugin 'field-notes' v1.2.3 installed",
-            "simulated clone rejection",
-            "Checking out ref: unavailable",
-            "git fetch origin unavailable: simulated checkout rejection",
-            "Not installed: the source is refused: it holds a user name, password or token",
-            "High-risk patterns",
-            "Security warnings: 1",
-            "tool.py: eval(",
-        ],
-    );
-    assert!(!stdout.contains("Plugin 'invalid' not found in registry"));
-}
-
-#[cfg(unix)]
-async fn exercise_registry_installs(root: &Path, home: &Path) {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    mock_git(root);
-    let plugin_root = home.join("plugins");
-    let server = MockServer::start().await;
-    assert!(server.address().ip().is_loopback());
-    let registry_url = server.uri();
-    let release = |name: &str| {
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "version": "1.2.3",
-            "git_url": format!("https://github.com/example/{name}.git")
-        }))
-    };
-
-    for (name, response, git_ref) in [
-        ("unlisted", ResponseTemplate::new(404), None),
-        (
-            "invalid",
-            ResponseTemplate::new(200).set_body_string("unfinished registry response"),
-            None,
-        ),
-        (
-            "preview",
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({})),
-            None,
-        ),
-        (
-            "unsupported-host",
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "git_url": "https://forge.example.invalid/field-notes.git"
-            })),
-            None,
-        ),
-        ("field-notes", release("field-notes"), None),
-        ("field-notes-clone-fail", release("field-notes-clone-fail"), None),
-        ("field-notes-ref", release("field-notes-ref"), Some("unavailable")),
-        ("field-notes-risky", release("field-notes-risky"), None),
-        ("field-notes-warned", release("field-notes-warned"), None),
-        (
-            "with-token",
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "git_url": format!("https://{}@github.com/example/with-token.git", "token")
-            })),
-            None,
-        ),
-    ] {
-        Mock::given(method("GET"))
-            .and(path(format!("/{name}")))
-            .respond_with(response)
-            .expect(1)
-            .mount(&server)
-            .await;
-        super::handle_cli_plugins_with_registry(
-            Some("install".into()),
-            Some(name.into()),
-            git_ref.map(str::to_owned),
-            false,
-            false,
-            &registry_url,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            plugin_root.join(name).exists(),
-            matches!(name, "field-notes" | "field-notes-warned")
-        );
-    }
-
-    let manifest = fs::read_to_string(plugin_root.join("field-notes/plugin.yaml")).unwrap();
-    assert!(manifest.contains("description: Offline clone"));
-    let calls = fs::read_to_string(root.join("git.log")).unwrap();
-    assert_eq!(
-        calls.lines().filter(|line| line.contains(" clone ")).count(),
-        5
-    );
-
-    // The record names the plugin as its manifest does, not as the registry
-    // does, and removing it by its folder's name drops that record.
-    let entries = || hermes_agent::plugin_provenance::load(home).unwrap().plugins;
-    let folder = |key: &String| key.ends_with("field-notes");
-    let named = entries().iter().any(|(key, entry)| folder(key) && entry.name == "Mock fixture");
-    assert!(named);
-    plugins("remove", Some("field-notes")).await.unwrap();
-    assert!(!entries().keys().any(folder), "{:?}", entries());
-}
-
-#[cfg(unix)]
 async fn exercise_git_installs(root: &Path, home: &Path) {
     let git = mock_git(root);
     let log = root.join("git.log");
@@ -359,7 +253,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
         "https://github.com/example/coverage-existing.git/",
         "git@github.com:coverage-existing.git",
     ] {
-        handle_cli_plugins(Some("install".into()), Some(source.into()), None, true, false)
+        handle_cli_plugins(Some("install".into()), Some(source.into()), None, true, false, false)
             .await
             .unwrap();
     }
@@ -394,7 +288,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
                 format!("gh:example/{repo}")
             };
             let git_ref = (failure == "checkout-fail").then(|| "coverage-missing-ref".to_owned());
-            handle_cli_plugins(Some("install".into()), Some(source), git_ref, false, false)
+            handle_cli_plugins(Some("install".into()), Some(source), git_ref, false, false, false)
                 .await
                 .unwrap();
             assert!(!plugin_root.join(repo).exists());
@@ -429,6 +323,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
             Some("install".into()),
             Some(format!("gh:example/{repo}")),
             Some(git_ref.into()),
+            false,
             false,
             false,
         )
