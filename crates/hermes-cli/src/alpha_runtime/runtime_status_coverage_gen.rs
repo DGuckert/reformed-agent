@@ -381,6 +381,7 @@ fn format_mission_board_renders_objective_and_oauth_rows() {
         waiting_until_unix_ms: 0,
         waiting_reason: String::new(),
         waiting_since: String::new(),
+        turn_budget: 250,
     };
     let status = ContextLatticeStatus {
         health_line: "contextlattice: unhealthy (status 503 Service Unavailable)".to_string(),

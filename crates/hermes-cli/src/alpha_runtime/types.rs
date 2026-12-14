@@ -71,6 +71,12 @@ pub struct ObjectiveContract {
     pub waiting_reason: String,
     #[serde(default)]
     pub waiting_since: String,
+    #[serde(default = "default_objective_turn_budget")]
+    pub turn_budget: u32,
+}
+
+fn default_objective_turn_budget() -> u32 {
+    crate::kanban::DEFAULT_GOAL_MAX_TURNS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

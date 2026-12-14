@@ -247,6 +247,11 @@ pub fn upsert_objective_contract(
             .filter(|_| preserve_existing_wait)
             .map(|v| v.waiting_since.trim().to_string())
             .unwrap_or_default(),
+        turn_budget: existing
+            .as_ref()
+            .filter(|_| preserve_existing_wait)
+            .map(|v| v.turn_budget)
+            .unwrap_or(crate::kanban::DEFAULT_GOAL_MAX_TURNS),
     };
     write_json_file(&objective_contract_path(), &contract)?;
     Ok(contract)
@@ -291,6 +296,26 @@ pub fn set_objective_contract_lifecycle_status(
     if contract.status_reason.trim().is_empty() {
         contract.status_reason = "operator update".to_string();
     }
+    contract.updated_at = now_rfc3339();
+    write_json_file(&objective_contract_path(), &contract)?;
+    Ok(contract)
+}
+
+/// Extend the active objective's persisted turn budget by `additional_turns`
+/// and reactivate its lifecycle state.
+pub fn continue_objective_contract(additional_turns: u32) -> Result<ObjectiveContract, AgentError> {
+    let mut contract = load_objective_contract()?.ok_or_else(|| {
+        AgentError::Config(
+            "objective contract is not initialized; run `/objective <text>` first".to_string(),
+        )
+    })?;
+    contract.turn_budget = contract.turn_budget.saturating_add(additional_turns);
+    contract.lifecycle_status = "active".to_string();
+    clear_objective_wait_fields(&mut contract);
+    contract.status_reason = format!(
+        "Continued for {additional_turns} more turn(s) (turn_budget={})",
+        contract.turn_budget
+    );
     contract.updated_at = now_rfc3339();
     write_json_file(&objective_contract_path(), &contract)?;
     Ok(contract)

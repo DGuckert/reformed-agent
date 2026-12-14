@@ -329,20 +329,30 @@
         handle_slash_command(&mut app, "/goal", &["ship", "goals"])
             .await
             .expect("set objective");
+        let initial = load_objective_contract().expect("load").expect("contract");
+        assert_eq!(initial.turn_budget, 250);
         handle_slash_command(&mut app, "/goal", &["budget-limited", "exhausted"])
             .await
             .expect("budget limit");
 
-        // Default continue grants 250 turns and reactivates the goal.
+        // Default continue grants 250 more turns and persists the updated budget.
         let res = handle_slash_command(&mut app, "/goal", &["continue"])
             .await
             .expect("default continue");
         assert_eq!(res, CommandResult::Handled);
         let out = latest_ui_assistant_text(&app);
         assert!(out.contains("status=active"), "{out}");
+        assert!(out.contains("turn_budget=500"), "{out}");
         assert!(out.contains("Continued for 250 more turn(s)"), "{out}");
+        assert_eq!(
+            load_objective_contract()
+                .expect("load")
+                .expect("contract")
+                .turn_budget,
+            500
+        );
 
-        // Explicit positive integer count works.
+        // Explicit positive integer count accumulates onto persisted turn_budget.
         handle_slash_command(&mut app, "/goal", &["pause"])
             .await
             .expect("pause");
@@ -351,9 +361,17 @@
             .expect("explicit continue");
         let out = latest_ui_assistant_text(&app);
         assert!(out.contains("status=active"), "{out}");
+        assert!(out.contains("turn_budget=540"), "{out}");
         assert!(out.contains("Continued for 40 more turn(s)"), "{out}");
+        assert_eq!(
+            load_objective_contract()
+                .expect("load")
+                .expect("contract")
+                .turn_budget,
+            540
+        );
 
-        // Signed, zero, empty, and extra arguments are refused.
+        // Signed, zero, empty, and extra arguments are refused without mutating budget.
         for bad in [&["continue", "+10"][..], &["continue", "-5"][..], &["continue", "0"][..], &["continue", "10", "20"][..]] {
             handle_slash_command(&mut app, "/goal", bad)
                 .await
@@ -364,6 +382,13 @@
                 "unexpected output for {bad:?}: {msg}"
             );
         }
+        assert_eq!(
+            load_objective_contract()
+                .expect("load")
+                .expect("contract")
+                .turn_budget,
+            540
+        );
     }
 
     #[tokio::test]

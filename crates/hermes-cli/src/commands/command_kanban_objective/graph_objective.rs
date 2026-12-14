@@ -554,8 +554,25 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
         if cmd == "continue" {
             return match parse_goal_continue_turns(args) {
                 Ok(turns) => {
-                    let reason = format!("Continued for {turns} more turn(s)");
-                    apply_objective_lifecycle_update(app, "active", Some(&reason))
+                    let updated = continue_objective_contract(turns)?;
+                    app.set_session_objective(Some(updated.objective_text.clone()));
+                    let _ = append_objective_learning_entry(ObjectiveLearningLedgerEntry {
+                        recorded_at: String::new(),
+                        objective_id: updated.id.clone(),
+                        objective_state: "active".to_string(),
+                        decision: "objective_continue".to_string(),
+                        evidence_files: vec!["alpha/objective_contract.json".to_string()],
+                        evidence_commands: vec![format!("/goal continue {turns}")],
+                        notes: updated.status_reason.clone(),
+                    });
+                    emit_command_output(
+                        app,
+                        format!(
+                            "Objective continued\n-------------------\nobjective_id={}\nstatus=active\nturn_budget={}\nreason={}",
+                            updated.id, updated.turn_budget, updated.status_reason
+                        ),
+                    );
+                    Ok(CommandResult::Handled)
                 }
                 Err(msg) => {
                     emit_command_output(app, msg);
