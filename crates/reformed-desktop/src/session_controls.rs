@@ -1,14 +1,12 @@
-//! Compact mid-reply Model and Reasoning Effort selector pills for the desktop composer bar.
+//! Compact mid-reply Model and Reasoning Effort selectors for the desktop composer bar.
 //!
-//! Pills stay interactive whilst a turn is streaming; selecting a new model or effort updates
+//! Selectors stay interactive whilst a turn is streaming; selecting a new model or effort updates
 //! session defaults for subsequent prompt admissions (`applies_from: "next_admission"`) without
 //! interrupting the in-flight turn or clearing the composer draft.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, AtomExt, Ui};
 
-use crate::palette;
-
-/// Standard reasoning-effort choices surfaced in the effort selector pill.
+/// Standard reasoning-effort choices surfaced in the effort selector.
 pub const DEFAULT_REASONING_EFFORTS: &[&str] =
     &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -85,102 +83,158 @@ pub struct SessionDefaultsReply {
     pub supported_efforts: Option<Vec<String>>,
 }
 
-/// Renders compact Model and Reasoning Effort selector pills and optional inline option rows.
+/// The short label shown on the selectors' line after a failed update; the error shows on hover.
+const SETTINGS_ERROR: &str = "Settings error";
+
+/// Renders compact Model and Reasoning Effort selectors, each a `ComboBox` like the project
+/// selectors, on one line.
 ///
 /// Returns `Some(patch)` when the user selects a new model or effort.
 pub fn show_session_controls(
     ui: &mut Ui,
     defaults: &SessionDefaultsState,
-    model_picker_open: &mut bool,
-    effort_picker_open: &mut bool,
     interactive: bool,
     streaming: bool,
 ) -> Option<SessionDefaultsPatch> {
     let enabled = interactive && defaults.loaded && !defaults.updating;
-    let mut patch = None;
-
-    let model_label = defaults
-        .model
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Default");
-    let effort_label = defaults
-        .reasoning_effort
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Auto");
+    let mut model = defaults.model.clone().filter(|s| !s.is_empty());
+    let mut effort = defaults.reasoning_effort.clone().filter(|s| !s.is_empty());
 
     ui.horizontal_wrapped(|ui| {
-        let model_btn = pill_button(format!("Model: {model_label}"));
-        if ui
-            .add_enabled(enabled && !defaults.available_models.is_empty(), model_btn)
-            .clicked()
-        {
-            *model_picker_open = !*model_picker_open;
-            if *model_picker_open {
-                *effort_picker_open = false;
-            }
-        }
-
-        let effort_btn = pill_button(format!("Effort: {effort_label}"));
-        if ui
-            .add_enabled(
-                enabled && !defaults.available_efforts.is_empty(),
-                effort_btn,
-            )
-            .clicked()
-        {
-            *effort_picker_open = !*effort_picker_open;
-            if *effort_picker_open {
-                *model_picker_open = false;
-            }
-        }
-
-        if defaults.updating {
-            ui.label("Saving...");
+        // A settings error takes the note's place: the setting did not apply, and the row then
+        // needs no more room than with the note.
+        let error = defaults.last_error.as_ref().filter(|_| !defaults.updating);
+        let note = if defaults.updating {
+            Some("Saving...")
+        } else if error.is_some() {
+            Some(SETTINGS_ERROR)
         } else if streaming {
-            ui.label("Applies next turn");
+            Some("Applies next turn")
+        } else {
+            None
+        };
+        // The Model selector gets what the Effort selector and the note leave on this line (less
+        // a point for rounding), so a long name is cut rather than wrapping the row.
+        let gap = ui.spacing().item_spacing.x;
+        let chrome = selector_chrome(ui);
+        let effort_text = format!("Effort: {}", effort.as_deref().unwrap_or("Auto"));
+        // The widest standard effort in this font: each fits, and a longer name is cut.
+        let max_effort_text_width = DEFAULT_REASONING_EFFORTS
+            .iter()
+            .map(|effort| text_width(ui, &format!("Effort: {effort}")))
+            .fold(0.0, f32::max);
+        let max_effort_width = max_effort_text_width + chrome;
+        let effort_width = (text_width(ui, &effort_text) + chrome).min(max_effort_width);
+        let note_width = note.map_or(0.0, |note| gap + text_width(ui, note));
+        let model_width = ui.available_size_before_wrap().x - gap - effort_width - note_width - 1.0;
+
+        let models = &defaults.available_models;
+        let efforts = &defaults.available_efforts;
+        let model_on = enabled && !models.is_empty();
+        selector(
+            ui,
+            model_on,
+            "Model",
+            model_width,
+            &mut model,
+            "Default",
+            models,
+        );
+        let effort_on = enabled && !efforts.is_empty();
+        selector(
+            ui,
+            effort_on,
+            "Effort",
+            max_effort_width,
+            &mut effort,
+            "Auto",
+            efforts,
+        );
+
+        if let Some(note) = note {
+            let label = ui.label(note);
+            // The full error is also the label's screen-reader description.
+            if let Some(err) = error {
+                label.on_hover_text(err.as_str());
+            }
         }
     });
 
-    if *model_picker_open && enabled {
-        ui.horizontal_wrapped(|ui| {
-            if ui.add(pill_button("Default")).clicked() {
-                *model_picker_open = false;
-                patch = Some(SessionDefaultsPatch::clear_model());
-            }
-            for candidate in &defaults.available_models {
-                if ui.add(pill_button(candidate.clone())).clicked() {
-                    *model_picker_open = false;
-                    patch = Some(SessionDefaultsPatch::set_model(candidate.clone()));
-                }
-            }
-        });
+    let non_empty = |s: &&str| !s.is_empty();
+    if model.as_deref() != defaults.model.as_deref().filter(non_empty) {
+        Some(model.map_or_else(
+            SessionDefaultsPatch::clear_model,
+            SessionDefaultsPatch::set_model,
+        ))
+    } else if effort.as_deref() != defaults.reasoning_effort.as_deref().filter(non_empty) {
+        Some(SessionDefaultsPatch::set_effort(effort))
+    } else {
+        None
     }
-
-    if *effort_picker_open && enabled {
-        ui.horizontal_wrapped(|ui| {
-            if ui.add(pill_button("Auto")).clicked() {
-                *effort_picker_open = false;
-                patch = Some(SessionDefaultsPatch::set_effort(None));
-            }
-            for candidate in &defaults.available_efforts {
-                if ui.add(pill_button(candidate.clone())).clicked() {
-                    *effort_picker_open = false;
-                    patch = Some(SessionDefaultsPatch::set_effort(Some(candidate.clone())));
-                }
-            }
-        });
-    }
-
-    if let Some(err) = &defaults.last_error {
-        ui.label(format!("Settings error: {err}"));
-    }
-
-    patch
 }
 
-fn pill_button(label: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(label.into()).color(palette::PLATINUM))
-        .fill(palette::TYRIAN_PURPLE)
+/// A `ComboBox` named `{name}: {choice}` at most `max_width` wide, listing `first` (no choice)
+/// and then `options`, with the current choice selected. Its text beyond the width is cut; a
+/// cut selector shows its full text on hover. Its accessible name is `name`, and egui gives the
+/// full text as its value.
+fn selector(
+    ui: &mut Ui,
+    enabled: bool,
+    name: &str,
+    max_width: f32,
+    current: &mut Option<String>,
+    first: &str,
+    options: &[String],
+) {
+    let text = format!("{name}: {}", current.as_deref().unwrap_or(first));
+    ui.add_enabled_ui(enabled, |ui| {
+        let chrome = selector_chrome(ui);
+        let text_cap = (max_width - chrome).max(0.0);
+        let natural = text_width(ui, &text);
+        let selector = egui::ComboBox::from_id_salt(name)
+            .width(0.0)
+            .selected_text(egui::RichText::new(text.as_str()).atom_max_width(text_cap))
+            .show_ui(ui, |ui| {
+                // egui does not disable an open list with its selector.
+                if !enabled {
+                    ui.disable();
+                }
+                // egui lets the list widen to its longest option; keep it inside the window and
+                // wrap a longer name instead.
+                let room = ui.ctx().content_rect().width()
+                    - egui::Frame::menu(ui.style()).total_margin().sum().x
+                    - ui.spacing().scroll.allocated_width();
+                ui.set_max_width(room);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.selectable_value(current, None, first);
+                for option in options.iter().filter(|option| !option.is_empty()) {
+                    ui.selectable_value(current, Some(option.clone()), option);
+                }
+            })
+            .response;
+        ui.ctx()
+            .accesskit_node_builder(selector.id, |node| node.set_label(name));
+        // egui cuts text only when it is more than half a point wider than its room.
+        if natural > text_cap + 0.5 {
+            let full = |ui: &mut Ui| {
+                ui.label(text.as_str());
+            };
+            selector.on_hover_ui(full).on_disabled_hover_ui(full);
+        }
+    });
+}
+
+/// The width a `ComboBox` adds to its text: padding on both sides and the gap and arrow icon.
+fn selector_chrome(ui: &Ui) -> f32 {
+    let spacing = ui.spacing();
+    2.0 * spacing.button_padding.x + spacing.icon_spacing + spacing.icon_width
+}
+
+/// Width of `text` on one line in the font a selector or label uses.
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    let wrap = Some(egui::TextWrapMode::Extend);
+    egui::WidgetText::from(text)
+        .into_galley(ui, wrap, f32::INFINITY, egui::FontSelection::Default)
+        .size()
+        .x
 }

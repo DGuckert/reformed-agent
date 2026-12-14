@@ -1,10 +1,10 @@
-//! The Send row (Send, Stop, the Model and Effort pills and 'Applies next turn') stays inside
+//! The Send row (Send, Stop, the Model and Effort selectors and 'Applies next turn') stays inside
 //! the default 720x480 window and the smallest one the app allows, drawn with the app's own
 //! spacing, whatever the draft and transcript. The composer's measured height settles, and the
 //! other screens keep their main actions inside the smallest window too.
 
 use eframe::egui::{self, accesskit};
-use egui_kittest::kittest::{By, Queryable};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use egui_kittest::Harness;
 use reformed_desktop::app::native_options;
 use reformed_desktop::bridge::Status;
@@ -12,8 +12,13 @@ use reformed_desktop::chat::{
     ChatMessage, ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState,
 };
 use reformed_desktop::onboarding::{OnboardingFlow, ProviderChoice};
-use reformed_desktop::session_controls::SessionDefaultsState;
-use reformed_desktop::ui::{self, AppState, Screen};
+use reformed_desktop::session_controls::{
+    SessionDefaultsPatch, SessionDefaultsState, DEFAULT_REASONING_EFFORTS,
+};
+use reformed_desktop::ui::{self, AppState, Screen, UiAction};
+
+#[path = "send_row/lists.rs"]
+mod lists;
 
 const SIZE: egui::Vec2 = egui::vec2(720.0, 480.0);
 const ONE_LINE: &str = "one line";
@@ -21,7 +26,7 @@ const SIX_LINES: &str = "l1\nl2\nl3\nl4\nl5\nl6";
 
 /// A `size` window at `scale` with the app's spacing, a ready chat of 30 replies and `draft`.
 /// When `streaming`, the last reply streams as this window's own turn; when `busy_toolbar`,
-/// the toolbar shows a connected engine and the pills carry long model and effort names.
+/// the toolbar shows a connected engine and the selectors carry long model and effort names.
 fn window(
     draft: &str,
     streaming: bool,
@@ -90,10 +95,11 @@ fn window(
     harness
 }
 
-/// Asserts that Send and the pills, and whilst this window's reply streams also Stop and
-/// 'Applies next turn', lie wholly inside the window.
+/// Asserts that Send and the selectors, and whilst this window's reply streams also Stop and
+/// 'Applies next turn', lie wholly inside the window on Send's line.
 fn assert_send_row_inside(harness: &Harness<'static, AppState>, streaming: bool) {
     let bounds = harness.ctx.viewport_rect();
+    let send = harness.get_by_label("Send").rect();
     let mut exact = vec!["Send"];
     if streaming {
         exact.extend(["Stop the reply", "Applies next turn"]);
@@ -102,16 +108,54 @@ fn assert_send_row_inside(harness: &Harness<'static, AppState>, streaming: bool)
         .into_iter()
         .map(|label| (label, harness.get_by_label(label).rect()))
         .chain(
-            ["Model:", "Effort:"]
+            ["Model", "Effort"]
                 .into_iter()
-                .map(|label| (label, harness.get_by_label_contains(label).rect())),
+                .map(|label| (label, harness.get_by_label(label).rect())),
         );
     for (label, rect) in rects {
         assert!(
             bounds.contains_rect(rect),
             "{label} at {rect:?} falls outside the window {bounds:?}"
         );
+        assert!(
+            rect.top() < send.bottom() && rect.bottom() > send.top(),
+            "{label} at {rect:?} is not on Send's line {send:?}"
+        );
     }
+}
+
+/// The width of a selector showing `text` uncut: the text on one line in the body font (egui
+/// 0.38's button font), plus the padding, gap and arrow icon a `ComboBox` adds.
+fn natural_selector_width(harness: &Harness<'static, AppState>, text: &str) -> f32 {
+    let style = harness.ctx.global_style();
+    let font = egui::TextStyle::Body.resolve(&style);
+    let galley = harness
+        .ctx
+        .fonts_mut(|fonts| fonts.layout_no_wrap(text.into(), font, egui::Color32::WHITE));
+    let spacing = &style.spacing;
+    galley.size().x + 2.0 * spacing.button_padding.x + spacing.icon_spacing + spacing.icon_width
+}
+
+/// Hovers the node labelled `hover` with no tooltip delay and returns how many nodes then carry
+/// the label `text`.
+fn text_shown_after_hovering(
+    harness: &mut Harness<'static, AppState>,
+    hover: &str,
+    text: &str,
+) -> usize {
+    harness
+        .ctx
+        .all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+    harness.get_by_label(hover).hover();
+    harness.run();
+    harness.query_all_by_label(text).count()
+}
+
+/// Loads the defaults and offers `models`, so the selectors are enabled.
+fn enable_selectors(harness: &mut Harness<'static, AppState>, models: Vec<String>) {
+    let defaults = &mut harness.state_mut().chat.as_mut().expect("a chat").defaults;
+    defaults.loaded = true;
+    defaults.available_models = models;
 }
 
 #[test]

@@ -100,8 +100,6 @@ pub struct AppState {
     ime_composing: bool,
     /// True on any frame that started or saw IME composition, suppressing same-frame Enter-to-send.
     ime_active_this_frame: bool,
-    model_picker_open: bool,
-    effort_picker_open: bool,
     typed: String,
 }
 
@@ -337,6 +335,7 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
         own_turn.then_some(!chat.stopping)
     });
     let mut stop_clicked = false;
+    let list_open = egui::Popup::is_any_open(ui.ctx());
     let submitted = composer::show_composer_with_controls(
         ui,
         &mut state.composer,
@@ -352,14 +351,8 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
                 stop_clicked = response.clicked();
             }
             if let Some((defaults, interactive, streaming)) = controls_state {
-                defaults_patch = session_controls::show_session_controls(
-                    ui,
-                    defaults,
-                    &mut state.model_picker_open,
-                    &mut state.effort_picker_open,
-                    interactive,
-                    streaming,
-                );
+                defaults_patch =
+                    session_controls::show_session_controls(ui, defaults, interactive, streaming);
             }
         },
     );
@@ -369,9 +362,11 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
     if let Some(text) = submitted {
         state.actions.push(UiAction::Submit(text));
     }
-    // Plain Esc only, and not from behind a dialog (the modal layer is the last frame's).
+    // Plain Esc only, and not from behind a dialog (the modal layer is the last frame's) or
+    // whilst a list or menu is open, as Esc then closes that.
     let escape = stop == Some(true)
         && !state.ime_active_this_frame
+        && !list_open
         && ui.memory(|m| m.top_modal_layer().is_none())
         && composer::consume_plain_key(ui, Key::Escape);
     if stop_clicked || escape {
