@@ -60,6 +60,8 @@ pub struct LangfuseTraceConfig {
     pub environment: Option<String>,
     pub release: Option<String>,
     pub sample_rate: Option<f64>,
+    /// Problems that do not stop export, reported once at start-up.
+    pub warnings: Vec<String>,
 }
 
 impl std::fmt::Debug for LangfuseTraceConfig {
@@ -72,6 +74,7 @@ impl std::fmt::Debug for LangfuseTraceConfig {
             .field("environment", &self.environment)
             .field("release", &self.release)
             .field("sample_rate", &self.sample_rate)
+            .field("warnings", &self.warnings)
             .finish()
     }
 }
@@ -380,12 +383,17 @@ fn trace_export_from_env() -> TraceExport {
     }
 
     match langfuse_trace_config_from_env() {
-        Ok(Some(langfuse)) => TraceExport {
-            endpoint: Some(langfuse.endpoint.clone()),
-            headers: langfuse.otlp_headers(),
-            sample_rate: langfuse.sample_rate,
-            resource_attributes: langfuse.resource_attributes(),
-        },
+        Ok(Some(langfuse)) => {
+            for warning in &langfuse.warnings {
+                eprintln!("hermes-telemetry: Langfuse: {warning}");
+            }
+            TraceExport {
+                endpoint: Some(langfuse.endpoint.clone()),
+                headers: langfuse.otlp_headers(),
+                sample_rate: langfuse.sample_rate,
+                resource_attributes: langfuse.resource_attributes(),
+            }
+        }
         Ok(None) => TraceExport::default(),
         Err(err) => {
             eprintln!(
@@ -397,91 +405,7 @@ fn trace_export_from_env() -> TraceExport {
     }
 }
 
-pub fn langfuse_trace_config_from_env() -> Result<Option<LangfuseTraceConfig>, LangfuseConfigError>
-{
-    resolve_langfuse_trace_config(|name| std::env::var(name).ok())
-}
-
-fn resolve_langfuse_trace_config<F>(
-    mut get_env: F,
-) -> Result<Option<LangfuseTraceConfig>, LangfuseConfigError>
-where
-    F: FnMut(&str) -> Option<String>,
-{
-    let public_key = first_env_from(
-        &mut get_env,
-        ["HERMES_LANGFUSE_PUBLIC_KEY", "LANGFUSE_PUBLIC_KEY"],
-    );
-    let secret_key = first_env_from(
-        &mut get_env,
-        ["HERMES_LANGFUSE_SECRET_KEY", "LANGFUSE_SECRET_KEY"],
-    );
-
-    let (public_key, secret_key) = match (public_key, secret_key) {
-        (None, None) => return Ok(None),
-        (Some(public_key), Some(secret_key)) => (public_key, secret_key),
-        (Some(_), None) => {
-            return Err(LangfuseConfigError {
-                issues: vec!["missing HERMES_LANGFUSE_SECRET_KEY/LANGFUSE_SECRET_KEY".into()],
-            })
-        }
-        (None, Some(_)) => {
-            return Err(LangfuseConfigError {
-                issues: vec!["missing HERMES_LANGFUSE_PUBLIC_KEY/LANGFUSE_PUBLIC_KEY".into()],
-            })
-        }
-    };
-
-    let mut issues = Vec::new();
-    if !public_key.starts_with(LANGFUSE_PUBLIC_KEY_PREFIX) {
-        issues.push(format!(
-            "HERMES_LANGFUSE_PUBLIC_KEY={} (expected {:?} prefix)",
-            redact_key_preview(&public_key),
-            LANGFUSE_PUBLIC_KEY_PREFIX
-        ));
-    }
-    if !secret_key.starts_with(LANGFUSE_SECRET_KEY_PREFIX) {
-        issues.push(format!(
-            "HERMES_LANGFUSE_SECRET_KEY={} (expected {:?} prefix)",
-            redact_key_preview(&secret_key),
-            LANGFUSE_SECRET_KEY_PREFIX
-        ));
-    }
-    if !issues.is_empty() {
-        return Err(LangfuseConfigError { issues });
-    }
-
-    let base_url = first_env_from(
-        &mut get_env,
-        [
-            "HERMES_LANGFUSE_BASE_URL",
-            "LANGFUSE_BASE_URL",
-            "LANGFUSE_HOST",
-        ],
-    )
-    .unwrap_or_else(|| DEFAULT_LANGFUSE_BASE_URL.to_string());
-    let endpoint = langfuse_otlp_traces_endpoint(&base_url);
-    let environment = first_env_from(&mut get_env, ["HERMES_LANGFUSE_ENV", "LANGFUSE_ENV"]);
-    let release = first_env_from(
-        &mut get_env,
-        ["HERMES_LANGFUSE_RELEASE", "LANGFUSE_RELEASE"],
-    );
-    let sample_rate = first_env_from(
-        &mut get_env,
-        ["HERMES_LANGFUSE_SAMPLE_RATE", "LANGFUSE_SAMPLE_RATE"],
-    )
-    .and_then(|raw| parse_sample_rate(&raw));
-
-    Ok(Some(LangfuseTraceConfig {
-        public_key,
-        secret_key,
-        base_url,
-        endpoint,
-        environment,
-        release,
-        sample_rate,
-    }))
-}
+include!("langfuse.rs");
 
 fn first_env<const N: usize>(names: [&str; N]) -> Option<String> {
     let mut get = |name: &str| std::env::var(name).ok();

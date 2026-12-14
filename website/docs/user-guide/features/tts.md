@@ -306,6 +306,24 @@ Use `{{` and `}}` for literal braces.
 
 Command-type providers run with your user's permissions. Treat the template as trusted code. Pass placeholder values to helpers as data arguments. Interpolating them into inline code such as `python -c` lets caller input become code.
 
+## Sound Effects (ElevenLabs)
+
+The `elevenlabs_sound_effect` tool turns a description ("glass shattering on a tile floor", "90s hip-hop drum loop, 90 BPM") into an audio file of up to 30 seconds through the ElevenLabs Sound Effects API, optionally as a seamless loop. Each call is billed to your ElevenLabs account. The tool has not been live-tested against the ElevenLabs API.
+
+The tool is offered once `ELEVENLABS_API_KEY` is set (the key the ElevenLabs voice uses; a restricted key needs the Sound Effects permission) and its toolset, `elevenlabs_sound_effects`, is enabled. It is in no platform toolset by default. Its arguments are `prompt` (required, at most 450 characters), `duration_seconds` (0.5-30), `loop`, `prompt_influence` (0-1) and `model`. Bad input, a length written into the prompt without `duration_seconds`, or a setting outside its choices is refused before any request is made.
+
+```yaml
+# In ~/.hermes/config.yaml (all optional)
+elevenlabs_sound_effects:
+  sound_model: eleven_text_to_sound_v2   # or eleven_text_to_sound_v3
+  output_format: mp3_44100_128           # mp3_44100_192, opus_48000_128, opus_48000_192, wav_44100, wav_48000
+  api_base_url: https://api.elevenlabs.io  # change only for an ElevenLabs data-residency endpoint
+```
+
+Files are saved under `~/.hermes/cache/generated/audio/`, and the result carries a `MEDIA:<path>` line for the reply. The optional `elevenlabs-sound-design` skill covers prompt writing, loops, game sound sets and conversion with `ffmpeg`.
+
+This is a port of the `elevenlabs-sound-effects` Hermes Agent plugin. Its desktop sound card, dashboard sound library, saved-sound history, measured playing length and Python post-processing script are not ported.
+
 ## Voice Message Transcription (STT)
 
 Voice messages sent on Telegram, Discord, WhatsApp, Slack, or Signal are automatically transcribed and injected as text into the conversation. The agent sees the transcript as normal text.

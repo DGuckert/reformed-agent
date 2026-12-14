@@ -43,6 +43,7 @@ const WITHHELD: &[&str] = &[
     "dashboard_control",
     "delegate_task",
     "disk_cleanup",
+    "elevenlabs_sound_effect",
     "execute_code",
     "ha_call_service",
     "ha_get_state",

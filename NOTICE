@@ -88,3 +88,43 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Hermes Agent official plugins
+-----------------------------
+
+Reformed Agent's `elevenlabs_sound_effect` tool and parts of its Langfuse
+trace export port the behaviour of these Hermes Agent plugins to Rust. The
+optional `elevenlabs-sound-design` skill is adapted from the skill bundled
+with the first; no other plugin code is redistributed:
+
+- elevenlabs-sound-effects
+  (https://github.com/NousResearch/hermes-official-plugins/tree/main/elevenlabs-sound-effects),
+  commit e7a218f26db88426ab3e7376f0e000b6e356f5e7.
+- langfuse
+  (https://github.com/NousResearch/hermes-official-plugins/tree/main/langfuse),
+  commit a42a3b2208a9ea3ab20e9a48b9878ed18a51f9d2.
+
+Each is released under the MIT License. Its notice, as published in that
+repository:
+
+MIT License
+
+Copyright (c) 2026 Nous Research
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

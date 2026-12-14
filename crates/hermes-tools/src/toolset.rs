@@ -19,6 +19,8 @@ use crate::registry::ToolRegistry;
 pub const TOOLSET_WEB: &[&str] = &["web_search", "web_extract", "web_crawl"];
 
 pub const TOOLSET_X_SEARCH: &[&str] = &["x_search"];
+/// ElevenLabs sound effect generation (billed to the user's ElevenLabs account).
+pub const TOOLSET_ELEVENLABS_SOUND_EFFECTS: &[&str] = &["elevenlabs_sound_effect"];
 /// Terminal command execution tools.
 pub const TOOLSET_TERMINAL: &[&str] = &["terminal", "process", "process_registry"];
 /// File system tools.
@@ -258,6 +260,15 @@ impl ToolsetManager {
         self.register(Toolset::new(
             "x_search",
             TOOLSET_X_SEARCH.iter().map(|s| s.to_string()).collect(),
+        ));
+        // Also in no composite: each call is billed, so it is listed by name, or
+        // through `all` or `*`, once an ElevenLabs key is set.
+        self.register(Toolset::new(
+            "elevenlabs_sound_effects",
+            TOOLSET_ELEVENLABS_SOUND_EFFECTS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         ));
         self.register(Toolset::new(
             "terminal",

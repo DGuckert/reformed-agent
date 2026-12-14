@@ -139,6 +139,13 @@ fn telemetry_environment_controls_export_and_logging() {
                 #[cfg(not(feature = "otlp"))]
                 init_telemetry_from_env("telemetry-test", "info");
             }
+            "self-hosted" => {
+                let export = trace_export_from_env();
+                assert_eq!(
+                    export.endpoint.as_deref(),
+                    Some("https://traces.example.test/api/public/otel/v1/traces")
+                );
+            }
             "langfuse" => {
                 let export = trace_export_from_env();
                 assert_eq!(
@@ -173,8 +180,14 @@ fn telemetry_environment_controls_export_and_logging() {
         ("HERMES_OTLP_HEADERS", "X-Telemetry-Test=fixture"),
     ];
     let invalid = [("HERMES_LANGFUSE_SECRET_KEY", "sk-lf-fixture-secret")];
+    let self_hosted = [
+        ("HERMES_LANGFUSE_PUBLIC_KEY", "operator-public-1"),
+        ("HERMES_LANGFUSE_SECRET_KEY", "operator-secret-1"),
+        ("HERMES_LANGFUSE_BASE_URL", "https://traces.example.test"),
+    ];
     for (case, vars, additional) in [
         ("explicit", &valid_langfuse[..], &explicit[..]),
+        ("self-hosted", &self_hosted[..], &[][..]),
         ("langfuse", &valid_langfuse[..], &[][..]),
         ("invalid", &invalid[..], &[("HERMES_LOG_JSON", "1")][..]),
         ("unconfigured", &[][..], &[][..]),
@@ -202,6 +215,12 @@ fn telemetry_environment_controls_export_and_logging() {
             output.status.success() && stdout.contains("1 passed;"),
             "telemetry case {case} failed:\n{stdout}\n{stderr}"
         );
+        if case == "self-hosted" {
+            assert!(
+                stderr.contains("hermes-telemetry: Langfuse: HERMES_LANGFUSE_PUBLIC_KEY="),
+                "{stderr}"
+            );
+        }
         if case == "invalid" {
             assert!(
                 stderr.contains("missing HERMES_LANGFUSE_PUBLIC_KEY"),
@@ -262,4 +281,145 @@ fn defaults_disable_export_and_debug_output_redacts_credentials() {
     assert!(!debug.contains("fixture-secret"));
     cfg.public_key.clear();
     assert!(format!("{cfg:?}").contains("<empty>"));
+}
+
+#[test]
+fn langfuse_keys_accept_project_ids_and_refuse_templates() {
+    let pk = LANGFUSE_PUBLIC_KEY_PREFIX;
+    let sk = LANGFUSE_SECRET_KEY_PREFIX;
+    let public = "HERMES_LANGFUSE_PUBLIC_KEY";
+    let project = "c0123456789abcdefghijklmn";
+    assert_eq!(project.len(), 25);
+    assert_eq!(langfuse_key_issue(public, project, pk, true), None);
+    let longer = format!("{project}o");
+    let wrong_start = format!("d{}", &project[1..]);
+    for not_project in [
+        &project[..24],
+        longer.as_str(),
+        wrong_start.as_str(),
+        "c0123456789ABCDEFGHIJKLMN",
+    ] {
+        assert!(
+            langfuse_key_issue(public, not_project, pk, true)
+                .unwrap()
+                .ends_with("(expected \"pk-lf-\" prefix or project ID)"),
+            "{not_project}"
+        );
+    }
+    assert_eq!(
+        langfuse_key_issue("HERMES_LANGFUSE_SECRET_KEY", project, sk, true).as_deref(),
+        Some("HERMES_LANGFUSE_SECRET_KEY=\"c01234...\" (expected \"sk-lf-\" prefix)")
+    );
+    assert_eq!(
+        langfuse_key_issue(public, "operator-key-1", pk, false),
+        None
+    );
+    assert_eq!(langfuse_key_issue(public, "pk-lf-1234abcd", pk, true), None);
+    for template in [
+        "pk-lf-...",
+        "pk-lf-",
+        "pk-lf-***",
+        "pk-lf-YOUR-KEY",
+        "your-key",
+    ] {
+        assert_eq!(
+            langfuse_key_issue(public, template, pk, false),
+            Some(format!(
+                "{public}={} (looks like a template value, not an issued key)",
+                redact_key_preview(template)
+            )),
+            "{template}"
+        );
+    }
+
+    assert_eq!(url_host("https://cloud.langfuse.com"), "cloud.langfuse.com");
+    assert_eq!(
+        url_host(&format!(
+            "https://user:{}@US.Cloud.Langfuse.com.:443/api?x#y",
+            "pw"
+        )),
+        "us.cloud.langfuse.com"
+    );
+    assert_eq!(
+        url_host("langfuse.example.test:3000/path"),
+        "langfuse.example.test"
+    );
+    assert_eq!(url_host("https://evil.test/?h=.langfuse.com"), "evil.test");
+    assert_eq!(url_host("https://evil.test#.langfuse.com"), "evil.test");
+}
+
+#[test]
+fn langfuse_prefixes_bind_only_on_cloud_and_options_warn() {
+    let resolve = |entries: &[(&str, &str)]| {
+        let env = map_env(entries);
+        resolve_langfuse_trace_config(|name| env.get(name).cloned())
+    };
+    let keys = |public: &'static str, secret: &'static str, base: &'static str| {
+        [
+            ("HERMES_LANGFUSE_PUBLIC_KEY", public),
+            ("HERMES_LANGFUSE_SECRET_KEY", secret),
+            ("LANGFUSE_HOST", base),
+        ]
+    };
+    for cloud in ["https://langfuse.com", "https://eu.cloud.langfuse.com/"] {
+        let err = resolve(&keys("operator-public-1", "operator-secret-1", cloud))
+            .expect_err("Langfuse Cloud needs prefixed keys");
+        assert_eq!(err.issues.len(), 2, "{cloud}");
+    }
+    let cfg = resolve(&keys(
+        "operator-public-1",
+        "operator-secret-1",
+        "https://langfuse.com.example.test",
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(cfg.warnings.len(), 2);
+    assert!(cfg.warnings[0].starts_with(
+        "HERMES_LANGFUSE_PUBLIC_KEY=\"operat...\" (expected \"pk-lf-\" prefix or project ID): fine for an endpoint"
+    ), "{:?}", cfg.warnings);
+    let err = resolve(&keys(
+        "operator-public-1",
+        "your_secret",
+        "https://langfuse.example.test",
+    ))
+    .expect_err("templates are refused everywhere");
+    assert_eq!(
+        err.issues,
+        vec!["HERMES_LANGFUSE_SECRET_KEY=\"your_secret\" (looks like a template value, not an issued key)".to_string()]
+    );
+    let project = resolve(&keys(
+        "c0123456789abcdefghijklmn",
+        "sk-lf-1a2b3c",
+        "https://cloud.langfuse.com",
+    ))
+    .unwrap()
+    .unwrap();
+    assert!(project.warnings.is_empty(), "{:?}", project.warnings);
+
+    let valid = [
+        ("HERMES_LANGFUSE_PUBLIC_KEY", "pk-lf-1a2b3c"),
+        ("HERMES_LANGFUSE_SECRET_KEY", "sk-lf-1a2b3c"),
+    ];
+    let with = |extra: &[(&'static str, &'static str)]| {
+        let entries: Vec<_> = valid.iter().chain(extra).copied().collect();
+        resolve(&entries).unwrap().unwrap()
+    };
+    let traced = with(&[("LANGFUSE_TRACING_ENVIRONMENT", "staging")]);
+    assert_eq!(traced.environment.as_deref(), Some("staging"));
+    let explicit = with(&[
+        ("LANGFUSE_TRACING_ENVIRONMENT", "staging"),
+        ("HERMES_LANGFUSE_ENV", "production"),
+    ]);
+    assert_eq!(explicit.environment.as_deref(), Some("production"));
+    let unsampled = with(&[("HERMES_LANGFUSE_SAMPLE_RATE", "half")]);
+    assert_eq!(unsampled.sample_rate, None);
+    assert_eq!(
+        unsampled.warnings,
+        vec![
+            "HERMES_LANGFUSE_SAMPLE_RATE=\"half\" is not a number; every trace is sent".to_string()
+        ]
+    );
+    let sampled = with(&[("LANGFUSE_SAMPLE_RATE", "0.5")]);
+    assert_eq!(sampled.sample_rate, Some(0.5));
+    assert!(sampled.warnings.is_empty());
 }

@@ -767,6 +767,19 @@ pub fn register_builtin_tools_with_data_dir(
         "🎵",
         vec!["ELEVENLABS_API_KEY".into()],
     );
+    {
+        let handler =
+            crate::tools::elevenlabs_sound_effects::ElevenLabsSoundEffectHandler::from_env();
+        let configured = handler.is_configured();
+        reg_with_check(
+            registry,
+            "elevenlabs_sound_effects",
+            Arc::new(handler),
+            "🔊",
+            vec!["ELEVENLABS_API_KEY".into()],
+            Arc::new(move || configured),
+        );
+    }
 
     // -- OSV Check -----------------------------------------------------------
     reg(
@@ -1586,6 +1599,54 @@ pub(crate) mod tests {
         for name in ["x_search", "all"] {
             let tools = toolsets.resolve_toolset_unfiltered(name).unwrap();
             assert!(tools.contains(&"x_search".to_string()), "{name}");
+        }
+    }
+
+    /// `elevenlabs_sound_effect` is offered only with an ElevenLabs key and is in
+    /// no platform toolset; its own toolset and `all` list it.
+    #[test]
+    fn elevenlabs_sound_effect_needs_a_key_and_is_in_no_platform_toolset() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let home = tempfile::tempdir().expect("temp home");
+        let home_path = home.path().to_string_lossy();
+        let _env = [
+            EnvGuard::set("HOME", home_path.as_ref()),
+            EnvGuard::set("HERMES_HOME", home_path.as_ref()),
+            EnvGuard::remove("ELEVENLABS_API_KEY"),
+        ];
+        let registered = || {
+            let registry = Arc::new(ToolRegistry::new());
+            register_builtin_tools(
+                &registry,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
+            );
+            registry.is_available("elevenlabs_sound_effect")
+        };
+        assert!(!registered(), "offered without an ElevenLabs key");
+        let _key = EnvGuard::set("ELEVENLABS_API_KEY", "elevenlabs-fixture-key");
+        assert!(registered(), "missing with an ElevenLabs key");
+
+        let toolsets = crate::toolset::ToolsetManager::new(Arc::new(ToolRegistry::new()));
+        for composite in [
+            "hermes-cli",
+            "hermes-acp",
+            "hermes-cron",
+            "hermes-api-server",
+        ] {
+            let tools = toolsets.resolve_toolset_unfiltered(composite).unwrap();
+            assert!(
+                !tools.contains(&"elevenlabs_sound_effect".to_string()),
+                "{composite}"
+            );
+        }
+        for name in ["elevenlabs_sound_effects", "all"] {
+            let tools = toolsets.resolve_toolset_unfiltered(name).unwrap();
+            assert!(
+                tools.contains(&"elevenlabs_sound_effect".to_string()),
+                "{name}"
+            );
         }
     }
 
