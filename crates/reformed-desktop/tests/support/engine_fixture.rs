@@ -49,7 +49,11 @@ fn main() {
             println!(r#"{{"detail":null,"reason_code":null,"state":"ready"}}"#);
             std::process::exit(0)
         }
-        "ensure-unready" => std::process::exit(0),
+        // Exit 0 with a verdict that is not ready.
+        "ensure-unready" => {
+            println!(r#"{{"detail":null,"reason_code":null,"state":"stopped"}}"#);
+            std::process::exit(0)
+        }
         "ensure-ready-failed" => {
             println!(r#"{{"detail":null,"reason_code":null,"state":"ready"}}"#);
             std::process::exit(3)
@@ -75,8 +79,9 @@ fn main() {
             println!(r#"{{"detail":null,"reason_code":null,"state":"starting"}}"#);
             std::process::exit(5)
         }
+        // A reason the window must not show as given.
         "ensure-garbled" => {
-            println!("not a verdict");
+            println!(r#"{{"reason_code":"bad\nreason; <b>run</b>","state":"failed"}}"#);
             std::process::exit(1)
         }
         _ => {}

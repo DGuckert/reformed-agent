@@ -61,12 +61,12 @@ fn ensure_reports_the_verdict_the_engine_prints() {
     );
     assert_eq!(
         ensure(&config("ensure-garbled", home.path())),
-        Err("no verdict".to_owned())
+        Err("badreasonbrunb".to_owned())
     );
     // Exit 0 alone is not a gateway, nor is a ready verdict without it.
     assert_eq!(
         ensure(&config("ensure-unready", home.path())),
-        Err("no verdict".to_owned())
+        Err("stopped".to_owned())
     );
     assert_eq!(
         ensure(&config("ensure-ready-failed", home.path())),
@@ -119,9 +119,9 @@ fn the_answer_is_read_as_it_was_saved() {
     assert_eq!(read_shared_choice(home.path()), None);
 }
 
-/// Steps the window until a label containing `text` shows, or fails after 30 seconds.
+/// Steps the window until a label containing `text` shows, or fails after 10 seconds.
 fn wait_for_label(harness: &mut Harness<'_, DesktopApp>, text: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         harness.step();
         if harness.query_by_label_contains(text).is_some() {
@@ -132,9 +132,9 @@ fn wait_for_label(harness: &mut Harness<'_, DesktopApp>, text: &str) {
     }
 }
 
-/// Waits up to 30 seconds for a run whose arguments contain `text`, and returns every run.
+/// Waits up to 10 seconds for a run whose arguments contain `text`, and returns every run.
 fn wait_for_run(runs: &Path, text: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let seen = std::fs::read_to_string(runs).unwrap_or_default();
         if seen.contains(text) {
