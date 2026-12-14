@@ -233,5 +233,11 @@ mod tests {
             "keep"
         );
         assert_eq!(strip_html_to_normalized_text("keep <div unclosed"), "keep");
+        // A `/` after an attribute name ends the name, so a following `=`
+        // starts a new attribute name rather than a quoted value.
+        assert_eq!(
+            strip_html_to_normalized_text(r#"<p a/=">">ok</p>"#),
+            r#"">ok"#
+        );
     }
 }
