@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
 use crate::event::SyncEvent;
@@ -108,6 +109,20 @@ impl SqliteQueue {
 
     fn connect(&self, timeout: Duration) -> rusqlite::Result<Connection> {
         let conn = Connection::open(&self.path)?;
+        // Each call closes its own connection. Closing the last one would take an exclusive
+        // lock, checkpoint the whole WAL with its own syncs and delete it, whilst other
+        // workers wait; on slow storage that outlasts their busy budget. Commits still sync
+        // the WAL, so durability is unchanged.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        // A connection that opens alone rebuilds the WAL index, so SQLite's own checkpoints
+        // never let the WAL restart. Past the limit it is checkpointed and emptied here; with
+        // no busy handler yet this only tries, and a busy database leaves it to a later call.
+        let mut wal = self.path.clone().into_os_string();
+        wal.push("-wal");
+        if std::fs::metadata(&wal).is_ok_and(|m| m.len() > WAL_LIMIT) {
+            conn.busy_timeout(Duration::ZERO)?;
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
         conn.busy_timeout(timeout)?;
         Ok(conn)
     }
@@ -334,6 +349,9 @@ impl Publisher for SqliteQueue {
 }
 
 const BUSY_BUDGET: Duration = Duration::from_secs(5);
+/// The WAL size at which a call's connection checkpoints and empties it: just under SQLite's
+/// default automatic checkpoint of 1,000 frames of 4 KiB pages, so this runs first.
+const WAL_LIMIT: u64 = 1000 * 4096;
 
 fn retry_busy<T>(op: impl FnMut(Duration) -> rusqlite::Result<T>) -> Result<T, String> {
     retry_busy_within(BUSY_BUDGET, op)
@@ -508,6 +526,65 @@ mod tests {
         assert!(queue.enqueue(&event, "h").unwrap());
         assert!(!queue.enqueue(&event, "h").unwrap());
         std::fs::remove_file(&db).unwrap();
+    }
+
+    /// Closing a call's connection leaves the WAL in place, and a later connection reads
+    /// the rows it holds.
+    #[test]
+    fn closing_the_last_connection_leaves_the_wal_for_later() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("queue.sqlite");
+        let queue = SqliteQueue::open(&db).unwrap();
+        assert!(queue.enqueue(&push_event("d-1"), "d-1").unwrap());
+        let wal = scratch.path().join("queue.sqlite-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        let reopened = SqliteQueue::open(&db).unwrap();
+        assert_eq!(reopened.claim_next().unwrap().unwrap().id, 1);
+    }
+
+    /// Calls that each open alone still keep the WAL near its limit, and lose no row.
+    #[test]
+    fn the_wal_stays_bounded_when_every_call_opens_alone() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("queue.sqlite");
+        let queue = SqliteQueue::open(&db).unwrap();
+        let wal = scratch.path().join("queue.sqlite-wal");
+        let mut peak = 0;
+        for n in 0..100 {
+            let event = SyncEvent {
+                compare_url: "x".repeat(64_000),
+                ..push_event(&format!("d-{n}"))
+            };
+            assert!(queue.enqueue(&event, &n.to_string()).unwrap());
+            peak = peak.max(std::fs::metadata(&wal).map_or(0, |m| m.len()));
+        }
+        assert!(peak > WAL_LIMIT, "the test never reached the limit: {peak}");
+        assert!(peak < WAL_LIMIT + (1 << 20), "{peak}");
+        let mut claimed = 0;
+        while queue.claim_next().unwrap().is_some() {
+            claimed += 1;
+        }
+        assert_eq!(claimed, 100);
+    }
+
+    /// A call checkpoints and empties the WAL only once it is over the limit.
+    #[test]
+    fn a_call_empties_the_wal_only_past_the_limit() {
+        for (size, emptied) in [(WAL_LIMIT, false), (WAL_LIMIT + 1, true)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let db = scratch.path().join("queue.sqlite");
+            let queue = SqliteQueue::open(&db).unwrap();
+            Connection::open(&db)
+                .unwrap()
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap();
+            // A WAL of zeros has no valid header, so SQLite reads it as empty.
+            let wal = scratch.path().join("queue.sqlite-wal");
+            std::fs::write(&wal, vec![0; usize::try_from(size).unwrap()]).unwrap();
+            assert!(queue.enqueue(&push_event("d-1"), "d-1").unwrap());
+            let len = std::fs::metadata(&wal).unwrap().len();
+            assert_eq!(len < WAL_LIMIT, emptied, "{size}: {len}");
+        }
     }
 
     #[test]
