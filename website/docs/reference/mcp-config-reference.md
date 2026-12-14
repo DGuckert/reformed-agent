@@ -194,7 +194,7 @@ mcp_servers:
 After changing MCP config, reload servers with:
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 ## Tool naming

@@ -155,11 +155,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Rust-native ephemeral file cleanup (`status|dry-run|quick|deep|track|forget`)",
     ),
     ("/mcp", "List configured MCP servers"),
-    ("/reload", "Reload runtime env/config values"),
-    ("/reload-skills", "Refresh installed skill index/registry"),
-    ("/reload_skills", "Alias for /reload-skills"),
-    ("/reload-mcp", "Reload MCP server metadata"),
-    ("/reload_mcp", "Alias for /reload-mcp"),
+    (
+        "/reload",
+        "Reload .env and config (bare), MCP servers (`mcp`) or the skills list (`skills`)",
+    ),
     ("/cron", "Show cron scheduler status"),
     (
         "/blueprint",

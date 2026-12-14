@@ -281,7 +281,7 @@ fn skill_command_entry(
 ///
 /// This is intentionally a snapshot, not a cache invalidation hook. Dynamic
 /// installed-skill slash commands are resolved from disk each time they are
-/// invoked; `/reload-skills` uses this to provide user-visible confirmation and
+/// invoked; `/reload skills` uses this to provide user-visible confirmation and
 /// to queue an agent-visible note for the next turn.
 pub fn installed_skill_slash_command_snapshot(
     config: &SkillCommandResolverConfig,
@@ -322,7 +322,7 @@ pub fn installed_skill_slash_command_snapshot(
     }
 }
 
-/// Render a concise `/reload-skills` reply for CLI/gateway users.
+/// Render a concise `/reload skills` reply for CLI/gateway users.
 pub fn render_skill_slash_command_snapshot(snapshot: &SkillSlashCommandSnapshot) -> String {
     let mut out = format!(
         "Reloaded installed skill commands: available={} blocked={} skipped={}.\nDynamic SKILL.md slash commands are scanned live; no prompt cache was invalidated.",
@@ -353,7 +353,7 @@ pub fn render_skill_slash_command_snapshot(snapshot: &SkillSlashCommandSnapshot)
     out
 }
 
-/// Build the one-shot system note queued after `/reload-skills`.
+/// Build the one-shot system note queued after `/reload skills`.
 pub fn build_skill_reload_system_note(snapshot: &SkillSlashCommandSnapshot) -> String {
     let available = if snapshot.available.is_empty() {
         "none".to_string()
@@ -377,7 +377,7 @@ pub fn build_skill_reload_system_note(snapshot: &SkillSlashCommandSnapshot) -> S
     };
 
     format!(
-        "[SYSTEM: The user refreshed installed skill slash commands with /reload-skills. Dynamic SKILL.md commands are scanned from disk on invocation; no prompt cache was invalidated. Current available commands: {available}. Blocked commands: {blocked}.]"
+        "[SYSTEM: The user refreshed installed skill slash commands with /reload skills. Dynamic SKILL.md commands are scanned from disk on invocation; no prompt cache was invalidated. Current available commands: {available}. Blocked commands: {blocked}.]"
     )
 }
 
@@ -811,7 +811,7 @@ mod tests {
         assert!(rendered.contains("no prompt cache was invalidated"));
 
         let note = build_skill_reload_system_note(&snapshot);
-        assert!(note.contains("/reload-skills"));
+        assert!(note.contains("/reload skills"));
         assert!(note.contains("/release-captain"));
         assert!(note.contains("/danger"));
     }

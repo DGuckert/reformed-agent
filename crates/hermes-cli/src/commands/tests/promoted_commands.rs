@@ -12,7 +12,7 @@
         .expect("write skill");
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
-        handle_slash_command(&mut app, "/reload-skills", &[])
+        handle_slash_command(&mut app, "/reload", &["skills"])
             .await
             .expect("reload skills");
 
@@ -21,6 +21,34 @@
         assert!(out.contains("/release-captain"));
         assert!(out.contains("no prompt cache was invalidated"));
         assert_eq!(app.pending_system_note_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn retired_reload_names_print_one_line_hint_and_run_nothing() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+
+        for (cmd, notice) in [
+            ("/reload-mcp", "`/reload-mcp` is now `/reload mcp`."),
+            ("/reload_mcp", "`/reload-mcp` is now `/reload mcp`."),
+            ("/reload-skills", "`/reload-skills` is now `/reload skills`."),
+            ("/reload_skills", "`/reload-skills` is now `/reload skills`."),
+        ] {
+            let result = handle_slash_command(&mut app, cmd, &[]).await.expect(cmd);
+            assert_eq!(result, CommandResult::Handled, "{cmd}");
+            assert_eq!(latest_ui_assistant_text(&app), notice, "{cmd}");
+        }
+        assert_eq!(app.pending_system_note_count(), 0);
+
+        handle_slash_command(&mut app, "/reload", &["env"])
+            .await
+            .expect("unknown reload subcommand");
+        assert_eq!(
+            latest_ui_assistant_text(&app),
+            hermes_gateway::commands::RELOAD_USAGE
+        );
     }
 
     #[tokio::test]
@@ -290,7 +318,7 @@
         assert!(app.agent.tool_registry.get("mcp_srv_ping").is_none());
         register_cli_noop_tool(&app.tool_registry, "mcp_srv_ping");
 
-        let result = handle_reload_command(&mut app, "/reload-mcp").expect("reload mcp");
+        let result = handle_reload_command(&mut app, &["MCP"]).expect("reload mcp");
 
         assert_eq!(result, CommandResult::Handled);
         assert!(app.agent.tool_registry.get("mcp_srv_ping").is_some());

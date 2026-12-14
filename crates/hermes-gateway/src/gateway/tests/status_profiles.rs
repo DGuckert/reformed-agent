@@ -1418,7 +1418,7 @@ async fn gateway_reload_mcp_and_status_reflect_runtime_state() {
         platform: "test".into(),
         chat_id: "chat1".into(),
         user_id: "user1".into(),
-        text: "/reload_mcp".into(),
+        text: "/reload mcp".into(),
         message_id: None,
         thread_id: None,
         is_dm: true,

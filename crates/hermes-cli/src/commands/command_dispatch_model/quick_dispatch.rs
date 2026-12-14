@@ -180,6 +180,10 @@ pub async fn handle_slash_command(
     cmd: &str,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
+    if let Some(notice) = hermes_gateway::commands::retired_command_notice(cmd) {
+        emit_command_output(app, notice);
+        return Ok(CommandResult::Handled);
+    }
     if let Some(dispatch) = handle_quick_command(app, cmd, args).await? {
         match dispatch {
             QuickCommandDispatch::Handled => return Ok(CommandResult::Handled),
@@ -309,9 +313,7 @@ async fn dispatch_slash_command(
         "/memory" => handle_memory_command(app, args),
         "/disk-cleanup" => handle_disk_cleanup_command(app, args),
         "/mcp" => handle_mcp_command(app),
-        "/reload" | "/reload-skills" | "/reload-mcp" => {
-            handle_reload_command(app, canonical_command(cmd))
-        }
+        "/reload" => handle_reload_command(app, args),
         "/cron" => handle_cron_command(app),
         "/blueprint" => handle_blueprint_command(app, args).await,
         "/suggestions" => handle_suggestions_command(app, args).await,

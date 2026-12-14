@@ -316,16 +316,10 @@ pub fn all_commands() -> Vec<CommandInfo> {
             usage: "/deny <user_id>",
         },
         CommandInfo {
-            name: "/reload_mcp",
-            aliases: &["/mcp_reload"],
-            description: "Reload MCP tool/server registrations",
-            usage: "/reload_mcp",
-        },
-        CommandInfo {
-            name: "/reload-skills",
-            aliases: &["/reload_skills"],
-            description: "Refresh installed skill slash command inventory",
-            usage: "/reload-skills",
+            name: "/reload",
+            aliases: &[],
+            description: "Reload MCP servers (mcp) or the skills list (skills)",
+            usage: "/reload <mcp|skills>",
         },
         CommandInfo {
             name: "/provider",
@@ -518,10 +512,37 @@ pub fn canonical_command_name(raw: &str) -> Option<String> {
     Some(token.to_ascii_lowercase().replace('-', "_"))
 }
 
+/// Retired name (hyphen spelling) -> the invocation that replaced it. A retired
+/// name runs nothing on any surface; it answers [`retired_command_notice`].
+const RETIRED_COMMANDS: &[(&str, &str)] = &[
+    ("reload-mcp", "reload mcp"),
+    ("mcp-reload", "reload mcp"),
+    ("reload-skills", "reload skills"),
+];
+
+/// Usage line for `/reload` without a known subcommand.
+pub const RELOAD_USAGE: &str = "Usage: /reload <mcp|skills>\n\
+/reload mcp — Reload MCP servers from config\n\
+/reload skills — Re-scan the skills directory for newly installed or removed skills";
+
+/// The one line every surface answers a retired command name with, else None.
+pub fn retired_command_notice(raw: &str) -> Option<String> {
+    let name = canonical_command_name(raw)?.replace('_', "-");
+    RETIRED_COMMANDS
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map(|(old, new)| format!("`/{old}` is now `/{new}`."))
+}
+
+/// True for a registered command or alias, and for a retired name (answered
+/// with its rename notice).
 pub fn is_registered_command_name(raw: &str) -> bool {
     let Some(name) = canonical_command_name(raw) else {
         return false;
     };
+    if retired_command_notice(raw).is_some() {
+        return true;
+    }
     all_commands().into_iter().any(|info| {
         canonical_command_name(info.name).as_deref() == Some(name.as_str())
             || info
@@ -615,6 +636,9 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
     }
 
     let parts: Vec<&str> = trimmed.splitn(2, ' ').collect();
+    if let Some(notice) = retired_command_notice(parts[0]) {
+        return GatewayCommandResult::Reply(notice);
+    }
     let cmd = canonical_command_name(parts[0])
         .map(|name| format!("/{name}"))
         .unwrap_or_else(|| parts[0].to_lowercase());
@@ -815,8 +839,11 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
             "↩️ Resume state is loaded from the configured session store when available."
                 .to_string(),
         ),
-        "/reload_mcp" | "/mcp_reload" => GatewayCommandResult::ReloadMcp,
-        "/reload_skills" => GatewayCommandResult::ReloadSkills,
+        "/reload" => match args.split_whitespace().next().map(str::to_ascii_lowercase) {
+            Some(sub) if sub == "mcp" => GatewayCommandResult::ReloadMcp,
+            Some(sub) if sub == "skills" => GatewayCommandResult::ReloadSkills,
+            _ => GatewayCommandResult::Reply(RELOAD_USAGE.to_string()),
+        },
         "/provider" => {
             if args.is_empty() {
                 GatewayCommandResult::Reply(
@@ -1076,7 +1103,7 @@ mod tests {
 
     #[test]
     fn test_reload_skills_command() {
-        for command in ["/reload-skills", "/reload_skills"] {
+        for command in ["/reload skills", "/reload SKILLS"] {
             let reload = handle_command(command);
             assert_matches!(reload, GatewayCommandResult::ReloadSkills, "{command}");
         }
@@ -1164,7 +1191,7 @@ mod tests {
             GatewayCommandResult::StopAgent(_)
         ));
         assert!(matches!(
-            handle_command("/reload-mcp"),
+            handle_command("/reload mcp"),
             GatewayCommandResult::ReloadMcp
         ));
         assert!(matches!(
@@ -1203,6 +1230,7 @@ mod tests {
             "compress",
             "usage",
             "reload-mcp",
+            "reload",
             "sethome",
             "topic",
         ] {

@@ -519,14 +519,15 @@ fn handle_memory_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     Ok(CommandResult::Handled)
 }
 
-fn handle_reload_command(app: &mut App, cmd: &str) -> Result<CommandResult, AgentError> {
-    if cmd == "/reload-mcp" {
+fn handle_reload_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    let sub = args.first().map(|arg| arg.to_ascii_lowercase());
+    if sub.as_deref() == Some("mcp") {
         let refresh = app.refresh_agent_tool_snapshot();
         if let Some(err) = refresh.rebuild_error {
             return Err(AgentError::Config(err));
         }
         emit_command_output(app, format_mcp_reload_summary(&refresh));
-    } else if cmd == "/reload-skills" {
+    } else if sub.as_deref() == Some("skills") {
         let config = SkillCommandResolverConfig {
             enabled: app.config.skills.enabled.clone(),
             disabled: app.config.skills.disabled.clone(),
@@ -535,6 +536,8 @@ fn handle_reload_command(app: &mut App, cmd: &str) -> Result<CommandResult, Agen
         let snapshot = installed_skill_slash_command_snapshot(&config);
         app.queue_next_turn_system_note(build_skill_reload_system_note(&snapshot));
         emit_command_output(app, render_skill_slash_command_snapshot(&snapshot));
+    } else if sub.is_some() {
+        emit_command_output(app, hermes_gateway::commands::RELOAD_USAGE);
     } else {
         hermes_config::loader::load_dotenv();
         match hermes_config::load_config(app.state_root.to_str()) {

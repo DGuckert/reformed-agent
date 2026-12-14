@@ -170,8 +170,6 @@ fn test_debug_alias_maps_to_debug_dump() {
 #[test]
 fn test_upstream_compat_aliases_are_mapped() {
     assert_eq!(canonical_command("/topic"), "/title");
-    assert_eq!(canonical_command("/reload-skills"), "/reload-skills");
-    assert_eq!(canonical_command("/reload_skills"), "/reload-skills");
     assert_eq!(canonical_command("/swarms"), "/swarm");
     assert_eq!(canonical_command("/summary"), "/recap");
     assert_eq!(canonical_command("/whoami"), "/profile");

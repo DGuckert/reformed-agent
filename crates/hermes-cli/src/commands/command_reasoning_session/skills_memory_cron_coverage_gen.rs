@@ -705,12 +705,12 @@ async fn disk_cleanup_reload_blueprint_suggestions_and_agents_edges() {
     let _ = handle_agents_command(&mut app, &["unknown"]).unwrap();
 
     // Reload MCP unchanged + forced rebuild errors + corrupt config.yaml.
-    let _ = handle_reload_command(&mut app, "/reload-mcp").unwrap();
+    let _ = handle_reload_command(&mut app, &["mcp"]).unwrap();
     let model = app.current_model.clone();
     app.force_model_rebuild_failure_for_test(&model);
-    assert!(handle_reload_command(&mut app, "/reload-mcp").is_err());
+    assert!(handle_reload_command(&mut app, &["mcp"]).is_err());
     app.force_model_rebuild_failure_for_test(&model);
-    assert!(handle_reload_command(&mut app, "/reload").is_err());
+    assert!(handle_reload_command(&mut app, &[]).is_err());
     {
         let _lock = crate::test_env_lock::lock_async().await;
         let prev_ignore = std::env::var_os("HERMES_IGNORE_USER_CONFIG");
@@ -720,7 +720,7 @@ async fn disk_cleanup_reload_blueprint_suggestions_and_agents_edges() {
             "terminal:\n  backend: unknown_backend\n",
         )
         .unwrap();
-        let _ = handle_reload_command(&mut app, "/reload").unwrap();
+        let _ = handle_reload_command(&mut app, &[]).unwrap();
         crate::test_env_lock::restore_var("HERMES_IGNORE_USER_CONFIG", prev_ignore);
     }
 

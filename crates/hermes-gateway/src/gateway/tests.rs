@@ -747,7 +747,7 @@ async fn gateway_reload_skills_replies_and_injects_one_shot_note() {
         platform: "test".into(),
         chat_id: "chat1".into(),
         user_id: "user1".into(),
-        text: "/reload-skills".into(),
+        text: "/reload skills".into(),
         message_id: None,
         thread_id: None,
         is_dm: true,
@@ -793,7 +793,7 @@ async fn gateway_reload_skills_replies_and_injects_one_shot_note() {
                 && message
                     .content
                     .as_deref()
-                    .is_some_and(|text| text.contains("/reload-skills"))
+                    .is_some_and(|text| text.contains("/reload skills"))
         })
         .count();
     let second_note_count = seen[1]
@@ -803,7 +803,7 @@ async fn gateway_reload_skills_replies_and_injects_one_shot_note() {
                 && message
                     .content
                     .as_deref()
-                    .is_some_and(|text| text.contains("/reload-skills"))
+                    .is_some_and(|text| text.contains("/reload skills"))
         })
         .count();
     assert_eq!(first_note_count, 1);
