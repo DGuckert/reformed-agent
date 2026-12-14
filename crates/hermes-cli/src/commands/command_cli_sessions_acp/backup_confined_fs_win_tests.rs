@@ -1,6 +1,8 @@
 use super::*;
 use tempfile::tempdir;
 
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
 /// Yields `data`, running `hook` once before the first byte is staged.
 struct HookReader<F: FnOnce()> {
     hook: Option<F>,
@@ -14,6 +16,24 @@ impl<F: FnOnce()> Read for HookReader<F> {
         }
         self.data.read(buf)
     }
+}
+
+fn dacl_of(path: &Path) -> String {
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .open(path)
+        .unwrap();
+    acl::dacl_sddl(capture_existing_dacl(&file).unwrap().sd).unwrap()
+}
+
+fn only_temp_file(root: &Path) -> PathBuf {
+    let temps: Vec<PathBuf> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(".hermes-restore-"))
+        .collect();
+    assert_eq!(temps.len(), 1, "{temps:?}");
+    temps.into_iter().next().unwrap()
 }
 
 fn write(root: &Path, rel: &str) -> Result<WrittenFileOutcome, ConfinedFsError> {
@@ -52,7 +72,7 @@ fn temp_creation_and_rename_failures_are_reported() {
 
     // A file handle cannot serve as the parent directory of a relative create.
     let not_dir = File::open(root.join("plain.txt")).unwrap();
-    let err = create_sibling_temp_file(&not_dir, None).unwrap_err();
+    let err = create_sibling_temp_file(&not_dir).unwrap_err();
     assert!(
         matches!(&err, ConfinedFsError::Extract(e) if e.to_string().contains("create temp file failed")),
         "{err:?}"
@@ -60,7 +80,7 @@ fn temp_creation_and_rename_failures_are_reported() {
 
     // A rename never replaces a directory.
     let parent = ensure_confined_dir(&root, Path::new("")).unwrap();
-    let tmp_file = create_sibling_temp_file(&parent, None).unwrap();
+    let tmp_file = create_sibling_temp_file(&parent).unwrap();
     let err =
         rename_handle_in_same_dir(&parent, &tmp_file, OsStr::new("occupied"), true).unwrap_err();
     assert!(
@@ -107,6 +127,31 @@ fn a_leaf_that_appears_after_inspection_is_never_replaced() {
     assert_restore_refused(&root, HookReader { hook: Some(create_link), data: b"restored" });
     assert_eq!(std::fs::read_link(&competitor).unwrap(), outside);
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+}
+
+#[test]
+fn the_temp_file_is_owner_only_and_unshared_while_bytes_are_written() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::write(root.join("natural.txt"), b"natural").unwrap();
+    let mut reader = HookReader {
+        hook: Some(|| {
+            let temp = only_temp_file(&root);
+            assert_eq!(dacl_of(&temp), "D:P(A;;FA;;;OW)");
+            let err = File::open(&temp).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "{err:?}");
+        }),
+        data: b"restored",
+    };
+    let meta = RestoredFileMeta::default();
+    write_confined_file(&root, Path::new("new.txt"), &mut reader, meta).unwrap();
+
+    // Published, the file has the DACL the directory gives any new file.
+    assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"restored");
+    let (natural, restored) = (dacl_of(&root.join("natural.txt")), dacl_of(&root.join("new.txt")));
+    assert!(!restored.starts_with("D:P"), "{restored}");
+    assert_eq!(acl::dacl_aces_portion(&restored), acl::dacl_aces_portion(&natural));
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
 }
 
 #[test]

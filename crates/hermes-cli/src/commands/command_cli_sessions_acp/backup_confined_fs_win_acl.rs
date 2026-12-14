@@ -5,7 +5,8 @@ use std::io;
 use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
     SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
@@ -66,6 +67,30 @@ fn owned_sd_from_raw(sd: PSECURITY_DESCRIPTOR) -> Result<OwnedSecurityDescriptor
     Ok(owned)
 }
 
+fn descriptor_from_sddl(sddl: &str) -> Result<OwnedSecurityDescriptor, ConfinedFsError> {
+    let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated UTF-16 SDDL and `sd` is a writable out-pointer.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
+    }
+    owned_sd_from_raw(sd)
+}
+
+/// Grants the file's owner, and nobody else, access through a protected DACL.
+pub(super) fn restrict_to_owner(file: &File) -> Result<(), ConfinedFsError> {
+    apply_preserved_dacl(file, &descriptor_from_sddl("D:P(A;;FA;;;OW)")?)
+}
+
 pub(super) fn capture_existing_dacl(file: &File) -> Result<OwnedSecurityDescriptor, ConfinedFsError> {
     let (mut dacl, mut sd) = (std::ptr::null_mut::<ACL>(), std::ptr::null_mut::<c_void>());
     // SAFETY: `file` was opened with `READ_CONTROL` and out-pointers are valid writable slots.
@@ -90,7 +115,7 @@ pub(super) fn capture_existing_dacl(file: &File) -> Result<OwnedSecurityDescript
     owned_sd_from_raw(sd)
 }
 
-fn dacl_sddl(sd: PSECURITY_DESCRIPTOR) -> Result<String, ConfinedFsError> {
+pub(super) fn dacl_sddl(sd: PSECURITY_DESCRIPTOR) -> Result<String, ConfinedFsError> {
     let mut ptr = std::ptr::null_mut::<u16>();
     // SAFETY: `sd` is a live security descriptor with a non-null DACL.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -119,7 +144,7 @@ fn dacl_sddl(sd: PSECURITY_DESCRIPTOR) -> Result<String, ConfinedFsError> {
     }
 }
 
-fn dacl_aces_portion(sddl: &str) -> &str {
+pub(super) fn dacl_aces_portion(sddl: &str) -> &str {
     sddl.find('(').map_or("", |idx| &sddl[idx..])
 }
 
@@ -252,27 +277,7 @@ pub(super) fn apply_preserved_dacl(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-
-    fn sd_from_sddl(sddl: &str) -> OwnedSecurityDescriptor {
-        let wide: Vec<u16> = OsStr::new(sddl).encode_wide().chain([0]).collect();
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: `wide` is NUL-terminated UTF-16 SDDL.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                wide.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                std::ptr::null_mut(),
-            )
-        };
-        assert_ne!(ok, 0);
-        owned_sd_from_raw(sd).unwrap()
-    }
 
     fn capture_null_dacl_file(path: &std::path::Path) -> OwnedSecurityDescriptor {
         const READ_CONTROL: u32 = 0x0002_0000;
@@ -304,7 +309,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let null_a = capture_null_dacl_file(&tmp.path().join("null-a.txt"));
         let null_b = capture_null_dacl_file(&tmp.path().join("null-b.txt"));
-        let empty = sd_from_sddl("D:P");
+        let empty = descriptor_from_sddl("D:P").unwrap();
 
         assert!(null_a.dacl_present && null_a.dacl.is_null() && null_a.dacl_protected);
         assert!(empty.dacl_present && !empty.dacl.is_null() && empty.dacl_protected);
@@ -322,15 +327,16 @@ mod tests {
 
     #[test]
     fn differing_aces_and_an_unreproducible_absent_dacl_fail_closed() {
-        let full = sd_from_sddl("D:P(A;;FA;;;WD)");
-        let read = sd_from_sddl("D:P(A;;FR;;;WD)");
+        let full = descriptor_from_sddl("D:P(A;;FA;;;WD)").unwrap();
+        let read = descriptor_from_sddl("D:P(A;;FR;;;WD)").unwrap();
+        assert!(matches!(descriptor_from_sddl("D:(bad"), Err(ConfinedFsError::Extract(_))));
         assert!(matches!(
             verify_dacl_equivalence_descriptors(&full, &read),
             Err(ConfinedFsError::Extract(_))
         ));
 
         // NTFS always reports a DACL, so a descriptor without one cannot be matched.
-        let absent = sd_from_sddl("O:BA");
+        let absent = descriptor_from_sddl("O:BA").unwrap();
         assert!(!absent.dacl_present && absent.dacl.is_null() && !absent.dacl_protected);
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("absent.txt");

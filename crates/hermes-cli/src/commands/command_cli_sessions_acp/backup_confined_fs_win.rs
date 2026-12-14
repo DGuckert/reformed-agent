@@ -1,7 +1,7 @@
 use super::{checked_mtime, ConfinedFsError, RestoredFileId, RestoredFileMeta, WrittenFileOutcome};
 #[path = "backup_confined_fs_win_acl.rs"]
 mod acl;
-use acl::{apply_preserved_dacl, capture_existing_dacl, OwnedSecurityDescriptor};
+use acl::{apply_preserved_dacl, capture_existing_dacl, restrict_to_owner, OwnedSecurityDescriptor};
 use std::ffi::{c_void, OsStr};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
@@ -66,7 +66,7 @@ struct NtOpenSpec {
     desired_access: u32,
     disposition: u32,
     options: u32,
-    security_descriptor: *mut c_void,
+    share_access: u32,
 }
 
 struct ExistingLeaf {
@@ -92,7 +92,7 @@ fn nt_create_relative(parent: &File, name: &OsStr, spec: NtOpenSpec) -> Result<F
         root_directory: parent.as_raw_handle(),
         object_name: &ustr,
         attributes: OBJ_CASE_INSENSITIVE,
-        security_descriptor: spec.security_descriptor,
+        security_descriptor: std::ptr::null_mut(),
         security_quality_of_service: std::ptr::null_mut(),
     };
     let (mut iosb, mut handle) = (
@@ -102,7 +102,7 @@ fn nt_create_relative(parent: &File, name: &OsStr, spec: NtOpenSpec) -> Result<F
         },
         std::ptr::null_mut(),
     );
-    // SAFETY: stack structs and `spec.security_descriptor` remain live for `NtCreateFile`.
+    // SAFETY: the stack structs remain live for `NtCreateFile`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let status = unsafe {
         create_fn(
@@ -112,7 +112,7 @@ fn nt_create_relative(parent: &File, name: &OsStr, spec: NtOpenSpec) -> Result<F
             &mut iosb,
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_ALL,
+            spec.share_access,
             spec.disposition,
             spec.options,
             std::ptr::null_mut(),
@@ -157,7 +157,7 @@ fn nt_step_dir(parent: &File, name: &OsStr, create: bool) -> Result<File, Confin
         desired_access: FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         disposition: if create { FILE_OPEN_IF } else { FILE_OPEN },
         options: FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT,
-        security_descriptor: std::ptr::null_mut(),
+        share_access: FILE_SHARE_ALL,
     };
     let dir = nt_create_relative(parent, name, spec).map_err(|status| {
         ConfinedFsError::CreateDir(io::Error::other(format!(
@@ -247,7 +247,7 @@ fn inspect_existing_leaf(
         desired_access: FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
         disposition: FILE_OPEN,
         options: FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT,
-        security_descriptor: std::ptr::null_mut(),
+        share_access: FILE_SHARE_ALL,
     };
     let existing = match nt_create_relative(parent, leaf, spec) {
         Ok(file) => file,
@@ -336,10 +336,9 @@ fn rename_handle_in_same_dir(
     Ok(())
 }
 
-fn create_sibling_temp_file(
-    parent: &File,
-    preserved_sd: Option<&OwnedSecurityDescriptor>,
-) -> Result<File, ConfinedFsError> {
+/// Creates the temp file unshared, so no other handle can read or write its data before
+/// publication, whatever its DACL.
+fn create_sibling_temp_file(parent: &File) -> Result<File, ConfinedFsError> {
     let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = format!(".hermes-restore-{}-{seq}.tmp", std::process::id());
     let spec = NtOpenSpec {
@@ -352,21 +351,44 @@ fn create_sibling_temp_file(
             | SYNCHRONIZE,
         disposition: FILE_CREATE,
         options: FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT,
-        security_descriptor: preserved_sd.map_or(std::ptr::null_mut(), |s| s.sd),
+        share_access: 0,
     };
-    let file = nt_create_relative(parent, OsStr::new(&name), spec).map_err(|status| {
+    nt_create_relative(parent, OsStr::new(&name), spec).map_err(|status| {
         ConfinedFsError::Extract(io::Error::other(format!(
             "create temp file failed (NTSTATUS 0x{:08x})",
             status as u32
         )))
-    })?;
-    if let Some(preserved) = preserved_sd {
-        if let Err(err) = apply_preserved_dacl(&file, preserved) {
-            mark_delete_on_close(&file);
-            return Err(err);
+    })
+}
+
+/// Restricts the temp file to its owner before any restored byte is written, then gives it
+/// the destination's DACL (or the one the directory gave it) just before publication.
+fn stage_and_publish(
+    parent_dir: &File,
+    tmp: &mut File,
+    leaf: &OsStr,
+    existing: Option<&OwnedSecurityDescriptor>,
+    reader: &mut dyn Read,
+    meta: RestoredFileMeta,
+) -> Result<RestoredFileId, ConfinedFsError> {
+    let inherited;
+    let final_dacl = match existing {
+        Some(security) => security,
+        None => {
+            inherited = capture_existing_dacl(tmp)?;
+            &inherited
         }
+    };
+    restrict_to_owner(tmp)?;
+    io::copy(reader, tmp).map_err(ConfinedFsError::Extract)?;
+    if let Some(secs) = meta.mtime {
+        tmp.set_modified(checked_mtime(secs)?)
+            .map_err(ConfinedFsError::Extract)?;
     }
-    Ok(file)
+    let current_id = file_identity_from_handle(tmp)?;
+    apply_preserved_dacl(tmp, final_dacl)?;
+    rename_handle_in_same_dir(parent_dir, tmp, leaf, existing.is_some())?;
+    Ok(current_id)
 }
 
 pub(super) fn write_confined_file(
@@ -381,20 +403,9 @@ pub(super) fn write_confined_file(
         .ok_or_else(|| ConfinedFsError::Extract(io::Error::other("missing backup file name")))?;
     let parent_dir = ensure_confined_dir(root, parent_rel)?;
     let existing = inspect_existing_leaf(&parent_dir, leaf)?;
-    let mut tmp =
-        create_sibling_temp_file(&parent_dir, existing.as_ref().map(|entry| &entry.security))?;
-    let result = io::copy(reader, &mut tmp)
-        .map_err(ConfinedFsError::Extract)
-        .and_then(|_| {
-            if let Some(secs) = meta.mtime {
-                tmp.set_modified(checked_mtime(secs)?)
-                    .map_err(ConfinedFsError::Extract)?;
-            }
-            let current_id = file_identity_from_handle(&tmp)?;
-            rename_handle_in_same_dir(&parent_dir, &tmp, leaf, existing.is_some())?;
-            Ok(current_id)
-        });
-    match result {
+    let mut tmp = create_sibling_temp_file(&parent_dir)?;
+    let security = existing.as_ref().map(|entry| &entry.security);
+    match stage_and_publish(&parent_dir, &mut tmp, leaf, security, reader, meta) {
         Ok(current_id) => Ok(WrittenFileOutcome {
             previous_id: existing.map(|entry| entry.id),
             current_id,
