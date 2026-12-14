@@ -58,7 +58,7 @@ fn normalized_base_url(value: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn canonical_custom_provider_name(provider: &str) -> String {
+pub(crate) fn canonical_custom_provider_name(provider: &str) -> String {
     provider
         .trim()
         .strip_prefix("custom:")
@@ -105,6 +105,35 @@ fn lift_toolsets_to_tools(map: &mut Mapping) {
     }
 }
 
+/// Use the same alias precedence when reading and editing a Python model block.
+pub(crate) struct ModelDefault<'a> {
+    pub field: &'static str,
+    pub nested_field: Option<&'static str>,
+    pub name: &'a str,
+    pub provider: Option<&'a str>,
+}
+
+pub(crate) fn model_default(block: &Mapping) -> Option<ModelDefault<'_>> {
+    ["default", "name", "model"]
+        .into_iter()
+        .find_map(|field| match block.get(key(field))? {
+            Value::Mapping(nested) => ["model", "default"].into_iter().find_map(|inner| {
+                Some(ModelDefault {
+                    field,
+                    nested_field: Some(inner),
+                    name: trimmed_str(nested.get(key(inner)))?,
+                    provider: trimmed_str(nested.get(key("provider"))),
+                })
+            }),
+            scalar => Some(ModelDefault {
+                field,
+                nested_field: None,
+                name: trimmed_str(Some(scalar))?,
+                provider: None,
+            }),
+        })
+}
+
 /// Python `model: { default|name|model, provider, base_url, ... }` →
 /// `model: "provider:default"` + `llm_providers`.
 fn normalize_model_block(map: &mut Mapping) {
@@ -132,20 +161,10 @@ fn normalize_model_block(map: &mut Mapping) {
                 switch_map.insert(key("persist_switch_by_default"), persist);
                 map.insert(switch_key, Value::Mapping(switch_map));
             }
-            // A mapping-valued default pairs the model with the provider it is
-            // routed through; that provider outranks the outer one (often `auto`).
-            let (default, nested_provider) = ["default", "name", "model"]
-                .iter()
-                .find_map(|field| match m.get(key(field))? {
-                    // A mapping that names no model is skipped, as an empty scalar is.
-                    Value::Mapping(nested) => {
-                        let model = trimmed_str(nested.get(key("model")))
-                            .or_else(|| trimmed_str(nested.get(key("default"))))?;
-                        Some((Some(model), trimmed_str(nested.get(key("provider")))))
-                    }
-                    scalar => trimmed_str(Some(scalar)).map(|model| (Some(model), None)),
-                })
-                .unwrap_or((None, None));
+            // A nested provider outranks the outer one (often `auto`).
+            let selection = model_default(&m);
+            let default = selection.as_ref().map(|s| s.name);
+            let nested_provider = selection.and_then(|s| s.provider);
             let outer_provider = trimmed_str(m.get(key("provider")));
             let provider = nested_provider.or(outer_provider);
             let base_url = m.get(key("base_url")).and_then(normalized_base_url);
@@ -581,7 +600,7 @@ pub(crate) fn drop_written_default_platform_toolsets(
 }
 
 /// Python often declares `telegram:` / `discord:` at the **root** instead of under `platforms:`.
-fn lift_root_platform_blocks(map: &mut Mapping) {
+pub(crate) fn lift_root_platform_blocks(map: &mut Mapping, include: impl Fn(&str) -> bool) {
     const NAMES: &[&str] = &[
         "telegram",
         "discord",
@@ -608,7 +627,7 @@ fn lift_root_platform_blocks(map: &mut Mapping) {
 
     for name in NAMES {
         let nk = key(name);
-        if platforms.contains_key(&nk) {
+        if !include(name) || platforms.contains_key(&nk) {
             continue;
         }
         if let Some(block) = map.remove(&nk) {
@@ -633,7 +652,7 @@ pub(crate) fn normalize_config_yaml_root(map: &mut Mapping) {
     lift_toolsets_to_tools(map);
     normalize_platform_toolsets(map);
     normalize_session_reset(map);
-    lift_root_platform_blocks(map);
+    lift_root_platform_blocks(map, |_| true);
 }
 
 #[cfg(test)]

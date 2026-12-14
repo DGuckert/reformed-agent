@@ -1,18 +1,18 @@
 name: Mutants
 
-# Advisory mutation testing of changed Rust lines. A missed mutant means no test
-# failed when the code was altered there: a gap to look at, not a merge gate. A
-# shard fails only when the baseline tests fail or the tool errors. A shard that
-# runs out of time stops early, reports how far it got and passes: incomplete
-# advisory evidence is not a fault in the pull request.
+# Mutation testing of changed Rust lines, as a merge gate. A missed mutant means
+# no test failed when the code was altered there, and it fails the run, as does a
+# timeout, a failing baseline, a tool error or a shard that ran out of time before
+# testing every mutant. Unviable mutants (ones that do not build) pass.
 #
-# Runs nightly on main, on manual workflow_dispatch, or on a pull request when
-# the opt-in `run-mutants` label is applied so routine PR pushes do not saturate
-# the shared runner pool.
+# Runs on every pull request once it is ready for review (drafts skip, as in
+# ci-ready.yml, to spare the shared runner pool), nightly on main and on manual
+# workflow_dispatch. A pull request with no Rust change under crates/ passes in
+# the diff job, so the `mutants` check reports on every pull request.
 
 on:
   pull_request:
-    types: [labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     # 02:00 AEDT (15:00 UTC) daily on the default branch.
     - cron: "0 15 * * *"
@@ -35,13 +35,14 @@ concurrency:
 
 jobs:
   diff:
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run-mutants'
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
-      empty: ${{ steps.diff.outputs.empty }}
       base_sha: ${{ steps.diff.outputs.base_sha }}
       head_sha: ${{ steps.diff.outputs.head_sha }}
+      shards: ${{ steps.plan.outputs.shards || '[]' }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,27 +85,67 @@ jobs:
           else
             echo "empty=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Install the pinned Rust toolchain
+        if: steps.diff.outputs.empty == 'false'
+        run: rustup toolchain install
+      - name: Install cargo-mutants
+        if: steps.diff.outputs.empty == 'false'
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      # Listing builds nothing and took 8 seconds on a small diff. One shard per
+      # 12 mutants, at most 32, and none (so the shard job skips and the gate
+      # passes) when there are none. Past 2048 mutants (32 shards of 64) the
+      # shards could not finish, so the run fails here instead of starting them.
+      - name: Count the mutants and plan the shards
+        id: plan
+        if: steps.diff.outputs.empty == 'false'
+        env:
+          BASE_SHA: ${{ steps.diff.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.diff.outputs.head_sha }}
+        run: |
+          set -o pipefail
+          git diff "${BASE_SHA}...${HEAD_SHA}" -- 'crates/*.rs' > "${RUNNER_TEMP}/pr.diff"
+          count=$(cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --list --json | jq length)
+          [[ $count =~ ^[0-9]+$ ]] || { echo "could not count the mutants" >&2; exit 1; }
+          if [ "$count" -gt 2048 ]; then
+            msg="${count} mutants on changed lines exceeds the capacity of 2048 (32 shards of 64): split the pull request or add exclusions in .cargo/mutants.toml"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "$msg" >&2
+            exit 1
+          fi
+          n=$(( (count + 11) / 12 ))
+          if [ "$n" -gt 32 ]; then n=32; fi
+          echo "shard_count=${n}" >> "$GITHUB_OUTPUT"
+          echo "shards=$(jq -cn --argjson n "$n" '[range($n)]')" >> "$GITHUB_OUTPUT"
+          echo "${count} mutants on changed lines, in ${n} shards." >> "$GITHUB_STEP_SUMMARY"
 
   # One serial run does not fit the job limit on a large diff: on one of 86
   # mutants the baseline took 8.5 minutes, each mutant about 4.7 minutes and a
-  # hang up to 30 minutes. Eight shards of about 11 mutants fit with room for a
-  # hang. Round-robin spreads slow packages evenly. Every shard must use the
-  # same arguments and denominator, or the shards will not agree on the split.
+  # hang up to 30 minutes. A shard of 12 mutants takes about 65 minutes. A
+  # 400-mutant change gets 32 shards of 12 or 13, about 70 minutes each (more
+  # if the runner pool queues them). The limits fit the 6-hour cap on hosted
+  # runners: 64 mutants take about 310 minutes, inside the 340-minute soft
+  # limit with room for one hang, so the capacity is 2048 mutants (32 x 64),
+  # checked in the diff job. Round-robin spreads slow packages evenly. Every
+  # shard must use the same arguments and denominator, or the shards will not
+  # agree on the split.
   shard:
     needs: diff
-    if: needs.diff.outputs.empty == 'false'
+    if: needs.diff.outputs.shards != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: ${{ fromJSON(needs.diff.outputs.shards) }}
     env:
       BASE_SHA: ${{ needs.diff.outputs.base_sha }}
       HEAD_SHA: ${{ needs.diff.outputs.head_sha }}
-      SHARD: ${{ matrix.shard }}/8
+      SHARD: ${{ matrix.shard }}/${{ needs.diff.outputs.shard_count }}
       # Below the job limit, leaving time for setup, the summary and the upload.
-      SOFT_LIMIT_MINUTES: 75
+      SOFT_LIMIT_MINUTES: 340
     steps:
       # The head commit, so the tree matches the new side of the diff.
       - name: Checkout
@@ -139,9 +180,10 @@ jobs:
       # A test timeout of twice the baseline still gives each package's tests
       # about three times their usual time, and costs a hang less than the default
       # of five times.
-      # Exit codes: 0 all caught and 2 missed mutants pass; 3 timeouts pass and are
-      # listed on their own; 1, 4 (baseline failing), 5, 6 (bad diff) and 70 fail.
-      # 124 is the soft limit from `timeout`: the shard stops early and passes.
+      # Only exit code 0 (every viable mutant caught) passes, as cargo-mutants
+      # intends: 2 missed, 3 timeouts, 1, 4 (baseline failing), 5, 6 (bad diff) and
+      # 70 fail. 124 is the soft limit from `timeout`: the shard stops early and
+      # fails, because untested mutants cannot clear the change.
       - name: Mutate the changed lines
         run: |
           set +e
@@ -155,7 +197,7 @@ jobs:
           total=$(sed -n 's/^Found \([0-9]*\) mutants\? to test.*/\1/p' "${RUNNER_TEMP}/mutants.log")
           tested=0
           {
-            echo "## Mutation testing (advisory), shard ${SHARD}"
+            echo "## Mutation testing, shard ${SHARD}"
             echo
             echo "cargo-mutants exit code: ${code}"
             echo
@@ -167,7 +209,7 @@ jobs:
             done
             echo
             if [ "$code" = 124 ]; then
-              echo "**INCOMPLETE:** stopped at the ${SOFT_LIMIT_MINUTES}-minute limit after testing ${tested} of ${total:-an unknown number of} mutants."
+              echo "**incomplete: ${tested} of ${total:-an unknown number of} mutants tested** (stopped at the ${SOFT_LIMIT_MINUTES}-minute limit; this is not a missed mutant)."
             else
               echo "Tested ${tested} of ${total:-0} mutants."
             fi
@@ -184,8 +226,10 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
           case "$code" in
-            0|2|3|124) exit 0 ;;
-            *) echo "cargo-mutants failed with exit code ${code}" >&2; exit "$code" ;;
+            0) ;;
+            2|3) echo "Missed or timed-out mutants on changed lines: see the job summary" >&2; exit 1 ;;
+            124) echo "incomplete: stopped at the ${SOFT_LIMIT_MINUTES}-minute limit before testing every mutant" >&2; exit 1 ;;
+            *) echo "cargo-mutants failed with exit code ${code}" >&2; exit 1 ;;
           esac
       - name: Keep the mutants output
         if: always()
@@ -195,8 +239,8 @@ jobs:
           path: mutants.out
           if-no-files-found: ignore
 
-  # One stable check name whatever the shard count: it fails only when a shard
-  # failed or was cut off by the job limit.
+  # One stable check name whatever the shard count, to require in a ruleset: it
+  # fails when the diff job or any shard failed or was cut off by the job limit.
   mutants:
     needs: [diff, shard]
     if: always() && needs.diff.result != 'skipped'

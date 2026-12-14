@@ -169,7 +169,7 @@ pub fn remove_session_archives(dir: &Path, session_id: &str) -> usize {
 
 /// Create `dir`, owner-only on Unix. Refuses a `dir` that leads outside its
 /// Hermes home through a symlink, so archives stay where their stubs say.
-fn create_archive_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_archive_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     if !is_real_archive_dir(dir) {
         return Err(std::io::Error::other("the archive folder leads elsewhere"));
@@ -202,7 +202,7 @@ fn safe_name_part(text: &str) -> String {
 }
 
 /// Write `body` to a new file in `dir` and confirm it reads back the same.
-fn write_archive(
+pub(crate) fn write_archive(
     dir: &Path,
     session_id: &str,
     tool_name: &str,

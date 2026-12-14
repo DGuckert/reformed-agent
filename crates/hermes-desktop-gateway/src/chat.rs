@@ -68,6 +68,8 @@ mod pty_unix;
 #[cfg(all(test, unix))]
 mod pty_unix_tests;
 mod relay;
+#[cfg(test)]
+mod resume_tests;
 mod session;
 mod session_list;
 mod setup_status;
@@ -478,13 +480,6 @@ pub struct Chat {
     revocation_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Gateway-owned PTY terminal sessions for local native desktop clients.
     pty: pty_manager::PtyManager,
-}
-
-/// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
-#[derive(Default)]
-struct Streamed {
-    text: String,
-    units: usize,
 }
 
 /// A prompt taken for a session: its turn started, or it waits behind the running turn.
@@ -1118,7 +1113,7 @@ impl Chat {
                 // Recorded as started before it runs, so a gateway that stops during the turn
                 // is never taken to have left it waiting.
                 match chat
-                    .record(&prompt.receipt, "started", prompt.generation())
+                    .record(&prompt.receipt, "started", prompt.generation(), None)
                     .await
                 {
                     Ok(()) => next = Some((prompt, slot)),
@@ -1127,7 +1122,7 @@ impl Chat {
                         let payload =
                             not_run("the prompt was not run: its start was not recorded".into());
                         chat.turn(&id, &prompt, None)
-                            .finish(&session, payload)
+                            .finish(&session, payload, None)
                             .await;
                     }
                 }
@@ -1172,7 +1167,7 @@ impl Chat {
         let task = tokio::spawn(turn.run(prompt.text, prompt.images, Arc::clone(session)));
         if task.await.is_err() {
             let payload = not_run("the turn stopped unexpectedly".into());
-            report.finish(session, payload).await;
+            report.finish(session, payload, None).await;
         }
     }
 
@@ -1182,6 +1177,7 @@ impl Chat {
         receipt: &str,
         status: &'static str,
         generation: Option<u64>,
+        reason: Option<&'static str>,
     ) -> Result<(), String> {
         let Some(store) = self.admissions.get().cloned() else {
             return Ok(());
@@ -1189,7 +1185,7 @@ impl Chat {
         let receipt = receipt.to_string();
         // Not behind the sessions database's writes: the admissions are a database of their own.
         tokio::task::spawn_blocking(move || {
-            store.set(&receipt, status, generation)?;
+            store.set(&receipt, status, generation, reason)?;
             if status != "started" {
                 tidy(&store);
             }
@@ -1468,18 +1464,18 @@ impl Turn {
         if text == admissions_tests::PANIC_TURN {
             panic!("a turn that panics");
         }
-        let streamed = Arc::new(Mutex::new(Streamed::default()));
         let started = std::time::Instant::now();
-        let asked = self.ask(text, images, session, &streamed).await;
+        let mut publication = None;
+        let asked = self.ask(text, images, session, &mut publication).await;
         // A command approval granted before this turn began lapses with it.
         gateway_approval::end_turn(session.approval_key(), started);
         let payload = match asked {
             Ok((reply, None)) => json!({"text": reply, "status": "complete"}),
             Ok((reply, Some(warning))) => {
-                json!({"text": reply, "status": "complete", "warning": warning})
+                json!({"text": reply, "status": "complete", "warning": warning, "reply_saved": false})
             }
             Err(error) => {
-                let streamed = streamed_text(&streamed);
+                let streamed = session.streamed_text();
                 interrupt::stopped(&error, &streamed).unwrap_or_else(|| {
                     json!({
                         "text": streamed,
@@ -1490,17 +1486,29 @@ impl Turn {
                 })
             }
         };
-        self.finish(session, payload).await;
+        self.finish(session, payload, publication).await;
     }
 
     /// Ends the turn with `payload`: records its outcome, then sends `message.complete`.
-    async fn finish(mut self, session: &LiveSession, mut payload: Value) {
+    async fn finish<'a>(
+        mut self,
+        session: &'a LiveSession,
+        mut payload: Value,
+        publication: Option<tokio::sync::MutexGuard<'a, ()>>,
+    ) {
+        // An early failure, rejected queued start or panic never reached the
+        // transcript write. Its receipt and final events still share a cursor.
+        let _publication = match publication {
+            Some(guard) => guard,
+            None => session.publication.lock().await,
+        };
         let outcome = if payload["status"] == "complete" {
             "completed"
         } else {
             "failed"
         };
-        if let Err(error) = self.chat.record(&self.receipt, outcome, None).await {
+        let reason = (payload["reply_saved"] == false).then_some(admissions::UNSAVED_REPLY);
+        if let Err(error) = self.chat.record(&self.receipt, outcome, None, reason).await {
             // Left `started`: a gateway that starts again reports it `unknown`.
             tracing::warn!("the outcome of a desktop turn was not recorded: {error}");
         }
@@ -1523,13 +1531,39 @@ impl Turn {
         }
     }
 
+    // Keep the prompt and any reply already streamed, even on failure. The
+    // caller holds the publication lock until the terminal event is recorded.
+    async fn save_failed_turn(
+        &self,
+        mut transcript: Vec<Message>,
+        model: String,
+        partial: String,
+        error: String,
+    ) -> String {
+        if !partial.is_empty() {
+            transcript.push(Message::assistant(partial));
+        }
+        let id = self.id.clone();
+        let saved = self
+            .chat
+            .write_store(move |store| {
+                store.persist_session(&id, &transcript, Some(&model), Some("desktop"), None, None)
+            })
+            .await
+            .and_then(|saved| saved.map_err(|e| e.to_string()));
+        match saved {
+            Ok(()) => error,
+            Err(e) => format!("{error} (the prompt was not saved: {e})"),
+        }
+    }
+
     /// Runs the turn; returns the reply and a warning when it could not be saved.
-    async fn ask(
+    async fn ask<'a>(
         &self,
         text: String,
         images: Vec<StagedImage>,
-        session: &Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
+        session: &'a Arc<LiveSession>,
+        publication: &mut Option<tokio::sync::MutexGuard<'a, ()>>,
     ) -> Result<(String, Option<String>), String> {
         // Use the immutable model snapshot captured at prompt admission, else the gateway's.
         let model = self
@@ -1569,38 +1603,20 @@ impl Turn {
         let answered = match content {
             Ok(content) => {
                 messages.push(Message::user(content));
-                self.run_agent(&model, messages, session, streamed).await
+                self.run_agent(&model, messages, session).await
             }
             Err(error) => Err(error),
         };
+        // A partial reply is also saved on failure. Keep the transcript, the
+        // admission receipt and the replay cursor together through finish().
+        *publication = Some(session.publication.lock().await);
         let mut result = match answered {
             Ok(result) => result,
             Err(error) => {
-                // As upstream keeps the user's row once a prompt is admitted, a failed turn
-                // keeps the prompt and what streamed, for the transcript and the next turn.
-                let partial = streamed_text(streamed);
-                if !partial.is_empty() {
-                    transcript.push(Message::assistant(partial));
-                }
-                let (id, model) = (self.id.clone(), model.clone());
-                let saved = self
-                    .chat
-                    .write_store(move |store| {
-                        store.persist_session(
-                            &id,
-                            &transcript,
-                            Some(&model),
-                            Some("desktop"),
-                            None,
-                            None,
-                        )
-                    })
-                    .await
-                    .and_then(|saved| saved.map_err(|e| e.to_string()));
-                return Err(match saved {
-                    Ok(()) => error,
-                    Err(e) => format!("{error} (the prompt was not saved: {e})"),
-                });
+                let partial = session.streamed_text();
+                return Err(self
+                    .save_failed_turn(transcript, model, partial, error)
+                    .await);
             }
         };
         if sent_images {
@@ -1661,10 +1677,9 @@ impl Turn {
         model: &str,
         messages: Vec<Message>,
         session: &Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
         let (agent, offered, unfinished) = self.prepare(model, session).await?;
-        let run = self.answer(&agent, messages, offered, session, streamed);
+        let run = self.answer(&agent, messages, offered, session);
         let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
         unfinished.close(|payload| {
             self.emit(session, "tool.complete", payload, None);
@@ -1723,13 +1738,11 @@ impl Turn {
         messages: Vec<Message>,
         offered: Vec<ToolSchema>,
         session: &Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
         let delta = DeltaSink {
             id: self.id.clone(),
             turn_id: self.turn_id.clone(),
             session: Arc::clone(session),
-            streamed: Arc::clone(streamed),
             admission: self.admission.clone(),
         };
         let on_chunk: Box<dyn Fn(StreamChunk) + Send + Sync> =
@@ -1754,21 +1767,12 @@ fn without_blank_reply(messages: &mut Vec<Message>) {
     }
 }
 
-fn streamed_text(streamed: &Mutex<Streamed>) -> String {
-    streamed
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .text
-        .clone()
-}
-
 /// Sends each streamed piece of the reply as `message.delta`, stamped with the turn, segment
 /// and UTF-16 offset the desktop uses to drop a piece it already has.
 struct DeltaSink {
     id: String,
     turn_id: String,
     session: Arc<LiveSession>,
-    streamed: Arc<Mutex<Streamed>>,
     admission: Option<Admission>,
 }
 
@@ -1781,17 +1785,10 @@ impl DeltaSink {
         else {
             return;
         };
-        let offset = {
-            let mut streamed = self.streamed.lock().unwrap_or_else(|e| e.into_inner());
-            let offset = streamed.units;
-            streamed.units += text.encode_utf16().count();
-            streamed.text.push_str(&text);
-            offset
-        };
         let mut params = json!({
             "type": "message.delta",
             "session_id": self.id,
-            "payload": {"text": text, "turn_id": self.turn_id, "segment": 0, "offset": offset},
+            "payload": {"text": text, "turn_id": self.turn_id, "segment": 0},
         });
         if let Some(admission) = &self.admission {
             admission.stamp(&mut params);
@@ -2071,6 +2068,45 @@ mod tests {
         assert!(!valid_session_id(&"a".repeat(MAX_SESSION_ID + 1)));
     }
 
+    fn test_turn(chat: &Arc<Chat>, id: &str) -> Turn {
+        Turn {
+            chat: Arc::clone(chat),
+            id: id.to_owned(),
+            turn_id: "t1".into(),
+            slot: None,
+            owner: 1,
+            allow_workspace_instructions: false,
+            admission: None,
+            receipt: String::new(),
+            turn_config: defaults::TurnModelConfig::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn early_failure_cannot_publish_inside_a_resume_snapshot() {
+        use futures::FutureExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let chat = Arc::new(Chat::new(GatewayConfig {
+            home_dir: Some(home.path().to_string_lossy().into_owned()),
+            model: None,
+            ..GatewayConfig::default()
+        }));
+        let session = chat.new_session();
+        let reading = session.publication.lock().await;
+        let turn = test_turn(&chat, "early");
+        let mut run = Box::pin(turn.run("hello".into(), Vec::new(), Arc::clone(&session)));
+        assert!(run.as_mut().now_or_never().is_none());
+        let before = session.events_since(0);
+        assert_eq!(before.events.len(), 1);
+        assert_eq!(before.events[0]["type"], "message.start");
+        drop(reading);
+        run.await;
+        let after = session.events_since(before.latest_seq);
+        assert_eq!(after.events.len(), 1);
+        assert_eq!(after.events[0]["type"], "message.complete");
+        assert_eq!(after.events[0]["payload"]["status"], "error");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attach_events_since_and_partial_error_edge_cases() {
         let home = tempfile::tempdir().unwrap();
@@ -2216,40 +2252,63 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.0, IMAGE_WRITE_FAILED);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_waits_for_a_failed_turn_to_publish_its_partial_reply() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = chat_in(home.path());
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+        let (canon_tx, _canonical) = tokio::sync::mpsc::unbounded_channel();
+        let canon_conn = Conn::new(2, canon_tx, true);
+        let id = chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let session = chat.lock_sessions().get(&id).cloned().unwrap();
 
         // Partial streamed text is persisted on a failed turn.
-        let streamed = Arc::new(Mutex::new(Streamed {
-            text: "partial".into(),
-            units: 7,
-        }));
-        let turn = Turn {
-            chat: Arc::clone(&chat),
-            id: id.clone(),
-            turn_id: "t1".into(),
-            slot: None,
-            owner: 1,
-            allow_workspace_instructions: false,
-            admission: None,
-            receipt: String::new(),
-            turn_config: defaults::TurnModelConfig::default(),
-        };
+        session.publish(
+            json!({"type":"message.delta", "payload":{"text":"partial"}}),
+            None,
+        );
+        let turn = test_turn(&chat, &id);
+        let mut publication = None;
         assert!(turn
-            .ask("hello".into(), Vec::new(), &session, &streamed)
+            .ask("hello".into(), Vec::new(), &session, &mut publication)
             .await
             .is_err());
         let saved = chat.history(&id).unwrap().unwrap();
-        assert!(
-            saved
+        for (role, text) in [("user", "hello"), ("assistant", "partial")] {
+            let rows = saved
                 .iter()
-                .any(|m| m["role"] == "user" && m["content"] == "hello"),
-            "user message not persisted: {saved:?}"
+                .filter(|m| m["role"] == role && m["content"] == text);
+            assert_eq!(rows.count(), 1, "{saved:?}");
+        }
+
+        // Force a resume after the database write but before the final event.
+        // Reading these rows with the previous cursor would replay the reply.
+        use futures::FutureExt as _;
+        let mut resume = chat.call(&canon_conn, "session.resume", json!({"session_id": id}));
+        assert!(resume.as_mut().now_or_never().is_none());
+        let other_id = chat.create(&conn)["session_id"].clone();
+        let other = chat.call(
+            &canon_conn,
+            "session.resume",
+            json!({"session_id": other_id}),
         );
-        assert!(
-            saved
-                .iter()
-                .any(|m| m["role"] == "assistant" && m["content"] == "partial"),
-            "partial assistant message not persisted: {saved:?}"
-        );
+        assert!(other.now_or_never().unwrap().is_ok());
+        turn.finish(
+            &session,
+            json!({"text":"partial", "status":"error"}),
+            publication,
+        )
+        .await;
+        let snapshot = resume.await.unwrap();
+        assert_eq!(snapshot["messages"], json!(saved));
+        assert_eq!(snapshot["last_sequence"], session.status(&id).0 .1);
+        assert!(snapshot["last_sequence"].as_u64().unwrap() > 0);
     }
 
     #[tokio::test]
@@ -2313,20 +2372,9 @@ mod tests {
                 )
                 .unwrap();
             drop(db_conn);
-            let streamed = Arc::new(Mutex::new(Streamed::default()));
-            let turn = Turn {
-                chat: Arc::clone(&broken_chat),
-                id: bid,
-                turn_id: "t-unsaved".into(),
-                slot: None,
-                owner: 1,
-                allow_workspace_instructions: false,
-                admission: None,
-                receipt: String::new(),
-                turn_config: defaults::TurnModelConfig::default(),
-            };
+            let turn = test_turn(&broken_chat, &bid);
             let err = turn
-                .ask("hello".into(), Vec::new(), &bsession, &streamed)
+                .ask("hello".into(), Vec::new(), &bsession, &mut None)
                 .await
                 .unwrap_err();
             assert!(err.contains("the prompt was not saved:"), "{err}");

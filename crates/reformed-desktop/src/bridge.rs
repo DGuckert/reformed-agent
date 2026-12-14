@@ -12,10 +12,12 @@ use serde_json::Value;
 
 use crate::chat::{ChatEffect, ChatSnapshot, ChatState, SessionLifecycle, SubmitRejected};
 use crate::client::{self, Client, Event, Events, Notification, Options, Reply};
-use crate::engine::{self, AttachLoop, EngineState, GatewayOwnership, SharedProvider, Supervisor};
+use crate::engine::{self, AttachLoop, GatewayOwnership, SharedProvider, Supervisor};
 use crate::session_controls::SessionDefaultsPatch;
 
 mod dispatch;
+mod owned;
+mod recovery;
 mod shared;
 use dispatch::{random_prefix, to_chat_event, Dispatcher, OnLost};
 
@@ -81,6 +83,8 @@ struct BridgeState {
     dropped_notifications: u64,
     shutting_down: bool,
     chat: ChatState,
+    recovery_path: Option<std::path::PathBuf>,
+    record: Option<recovery::Record>,
     last_endpoint: Option<(SocketAddr, engine::Token)>,
     last_replay_epoch: Option<String>,
 }
@@ -104,6 +108,8 @@ impl BridgeState {
             dropped_notifications: 0,
             shutting_down: false,
             chat: ChatState::new().with_id_prefix(random_prefix()),
+            recovery_path: None,
+            record: None,
             last_endpoint: None,
             last_replay_epoch: None,
         }
@@ -156,9 +162,10 @@ impl BridgeState {
             Event::Gateway { run, notification } if run == self.active_run => {
                 let chat_event = to_chat_event(run, &notification);
                 self.push_notification(notification);
+                let effect = self.chat.on_event(chat_event);
                 EventOutcome {
                     lost_run: None,
-                    effect: self.chat.on_event(chat_event),
+                    effect,
                     wake: true,
                 }
             }
@@ -179,9 +186,8 @@ impl BridgeState {
                 }
             }
             _ => EventOutcome {
-                lost_run: None,
-                effect: None,
                 wake: true,
+                ..EventOutcome::default()
             },
         }
     }
@@ -206,90 +212,6 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// Starts the supervisor, gateway client and off-paint consumer for `config`.
-    pub fn start(config: engine::Config, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let (client, events) = Client::with_options(Options::default(), || {});
-        let state = Arc::new(Mutex::new(BridgeState::new(
-            Status::Starting,
-            MAX_NOTIFICATIONS,
-        )));
-        let client_slot = Arc::new(Mutex::new(Some(client)));
-        let waiters = Arc::new(Mutex::new(Vec::new()));
-        let dispatcher = Dispatcher {
-            state: Arc::clone(&state),
-            client: Arc::clone(&client_slot),
-            wake: Arc::clone(&wake),
-            waiters,
-        };
-
-        let sup_state = Arc::clone(&state);
-        let sup_client = Arc::clone(&client_slot);
-        let sup_wake = Arc::clone(&wake);
-        let supervisor = Supervisor::start(
-            config,
-            Arc::new(move |engine_state| {
-                let connect_target = {
-                    let mut guard = sup_state.lock().unwrap();
-                    if guard.shutting_down {
-                        return;
-                    }
-                    match engine_state {
-                        EngineState::Starting => {
-                            guard.status = Status::Starting;
-                            None
-                        }
-                        EngineState::Running(endpoint) => {
-                            guard.select_run(endpoint.run);
-                            guard.last_endpoint = Some((endpoint.addr, endpoint.token.clone()));
-                            Some((endpoint.addr, endpoint.token.clone(), endpoint.run))
-                        }
-                        EngineState::Restarting { retry_in, reason } => {
-                            guard.status = Status::Restarting {
-                                retry_in: *retry_in,
-                                reason: reason.clone(),
-                            };
-                            None
-                        }
-                        EngineState::Stopped { reason } => {
-                            guard.status = Status::Stopped {
-                                reason: reason.clone(),
-                            };
-                            None
-                        }
-                    }
-                };
-                if let Some((addr, token, run)) = connect_target {
-                    let active = sup_client.lock().unwrap().clone();
-                    if let (Some(client), Ok(token)) =
-                        (active, client::Token::new(token.expose().to_owned()))
-                    {
-                        client.connect(addr, token, run);
-                    }
-                }
-                (sup_wake)();
-            }),
-        );
-
-        let on_lost = supervisor.lost_notifier();
-        let consumer = spawn_consumer(
-            events,
-            Arc::clone(&state),
-            Arc::clone(&on_lost),
-            dispatcher.clone(),
-            wake,
-        );
-
-        Self {
-            state,
-            supervisor: Some(supervisor),
-            attach: None,
-            client: client_slot,
-            consumer: Some(consumer),
-            dispatcher,
-            on_lost: Some(on_lost),
-        }
-    }
-
     /// Attaches to an existing shared persistent gateway resolved by `provider`. Dropping this
     /// bridge closes only the desktop's WebSocket and reconnect loop; it never stops the gateway.
     pub fn attach_shared(
@@ -313,15 +235,35 @@ impl Bridge {
 
     /// A stopped bridge with no threads or child process, used when engine discovery fails.
     pub fn stopped(reason: String) -> Self {
-        let state = Arc::new(Mutex::new(BridgeState::new(
-            Status::Stopped { reason },
-            MAX_NOTIFICATIONS,
-        )));
-        let client = Arc::new(Mutex::new(None));
+        let state = BridgeState::new(Status::Stopped { reason }, MAX_NOTIFICATIONS);
+        Self::new(state, None, Arc::new(|| {}))
+    }
+
+    /// Headless constructor taking sole ownership of `(Client, Events)` for deterministic tests
+    /// of run attribution, stale-reply filtering, backpressure, chat lifecycle and reconnect.
+    pub fn from_client(
+        client: Client,
+        events: Events,
+        max_notifications: usize,
+        on_lost: OnLost,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let state = BridgeState::new(Status::Starting, max_notifications);
+        Self::new(state, Some(client), wake).with_consumer(events, on_lost)
+    }
+
+    fn for_gateway(state: BridgeState, wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Events) {
+        let (client, events) = Client::with_options(Options::default(), || {});
+        (Self::new(state, Some(client), wake), events)
+    }
+
+    fn new(state: BridgeState, client: Option<Client>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let state = Arc::new(Mutex::new(state));
+        let client = Arc::new(Mutex::new(client));
         let dispatcher = Dispatcher {
             state: Arc::clone(&state),
             client: Arc::clone(&client),
-            wake: Arc::new(|| {}),
+            wake,
             waiters: Arc::new(Mutex::new(Vec::new())),
         };
         Self {
@@ -335,42 +277,16 @@ impl Bridge {
         }
     }
 
-    /// Headless constructor taking sole ownership of `(Client, Events)` for deterministic tests
-    /// of run attribution, stale-reply filtering, backpressure, chat lifecycle and reconnect.
-    pub fn from_client(
-        client: Client,
-        events: Events,
-        max_notifications: usize,
-        on_lost: OnLost,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Self {
-        let state = Arc::new(Mutex::new(BridgeState::new(
-            Status::Starting,
-            max_notifications,
-        )));
-        let client_slot = Arc::new(Mutex::new(Some(client)));
-        let dispatcher = Dispatcher {
-            state: Arc::clone(&state),
-            client: Arc::clone(&client_slot),
-            wake: Arc::clone(&wake),
-            waiters: Arc::new(Mutex::new(Vec::new())),
-        };
-        let consumer = spawn_consumer(
+    fn with_consumer(mut self, events: Events, on_lost: OnLost) -> Self {
+        self.consumer = Some(spawn_consumer(
             events,
-            Arc::clone(&state),
+            Arc::clone(&self.state),
             Arc::clone(&on_lost),
-            dispatcher.clone(),
-            wake,
-        );
-        Self {
-            state,
-            supervisor: None,
-            attach: None,
-            client: client_slot,
-            consumer: Some(consumer),
-            dispatcher,
-            on_lost: Some(on_lost),
-        }
+            self.dispatcher.clone(),
+            Arc::clone(&self.dispatcher.wake),
+        ));
+        self.on_lost = Some(on_lost);
+        self
     }
 
     /// Selects `run` as the active run, resetting status to `Starting` and clearing notifications
@@ -459,17 +375,58 @@ impl Bridge {
     pub fn submit_prompt(&self, text: &str) -> Result<(), SubmitRejected> {
         let effect = {
             let mut guard = self.state.lock().unwrap();
+            if guard.shutting_down {
+                return Err(SubmitRejected::NotReady);
+            }
+            // An explicit subsequent submission also acknowledges a settled turn.
+            if !text.trim().is_empty() && guard.chat.can_submit() {
+                guard.retire_if_settled();
+            }
             guard.chat.set_composer(text);
-            guard.chat.submit()?
+            let effect = guard.chat.submit()?;
+            if guard.ownership == GatewayOwnership::SharedPersistent {
+                if let Err(reason) = guard.save_turn() {
+                    guard.chat.mark_submit_failed(reason);
+                    drop(guard);
+                    (self.dispatcher.wake)();
+                    return Err(SubmitRejected::NotReady);
+                }
+            }
+            effect
         };
         self.dispatcher.dispatch(effect);
         (self.dispatcher.wake)();
         Ok(())
     }
 
+    /// On a normal close, keep the bridge alive if the identifiers cannot be saved.
+    pub(crate) fn prepare_close(&self) -> Result<(), &'static str> {
+        let mut guard = self.state.lock().unwrap();
+        if guard.shutting_down {
+            return Ok(());
+        }
+        // Exclude a late session.resume reply until the close is committed.
+        // On failure the window still owns a live, usable bridge.
+        guard.save_turn()?;
+        guard.shutting_down = true;
+        Ok(())
+    }
+
+    pub(crate) fn close_without_saving(&self) {
+        self.state.lock().unwrap().shutting_down = true;
+    }
+
     /// Explicitly resolves an uncertain submission outcome back to idle.
     pub fn resolve_uncertainty(&self) {
-        self.state.lock().unwrap().chat.resolve_uncertainty();
+        let mut guard = self.state.lock().unwrap();
+        if matches!(
+            guard.chat.submit_state(),
+            crate::chat::SubmitState::Uncertain { .. }
+        ) && guard.retire_record()
+        {
+            guard.chat.resolve_uncertainty();
+        }
+        drop(guard);
         (self.dispatcher.wake)();
     }
 
@@ -518,6 +475,15 @@ impl Bridge {
         self.state.lock().unwrap().snapshot()
     }
 
+    /// A closing frame or another screen cannot acknowledge an unseen answer.
+    pub(crate) fn chat_for_frame(&self, showing_chat: bool) -> ChatSnapshot {
+        let mut guard = self.state.lock().unwrap();
+        if showing_chat && !guard.shutting_down && guard.chat.can_submit() {
+            guard.retire_if_settled();
+        }
+        guard.chat.snapshot()
+    }
+
     /// Read-only snapshot of the chat state for rendering.
     pub fn chat_snapshot(&self) -> ChatSnapshot {
         self.state.lock().unwrap().chat.snapshot()
@@ -529,10 +495,25 @@ impl Bridge {
     }
 }
 
+impl Dispatcher {
+    fn connect_and_wake(&self, target: Option<(SocketAddr, client::Token, u64)>) {
+        if let Some((addr, token, run)) = target {
+            let active = self.client.lock().unwrap().clone();
+            if let Some(client) = active {
+                client.connect(addr, token, run);
+            }
+        }
+        (self.wake)();
+    }
+}
+
 impl Drop for Bridge {
     fn drop(&mut self) {
-        // 1. Mark shutting_down and immediately release the state lock.
-        self.state.lock().unwrap().shutting_down = true;
+        // 1. A caller can drop an owned bridge without a window.
+        if let Err(reason) = self.prepare_close() {
+            self.close_without_saving();
+            eprintln!("{reason}");
+        }
         // 2. Stop and join the supervisor or attach loop first so no callback submits `connect`.
         drop(self.supervisor.take());
         drop(self.attach.take());

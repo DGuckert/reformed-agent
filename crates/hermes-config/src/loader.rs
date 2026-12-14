@@ -104,10 +104,54 @@ pub fn resolve_credential_link_target(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 #[derive(Clone, Copy)]
-enum AtomicWriteMode {
+enum AtomicWriteMode<'a> {
     PreserveExisting,
     OwnerOnly,
-    NoFollowExisting(Option<crate::FileIdentity>),
+    NoFollowExisting {
+        identity: Option<crate::FileIdentity>,
+        profile: Option<&'a str>,
+    },
+}
+
+impl AtomicWriteMode<'_> {
+    fn private_temp(self) -> bool {
+        match self {
+            Self::OwnerOnly => true,
+            Self::PreserveExisting => false,
+            Self::NoFollowExisting { profile, .. } => {
+                #[cfg(unix)]
+                let private = profile.is_some() && config_chmod_enabled();
+                #[cfg(not(unix))]
+                let private = profile.is_some();
+                private
+            }
+        }
+    }
+
+    fn check_profile_bytes(self, path: &Path, mut file: &std::fs::File) -> Result<(), ConfigError> {
+        use std::io::{Read, Seek};
+        // An editor outside the profile lock can write in place whilst the
+        // new file is syncing. Recheck the bytes before the final path checks.
+        // Such a writer can still race the last check and the rename.
+        if let Self::NoFollowExisting {
+            profile: Some(original),
+            ..
+        } = self
+        {
+            file.rewind().map_err(io_to_config_error)?;
+            let mut current = Vec::with_capacity(original.len());
+            file.take(original.len() as u64 + 1)
+                .read_to_end(&mut current)
+                .map_err(io_to_config_error)?;
+            if current != original.as_bytes() {
+                return Err(ConfigError::MergeConflict(format!(
+                    "{} changed during the update",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Atomically write bytes to a path by writing a sibling temp file then renaming.
@@ -186,7 +230,10 @@ pub fn atomic_write_bytes_no_follow(
     atomic_write_bytes_with_mode(
         path,
         bytes,
-        AtomicWriteMode::NoFollowExisting(identity),
+        AtomicWriteMode::NoFollowExisting {
+            identity,
+            profile: None,
+        },
         open,
     )
 }
@@ -639,8 +686,17 @@ fn open_regular_file_no_follow(
     open_path: &Path,
     display_path: &Path,
 ) -> Result<(std::fs::File, crate::FileIdentity), ConfigError> {
+    open_regular_file_no_follow_as(open_path, display_path, false)
+}
+
+/// As [`open_regular_file_no_follow`], also open for writing when `write`.
+fn open_regular_file_no_follow_as(
+    open_path: &Path,
+    display_path: &Path,
+    write: bool,
+) -> Result<(std::fs::File, crate::FileIdentity), ConfigError> {
     let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    options.read(true).write(write);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -708,12 +764,7 @@ fn finalize_windows_handle(
         // open of the same file.
         HandleKind::OtherReparse => {
             let plain = std::fs::File::open(open_path).map_err(io_to_config_error)?;
-            if crate::file_identity_from_file(&plain) != Some(handle_id) {
-                return Err(ConfigError::ParseError(format!(
-                    "target file changed concurrently at {}",
-                    display_path.display()
-                )));
-            }
+            verify_open_file(display_path, &plain, handle_id)?;
             plain
         }
     };
@@ -781,23 +832,55 @@ fn check_no_follow_leaf(
     }
 }
 
+fn verify_open_file(
+    path: &Path,
+    file: &std::fs::File,
+    expected: crate::FileIdentity,
+) -> Result<(), ConfigError> {
+    if crate::file_identity_from_file(file) != Some(expected) {
+        return Err(ConfigError::ParseError(format!(
+            "target file changed concurrently at {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+// Recheck the pathname first and the held identity last. A move on FAT can
+// leave a different file with the same ID in the original directory slot.
+fn verify_publish_target(
+    path: &Path,
+    target: &Path,
+    real_parent: &Path,
+    expected_id: Option<crate::FileIdentity>,
+    held: Option<&std::fs::File>,
+) -> Result<(), ConfigError> {
+    verify_parent_unchanged(path, real_parent)?;
+    check_no_follow_leaf(target, expected_id, expected_id.is_some())?;
+    if let (Some(identity), Some(file)) = (expected_id, held) {
+        verify_open_file(path, file, identity)?;
+    }
+    Ok(())
+}
+
 fn atomic_write_bytes_with_mode(
     path: &Path,
     bytes: &[u8],
-    mode: AtomicWriteMode,
+    mode: AtomicWriteMode<'_>,
     // The replaced file, held open until the last identity check.
     mut held: Option<std::fs::File>,
 ) -> Result<(), ConfigError> {
+    let owner_only = mode.private_temp();
     let (target_buf, expected_parent, expected_id) = match mode {
         AtomicWriteMode::PreserveExisting => (resolve_symlink_target(path), None, None),
         AtomicWriteMode::OwnerOnly => {
             let resolved = resolve_credential_link_target(path).map_err(io_to_config_error)?;
             (resolved, None, None)
         }
-        AtomicWriteMode::NoFollowExisting(expected_id) => {
+        AtomicWriteMode::NoFollowExisting { identity, .. } => {
             let (real_parent, real_path) =
-                verify_no_follow_target(path, expected_id, expected_id.is_some())?;
-            (real_path, Some(real_parent), expected_id)
+                verify_no_follow_target(path, identity, identity.is_some())?;
+            (real_path, Some(real_parent), identity)
         }
     };
     let target = target_buf.as_path();
@@ -806,7 +889,7 @@ fn atomic_write_bytes_with_mode(
             .map_err(|e| ConfigError::ParseError(e.to_string()))?;
     }
     let parent = target_parent(target);
-    if !matches!(mode, AtomicWriteMode::NoFollowExisting(_)) {
+    if expected_parent.is_none() {
         std::fs::create_dir_all(parent).map_err(io_to_config_error)?;
     }
     // A name already taken, by another writer or a crashed run whose pid and
@@ -814,11 +897,13 @@ fn atomic_write_bytes_with_mode(
     let mut attempts = 0;
     let (tmp_path, mut file) = loop {
         let tmp_path = atomic_temp_path(target)?;
-        match create_temp_file(
-            &tmp_path,
-            target,
-            matches!(mode, AtomicWriteMode::OwnerOnly),
-        ) {
+        let created = match mode {
+            AtomicWriteMode::NoFollowExisting { .. } if owner_only => {
+                create_profile_temp_file(&tmp_path, target)
+            }
+            _ => create_temp_file(&tmp_path, target, owner_only),
+        };
+        match created {
             Ok(file) => break (tmp_path, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempts < 15 => {
                 attempts += 1;
@@ -832,7 +917,7 @@ fn atomic_write_bytes_with_mode(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if matches!(mode, AtomicWriteMode::OwnerOnly) {
+            if owner_only {
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))
                     .map_err(io_to_config_error)?;
             } else if let Ok(existing) = std::fs::symlink_metadata(target) {
@@ -856,24 +941,15 @@ fn atomic_write_bytes_with_mode(
             // so give the new file the replaced file's access list here.
             #[cfg(windows)]
             preserve_access_list(target, &tmp_path, &mut held, path)?;
-            verify_parent_unchanged(path, real_parent)?;
-            check_no_follow_leaf(target, expected_id, expected_id.is_some())?;
-            // FAT derives a file's ID from its directory slot, so the read
-            // file renamed away and a new file in its slot would match above;
-            // the held file must still carry the ID too.
-            if let (Some(expected), Some(existing)) = (expected_id, &held) {
-                if crate::file_identity_from_file(existing) != Some(expected) {
-                    return Err(ConfigError::ParseError(format!(
-                        "target file changed concurrently at {}",
-                        path.display()
-                    )));
-                }
+            if let Some(existing) = &held {
+                mode.check_profile_bytes(path, existing)?;
             }
+            verify_publish_target(path, target, real_parent, expected_id, held.as_ref())?;
         }
         drop(held.take());
         // On Windows an owner-only file is renamed into place with its own
         // DACL: ReplaceFileW, or a copy, would keep the replaced file's.
-        let plain_rename = matches!(mode, AtomicWriteMode::NoFollowExisting(_))
+        let plain_rename = expected_parent.is_some()
             || (cfg!(windows) && matches!(mode, AtomicWriteMode::OwnerOnly));
         replace_temp_file(&tmp_path, target, plain_rename)?;
         #[cfg(unix)]
@@ -932,6 +1008,18 @@ fn create_temp_file(
     #[cfg(not(unix))]
     let _ = (target, owner_only);
     options.open(tmp_path)
+}
+
+/// A profile file is created owner-only. A Windows volume without access
+/// lists (FAT, exFAT) is not refused, as it is for credential files.
+#[cfg(windows)]
+fn create_profile_temp_file(tmp_path: &Path, _target: &Path) -> std::io::Result<std::fs::File> {
+    crate::owner_only::create_new_or_plain(tmp_path)
+}
+
+#[cfg(not(windows))]
+fn create_profile_temp_file(tmp_path: &Path, target: &Path) -> std::io::Result<std::fs::File> {
+    create_temp_file(tmp_path, target, true)
 }
 
 fn verify_parent_unchanged(path: &Path, real_parent: &Path) -> Result<(), ConfigError> {
@@ -1174,12 +1262,12 @@ fn secure_config_file(path: &Path) -> Result<(), ConfigError> {
     }
     use std::os::unix::fs::PermissionsExt;
 
-    let mut permissions = std::fs::metadata(path)
-        .map_err(io_to_config_error)?
-        .permissions();
+    let (file, _) = open_regular_file_no_follow(path, path)?;
+    let mut permissions = file.metadata().map_err(io_to_config_error)?.permissions();
     if permissions.mode() & 0o777 != 0o600 {
         permissions.set_mode(0o600);
-        std::fs::set_permissions(path, permissions).map_err(io_to_config_error)?;
+        file.set_permissions(permissions)
+            .map_err(io_to_config_error)?;
     }
     Ok(())
 }
@@ -1523,83 +1611,100 @@ pub fn managed_scope_dir() -> Option<PathBuf> {
     None
 }
 
-fn load_managed_config_yaml_value(
-) -> Option<(serde_yaml::Value, std::collections::HashMap<String, String>)> {
-    let path = managed_scope_dir()?.join("config.yaml");
-    let contents = match std::fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(err) => {
-            tracing::warn!("managed scope: failed to read {}: {err}", path.display());
-            return None;
-        }
-    };
-    if contents.trim().is_empty() {
-        return None;
-    }
-
-    let mut root: serde_yaml::Value = match serde_yaml::from_str(&contents) {
-        Ok(root) => root,
-        Err(err) => {
-            tracing::warn!("managed scope: failed to parse {}: {err}", path.display());
-            return None;
-        }
-    };
-    let env_sources = collect_normalized_provider_api_key_env_sources(&root);
-    expand_env_vars_in_yaml(&mut root);
-    let serde_yaml::Value::Mapping(ref mut map) = root else {
-        let path_display = path.display();
-        tracing::warn!("managed scope: ignoring non-mapping config at {path_display}");
-        return None;
-    };
-    crate::python_yaml_compat::normalize_config_yaml_root(map);
-    mark_platform_enabled_explicit(&mut root, "slack");
-    mark_platform_enabled_explicit(&mut root, "ntfy");
-    Some((root, env_sources))
-}
-
-fn load_managed_config_overlay_with_sources(
-) -> Option<(serde_json::Value, std::collections::HashMap<String, String>)> {
-    let (yaml, env_sources) = load_managed_config_yaml_value()?;
-    match serde_json::to_value(yaml) {
-        Ok(value) => Some((value, env_sources)),
-        Err(err) => {
-            tracing::warn!("managed scope: failed to convert config overlay: {err}");
-            None
-        }
+/// Read the named file directly, even when runtime settings ignore the user layer.
+fn read_config_document(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("Failed to read {}: {err}", path.display())),
     }
 }
 
-fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
-    load_managed_config_overlay_with_sources().map(|(value, _)| value)
-}
-
-/// The user's `config.yaml` as JSON: `None` when it is absent or holds a document that is not a
-/// mapping (read as empty, with a warning), an empty mapping when it is blank. A file that exists
-/// but cannot be read or parsed is an error naming it.
-fn try_read_config_yaml_as_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("Failed to read {}: {err}", path.display())),
-    };
-    if contents.trim().is_empty() {
-        return Ok(Some(serde_json::json!({})));
-    }
-    match serde_yaml::from_str::<serde_json::Value>(&contents) {
-        Ok(value) if value.is_object() => Ok(Some(value)),
-        Ok(_) => {
-            tracing::warn!("Ignoring non-mapping config at {}", path.display());
-            Ok(None)
+/// Parsing a YAML mapping here also detects duplicate keys. Blank and
+/// comment-only documents, like explicit nulls, have no settings.
+fn config_mapping(path: &Path, text: &str) -> Result<Option<serde_yaml::Mapping>, String> {
+    match serde_yaml::from_str(text) {
+        Ok(serde_yaml::Value::Mapping(map)) => {
+            // YAML distinguishes e.g. 16 from '16'. The runtime reads both
+            // as the same string key, so check that view before a value is lost.
+            serde_yaml::from_str::<crate::managed_policy::schema::NoDupJson>(text)
+                .map_err(|err| format!("Failed to parse {}: {err}", path.display()))?;
+            Ok(Some(map))
         }
+        Ok(serde_yaml::Value::Null) => Ok(None),
+        Ok(_) => Err(format!(
+            "Failed to parse {}: expected a YAML mapping",
+            path.display()
+        )),
         Err(err) => Err(format!("Failed to parse {}: {err}", path.display())),
     }
 }
 
-fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
-    try_read_config_yaml_as_json(path).unwrap_or_else(|err| {
-        tracing::warn!("{err}");
+type ManagedOverlay = (serde_json::Value, std::collections::HashMap<String, String>);
+
+fn try_load_managed_config_overlay() -> Result<Option<ManagedOverlay>, String> {
+    let Some(dir) = managed_scope_dir() else {
+        return Ok(None);
+    };
+    let path = dir.join("config.yaml");
+    let Some((_, original)) = read_config_views(&path)? else {
+        return Ok(None);
+    };
+    // Normalise values without turning distinct spellings such as 0x10 and
+    // '16' into a single managed setting.
+    let mut root = serde_yaml::to_value(original)
+        .map_err(|err| format!("Failed to convert {}: {err}", path.display()))?;
+    let env_sources = collect_normalized_provider_api_key_env_sources(&root);
+    expand_env_vars_in_yaml(&mut root);
+    if let serde_yaml::Value::Mapping(ref mut map) = root {
+        crate::python_yaml_compat::normalize_config_yaml_root(map);
+    }
+    mark_platform_enabled_explicit(&mut root, "slack");
+    mark_platform_enabled_explicit(&mut root, "ntfy");
+    let value = serde_json::to_value(root)
+        .map_err(|err| format!("Failed to convert {}: {err}", path.display()))?;
+    Ok(Some((value, env_sources)))
+}
+
+fn load_managed_config_overlay_with_sources() -> Option<ManagedOverlay> {
+    try_load_managed_config_overlay().unwrap_or_else(|err| {
+        tracing::warn!("managed scope: {err}");
         None
     })
+}
+
+// The runtime reads keys as written. Converting parsed YAML to JSON instead
+// could fold two differently spelt keys such as 0x10 and '16' into one.
+fn config_json(path: &Path, text: &str) -> Result<serde_json::Value, String> {
+    serde_yaml::from_str(text).map_err(|err| format!("Failed to parse {}: {err}", path.display()))
+}
+
+fn user_config_layer(path: &Path) -> Result<Option<serde_json::Value>, String> {
+    if user_config_ignored() {
+        return Ok(None);
+    }
+    Ok(read_config_views(path)?.map(|(_, value)| value))
+}
+
+/// Validate both views against the same bytes. The raw mapping retains
+/// templates for edits and the runtime view retains the original key names.
+fn read_config_views(
+    path: &Path,
+) -> Result<Option<(serde_yaml::Mapping, serde_json::Value)>, String> {
+    let Some(text) = read_config_document(path)? else {
+        return Ok(None);
+    };
+    parse_config_views(path, &text)
+}
+
+fn parse_config_views(
+    path: &Path,
+    text: &str,
+) -> Result<Option<(serde_yaml::Mapping, serde_json::Value)>, String> {
+    let Some(map) = config_mapping(path, text)? else {
+        return Ok(None);
+    };
+    Ok(Some((map, config_json(path, text)?)))
 }
 
 /// Load raw user config plus managed-scope overlay for standalone runtime readers.
@@ -1608,33 +1713,32 @@ fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
 /// narrow subsystems can keep reading upstream-compatible keys that the typed
 /// config model does not own, while still honoring administrator-pinned leaves.
 pub fn load_effective_config_yaml_value(path: &Path) -> Option<serde_json::Value> {
-    let user = if user_config_ignored() {
+    let user = user_config_layer(path).unwrap_or_else(|err| {
+        tracing::warn!("{err}");
         None
-    } else {
-        read_config_yaml_as_json(path)
-    };
-    with_managed_overlay(user)
+    });
+    with_managed_overlay(user, load_managed_config_overlay_with_sources())
 }
 
-/// [`load_effective_config_yaml_value`] for a reader that keeps its own last good settings: a
-/// `config.yaml` that exists but cannot be read or parsed is an error, not an empty user layer.
+/// [`load_effective_config_yaml_value`] for a reader that keeps its last good settings.
+/// A broken user or managed file must not replace the last successful read.
 pub fn try_load_effective_config_yaml_value(
     path: &Path,
 ) -> Result<Option<serde_json::Value>, String> {
-    let user = if user_config_ignored() {
-        None
-    } else {
-        try_read_config_yaml_as_json(path)?
-    };
-    Ok(with_managed_overlay(user))
+    Ok(with_managed_overlay(
+        user_config_layer(path)?,
+        try_load_managed_config_overlay()?,
+    ))
 }
 
-fn with_managed_overlay(user: Option<serde_json::Value>) -> Option<serde_json::Value> {
+fn with_managed_overlay(
+    user: Option<serde_json::Value>,
+    managed: Option<ManagedOverlay>,
+) -> Option<serde_json::Value> {
     let mut base = user.unwrap_or_else(|| serde_json::json!({}));
     let had_user = base.as_object().is_some_and(|obj| !obj.is_empty());
 
-    let managed = load_managed_config_overlay_json();
-    if let Some(overlay) = &managed {
+    if let Some((overlay, _)) = &managed {
         merge_managed_overlay(&mut base, overlay);
     }
 
@@ -1845,7 +1949,11 @@ fn user_model_under_managed_provider(
 /// Skips a configuration file that failed to load, as
 /// [`skip_unloadable_config`] decides.
 fn skip_unloadable_config_file(path: &Path, err: ConfigError) -> Result<(), ConfigError> {
-    let root = read_config_yaml_as_json(path);
+    // Even if duplicate settings prevent a strict read, a named non-local
+    // terminal backend must still prevent falling back to local execution.
+    let root = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_yaml::from_str(&text).ok());
     skip_unloadable_config(&path.display().to_string(), root.as_ref(), &err)
 }
 
@@ -2326,6 +2434,12 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
 }
 
 include!("loader/user_config_patch.rs");
+
+mod config_path;
+mod config_update;
+pub use config_update::{persist_model_selection, UserConfigEdit};
+mod record;
+pub use record::create_new_owner_only_text;
 
 include!("loader/config_write.rs");
 

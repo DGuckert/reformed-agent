@@ -175,6 +175,21 @@ fn env_truthy(key: &str) -> bool {
         .unwrap_or(false)
 }
 
+// These commands run before the one-shot branch, so -z does not turn them into queries.
+fn runs_before_oneshot(command: &CliCommand) -> bool {
+    matches!(
+        command,
+        CliCommand::ImportHermesSessions(_)
+            | CliCommand::Audit(_)
+            | CliCommand::Migrate(_)
+            | CliCommand::ImportAgent(_)
+            | CliCommand::Bench(_)
+            | CliCommand::SloRollback(_)
+            | CliCommand::SessionEval(_)
+            | CliCommand::Policy(_)
+    )
+}
+
 fn oneshot_should_use_app_runtime(query: &str) -> bool {
     !query_is_local_slash_command(query)
         && (env_truthy("HERMES_ONESHOT_APP_RUNTIME") || env_truthy("HERMES_QUORUM_AUTO_ARM"))

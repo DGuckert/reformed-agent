@@ -13,6 +13,7 @@ use crate::chat::{
 use crate::client::{self, Client, Notification};
 use crate::session_controls::{SessionDefaultsPatch, SessionDefaultsReply};
 
+use super::recovery::Found;
 use super::BridgeState;
 
 pub(super) type OnLost = Arc<dyn Fn(u64) + Send + Sync>;
@@ -24,6 +25,52 @@ pub(super) struct Dispatcher {
     pub(super) client: Arc<Mutex<Option<Client>>>,
     pub(super) wake: Arc<dyn Fn() + Send + Sync>,
     pub(super) waiters: Waiters,
+}
+
+enum Open {
+    Created(String, Option<super::recovery::Record>),
+    Resumed(Box<super::recovery::Recovery>),
+}
+
+impl BridgeState {
+    fn finish_open(
+        &mut self,
+        opened: Result<Open, String>,
+        run: u64,
+        epoch: String,
+        request: &str,
+    ) -> Option<ChatEffect> {
+        match opened {
+            Ok(Open::Resumed(saved)) => {
+                self.record = saved.apply(&mut self.chat, run, &epoch, request);
+            }
+            Ok(Open::Created(id, lost)) => {
+                self.chat.on_session_created(run, &epoch, request, Ok(id));
+                // With no record, a handle kept from before was retired elsewhere.
+                self.hold_unresumable(lost);
+            }
+            Err(reason) => {
+                self.chat
+                    .on_session_created(run, &epoch, request, Err(reason));
+                return None;
+            }
+        }
+        let SessionLifecycle::Ready { session_id, .. } = self.chat.lifecycle() else {
+            return None;
+        };
+        let session_id = session_id.clone();
+        // A completion can arrive between taking the snapshot and applying it.
+        Some(
+            if matches!(
+                self.chat.submit_state(),
+                crate::chat::SubmitState::Streaming { .. }
+            ) {
+                self.chat.begin_replay(run, session_id, epoch)
+            } else {
+                ChatEffect::LoadSessionDefaults { run, session_id }
+            },
+        )
+    }
 }
 
 impl Dispatcher {
@@ -81,30 +128,37 @@ impl Dispatcher {
         request_id: String,
     ) -> JoinHandle<()> {
         let dispatcher = self.clone();
-        let reply = client.request::<CreateReply>(
-            "session.create",
-            json!({"request_id": request_id, "source": "gui"}),
-        );
+        let recovery_path = self.state.lock().unwrap().recovery_path.clone();
         std::thread::Builder::new()
             .name("desktop-create".into())
             .spawn(move || {
-                let res = reply
-                    .wait()
-                    .map(|r| r.session_id)
-                    .map_err(|e| e.to_string());
-                let ready_session = {
+                let recovery = recovery_path.map_or(Ok(Found::New(None)), |path| {
+                    super::recovery::Recovery::fetch(path, &client)
+                });
+                let opened = match recovery {
+                    Ok(Found::Resume(saved)) => Ok(Open::Resumed(saved)),
+                    Ok(Found::New(lost)) => client
+                        .request::<CreateReply>(
+                            "session.create",
+                            json!({"request_id": request_id, "source": "gui"}),
+                        )
+                        .wait()
+                        .map(|r| Open::Created(r.session_id, lost))
+                        .map_err(|e| e.to_string()),
+                    Err(reason) => Err(reason.to_owned()),
+                };
+                let next = {
                     let mut guard = dispatcher.state.lock().unwrap();
-                    if guard.shutting_down || guard.active_run != run {
+                    if guard.shutting_down
+                        || guard.active_run != run
+                        || !guard.chat.owns_open(run, &epoch, &request_id)
+                    {
                         return;
                     }
-                    guard.chat.on_session_created(run, &epoch, &request_id, res);
-                    match guard.chat.lifecycle() {
-                        SessionLifecycle::Ready { session_id, .. } => Some(session_id.clone()),
-                        _ => None,
-                    }
+                    guard.finish_open(opened, run, epoch, &request_id)
                 };
-                if let Some(session_id) = ready_session {
-                    dispatcher.dispatch(ChatEffect::LoadSessionDefaults { run, session_id });
+                if let Some(effect) = next {
+                    dispatcher.dispatch(effect);
                 }
                 (dispatcher.wake)();
             })
@@ -404,7 +458,10 @@ pub(super) fn to_chat_event(run: u64, n: &Notification) -> GatewayEvent {
                 .as_str()
                 .unwrap_or("complete")
                 .to_owned(),
-            error: n.payload["error"].as_str().map(str::to_owned),
+            error: n.payload["error"]
+                .as_str()
+                .or_else(|| (n.payload["reply_saved"] == false).then_some("reply_not_saved"))
+                .map(str::to_owned),
         },
         _ => GatewayEventKind::Other,
     };
@@ -424,45 +481,4 @@ pub(super) fn random_prefix() -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bridge::{BridgeState, Status};
-    use crate::client::{Client, Options};
-
-    #[test]
-    fn extract_model_options_handles_missing_providers_and_missing_models() {
-        assert!(extract_model_options(&json!({})).is_empty());
-        assert_eq!(
-            extract_model_options(&json!({
-                "providers": [
-                    { "slug": "openai" },
-                    { "slug": "", "models": ["raw-model"] }
-                ]
-            })),
-            vec!["raw-model"]
-        );
-    }
-
-    #[test]
-    fn defaults_update_waiter_exits_quietly_when_shutting_down() {
-        let state = Arc::new(Mutex::new(BridgeState::new(Status::Starting, 4)));
-        state.lock().unwrap().shutting_down = true;
-        let dispatcher = Dispatcher {
-            state,
-            client: Arc::new(Mutex::new(None)),
-            wake: Arc::new(|| {}),
-            waiters: Arc::new(Mutex::new(Vec::new())),
-        };
-        let (client, _events) = Client::with_options(Options::default(), || {});
-        dispatcher
-            .spawn_update_defaults(
-                client,
-                1,
-                "s-1".into(),
-                0,
-                SessionDefaultsPatch::set_effort(None),
-            )
-            .join()
-            .unwrap();
-    }
-}
+mod tests;

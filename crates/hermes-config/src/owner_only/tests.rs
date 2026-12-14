@@ -72,6 +72,19 @@ fn a_volume_without_acls_is_refused() {
 }
 
 #[test]
+fn a_profile_on_a_volume_without_acls_stays_a_plain_file() {
+    let path = Path::new(r"C:\fixture\config.yaml");
+    assert!(windows::plain_without_acls(windows::acls_kept(path, Ok(0))).is_ok());
+    let unreadable = windows::acls_kept(path, Err(io::Error::from_raw_os_error(5)));
+    assert!(windows::plain_without_acls(unreadable).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let created = dir.path().join("config.yaml");
+    drop(create_new_or_plain(&created).unwrap());
+    assert_owner_only(&created);
+}
+
+#[test]
 fn wide_rejects_embedded_nul() {
     use std::os::windows::ffi::OsStringExt as _;
     let bad = std::path::PathBuf::from(std::ffi::OsString::from_wide(&[

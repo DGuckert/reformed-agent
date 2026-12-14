@@ -1,46 +1,7 @@
 type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
-/// `reformed gateway ensure`: print the verdict for the home's local desktop runtime, starting a
-/// detached `gateway run` when none answers, and exit with upstream's code for it.
-fn run_gateway_ensure(timeout: &str) -> ! {
-    const INVALID: &str =
-        r#"{"endpoint":null,"reason_code":"invalid_invocation","state":"inaccessible"}"#;
-    let timeout = timeout
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok());
-    let (line, code) = match timeout {
-        Some(timeout) => ensure_verdict(timeout),
-        None => (INVALID.to_string(), 2),
-    };
-    println!("{line}");
-    let _ = std::io::Write::flush(&mut std::io::stdout());
-    std::process::exit(code)
-}
-
-#[cfg(unix)]
-fn ensure_verdict(timeout: std::time::Duration) -> (String, i32) {
-    let home = hermes_config::hermes_home();
-    let mut command = std::process::Command::new(
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("reformed")),
-    );
-    command
-        .args(["gateway", "run", "--quiet"])
-        .env("HERMES_HOME", &home);
-    let verdict = hermes_desktop_gateway::local::ensure(&home, timeout, command);
-    (verdict.to_json(), verdict.exit_code())
-}
-
-/// Upstream reaches its Windows gateway over a named pipe with SID checks, not ported here.
-#[cfg(not(unix))]
-fn ensure_verdict(_timeout: std::time::Duration) -> (String, i32) {
-    (
-        r#"{"client_code_sha":null,"detail":"the local desktop gateway runs on Linux and macOS only","endpoint":null,"reason_code":"unsupported_platform","state":"inaccessible"}"#.to_string(),
-        7,
-    )
-}
+include!("gateway_command/desktop.rs");
 
 /// Ctrl+C, or on Unix the SIGTERM `reformed gateway stop` sends. Listening starts on the call, not
 /// when the future is first polled, so a signal sent as soon as the run reports ready is not met
@@ -137,29 +98,10 @@ async fn run_gateway(
                 println!("Gateway service restarted.");
                 return Ok(());
             }
-            let pid_path = gateway_pid_path_for_cli(&cli);
-            let home = hermes_state_root(&cli);
-            let signalled =
-                read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
-            if let Some(pid) = signalled {
-                let _ = gateway_pid_terminate(pid);
-                cleanup_stale_gateway_metadata(&pid_path);
-                println!("Stopped existing gateway process {}.", pid);
-            }
-            // The old owner holds the home until it has shut down, and a run without the lock
-            // lives until then; give it time to finish. A lock that cannot be used is not waited
-            // on for its own sake: the run names the refusal.
-            #[cfg(unix)]
-            {
-                use hermes_desktop_gateway::local::{lock_holder, LockHolder};
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                while (matches!(lock_holder(&home), Ok(LockHolder::Held(_)))
-                    || signalled.is_some_and(gateway_pid_is_alive))
-                    && std::time::Instant::now() < deadline
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            }
+            #[cfg(windows)]
+            stop_windows_gateway(&hermes_state_root(&cli)).await?;
+            #[cfg(not(windows))]
+            stop_gateway_for_restart(&cli).await;
             return Box::pin(run_gateway(
                 cli,
                 Some("run".to_string()),
@@ -219,34 +161,10 @@ async fn run_gateway(
                 return Err(AgentError::Config(msg));
             }
 
-            // The runtime Hermes Desktop's local mode attaches to (`reformed gateway ensure`), claimed
-            // here and served once the pid file is written. A failed claim stops the run, as
-            // upstream's does, so 2 runs never share a home, and comes before the stale-pid
-            // clean-up, so a run that cannot own the home never removes the owner's pid file. A
-            // home too deep for a socket path runs without it, as before.
-            #[cfg(unix)]
-            let mut desktop = {
-                let home = hermes_state_root(&cli);
-                if hermes_desktop_gateway::local::control_socket_fits(&home) {
-                    let claim = hermes_desktop_gateway::local::claim(&home)
-                        .map_err(|e| AgentError::Config(format!("Desktop local runtime: {e}")))?;
-                    if claim.is_none() {
-                        eprintln!(
-                            "Desktop local mode is off: {}/gateway.lock cannot be used safely.",
-                            home.display()
-                        );
-                    }
-                    claim
-                } else {
-                    eprintln!(
-                        "Desktop local mode is off: the control socket path under {} is too long for a Unix socket.",
-                        home.display()
-                    );
-                    None
-                }
-            };
-
+            #[cfg(any(unix, windows))]
+            let mut desktop = claim_desktop_runtime(&hermes_state_root(&cli))?;
             let pid_path = gateway_pid_path_for_cli(&cli);
+            #[cfg(not(windows))]
             if let Some(pid) = read_gateway_pid(&pid_path) {
                 if gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
                     println!(
@@ -418,7 +336,7 @@ async fn run_gateway(
             let own_pid = std::process::id();
             write_gateway_pid(&pid_path, own_pid)?;
             // Ready for the desktop only now, so `gateway stop` can stop what ensure reports.
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if let Some(runtime) = desktop.as_mut() {
                 let chat = hermes_desktop_gateway::Chat::new(config.clone());
                 handle_desktop_runtime_serve_result(runtime.serve(chat), &pid_path).await?;
@@ -440,11 +358,19 @@ async fn run_gateway(
             });
             println!("Gateway runtime initialized with context-aware model/provider routing.");
             println!("Gateway is ready. Press Ctrl+C to stop.");
+            #[cfg(windows)]
+            let shutdown = shutdown.map(|signal| async {
+                let stop = desktop.as_ref().map(|runtime| runtime.stop_requested());
+                tokio::select! {
+                    () = signal => {},
+                    Some(()) = futures::future::OptionFuture::from(stop) => {},
+                }
+            });
             let stopping = await_gateway_shutdown(shutdown).await;
             // Withdraw local mode before the slower shutdown below, whilst keeping the home
             // claimed until exit: the pid file goes next, and ensure must not report ready an
             // owner that `gateway stop` can no longer find.
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if let Some(runtime) = desktop.as_mut() {
                 runtime.stop_serving();
             }
@@ -462,7 +388,7 @@ async fn run_gateway(
             session_browsers.close_all().await;
             let drained_releases = browser_releases.drain().await;
             let _ = tokio::fs::remove_file(&pid_path).await;
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             drop(desktop);
             stopping?;
             stopped_adapters?;
@@ -471,6 +397,9 @@ async fn run_gateway(
                 .map_err(|err| AgentError::Io(format!("Gateway browser cleanup failed: {err}")))?;
             println!("Gateway stopped.");
         }
+        #[cfg(windows)]
+        Some("status") => windows_gateway_status(&hermes_state_root(&cli))?,
+        #[cfg(not(windows))]
         Some("status") => {
             #[cfg(target_os = "macos")]
             if let Some(service_state) = gateway_service_status()? {
@@ -505,6 +434,9 @@ async fn run_gateway(
                 }
             }
         }
+        #[cfg(windows)]
+        Some("stop") => stop_windows_gateway(&hermes_state_root(&cli)).await?,
+        #[cfg(not(windows))]
         Some("stop") => {
             #[cfg(target_os = "macos")]
             if try_stop_gateway_service()? {
@@ -552,16 +484,30 @@ fn log_recovered_pending_replies(recovered: usize) {
     }
 }
 
-#[cfg(unix)]
-async fn handle_desktop_runtime_serve_result<E: std::fmt::Display>(
-    result: Result<(), E>,
-    pid_path: &Path,
-) -> Result<(), AgentError> {
-    if let Err(e) = result {
-        let _ = tokio::fs::remove_file(pid_path).await;
-        return Err(AgentError::Config(format!("Desktop local runtime: {e}")));
+#[cfg(not(windows))]
+async fn stop_gateway_for_restart(cli: &Cli) {
+    let pid_path = gateway_pid_path_for_cli(cli);
+    let home = hermes_state_root(cli);
+    let signalled = read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
+    if let Some(pid) = signalled {
+        let _ = gateway_pid_terminate(pid);
+        cleanup_stale_gateway_metadata(&pid_path);
+        println!("Stopped existing gateway process {}.", pid);
     }
-    Ok(())
+    // The old owner holds the home until it has shut down, and a run without the lock
+    // lives until then; give it time to finish. A lock that cannot be used is not waited
+    // on for its own sake: the run names the refusal.
+    #[cfg(unix)]
+    {
+        use hermes_desktop_gateway::local::{lock_holder, LockHolder};
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while (matches!(lock_holder(&home), Ok(LockHolder::Held(_)))
+            || signalled.is_some_and(gateway_pid_is_alive))
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
 }
 
 async fn await_gateway_shutdown<F: std::future::Future<Output = ()>>(
@@ -576,6 +522,7 @@ async fn await_gateway_shutdown<F: std::future::Future<Output = ()>>(
     }
 }
 
+#[cfg(any(not(windows), test))]
 fn finish_gateway_pid_terminate(pid: u32, pid_path: &Path, result: std::io::Result<()>) {
     match result {
         Ok(()) => {
@@ -933,7 +880,7 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!("Gateway setup wizard");
     println!("--------------------");
     let cfg_path = hermes_state_root(cli).join("config.yaml");
-    let mut disk =
+    let disk =
         load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
     let platform_catalog: &[(&str, &str)] = &[
         ("weixin", "Weixin"),
@@ -1008,24 +955,30 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         return Ok(());
     }
 
+    // Login writes its own settings. Finish those writes before taking the
+    // snapshot so a later login cannot discard earlier platform edits.
+    for key in &selected {
+        if matches!(key.as_str(), "weixin" | "telegram") {
+            run_auth(
+                cli.clone(),
+                Some("login".to_string()),
+                Some(key.clone()),
+                None,
+                None,
+                None,
+                None,
+                key == "weixin",
+            )
+            .await?;
+        }
+    }
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
+        .map_err(|e| AgentError::Config(e.to_string()))?;
     for key in selected {
         println!();
         println!("Configuring {}...", key);
         match key.as_str() {
             "weixin" => {
-                run_auth(
-                    cli.clone(),
-                    Some("login".to_string()),
-                    Some("weixin".to_string()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    true,
-                )
-                .await?;
-                disk = load_user_config_file(&cfg_path)
-                    .map_err(|e| AgentError::Config(e.to_string()))?;
                 let wx = disk
                     .platforms
                     .entry("weixin".to_string())
@@ -1101,19 +1054,6 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
                 }
             }
             "telegram" => {
-                run_auth(
-                    cli.clone(),
-                    Some("login".to_string()),
-                    Some("telegram".to_string()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                )
-                .await?;
-                disk = load_user_config_file(&cfg_path)
-                    .map_err(|e| AgentError::Config(e.to_string()))?;
                 let tg = disk
                     .platforms
                     .entry("telegram".to_string())
@@ -1138,7 +1078,7 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     }
 
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-    save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     println!();
     println!("Gateway setup complete.");
@@ -1821,7 +1761,7 @@ mod gateway_command_cov_tests {
         finish_gateway_pid_terminate(12345, &pid_path, Err(std::io::Error::other("EPERM")));
         assert!(pid_path.exists());
 
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             handle_desktop_runtime_serve_result::<&str>(Ok(()), &pid_path)
                 .await
@@ -1836,4 +1776,60 @@ mod gateway_command_cov_tests {
             assert!(!pid_path.exists());
         }
     }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn ensure_starts_no_gateway_when_its_streams_stay_attached() {
+        let (line, code) = ensure_verdict_after(
+            Err(std::io::Error::other("stream busy")),
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(code, 7);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({
+                "client_code_sha": null, "detail": "stream busy", "endpoint": null,
+                "reason_code": "runtime_start_failed", "state": "inaccessible"
+            })
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn absent_streams_are_skipped_and_an_unusable_one_is_reported() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+
+        let absent = std::ptr::null_mut();
+        stop_inheriting([absent, INVALID_HANDLE_VALUE, absent]).unwrap();
+        let file = tempfile::tempfile().unwrap();
+        stop_inheriting([file.as_raw_handle(), absent, absent]).unwrap();
+        // The low 2 bits of a handle are tags, so this value names no object.
+        let unusable = std::ptr::without_provenance_mut(1);
+        assert!(stop_inheriting([absent, absent, unusable]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn windows_local_mode_off_only_where_no_control_pipe_can_exist() {
+        // A share is refused from its path alone, before any access.
+        let share = Path::new(r"\\localhost\share\agent");
+        assert!(claim_desktop_runtime(share).unwrap().is_none());
+        windows_gateway_status(share).unwrap();
+        stop_windows_gateway(share).await.unwrap();
+        // A held pipe name refuses a second run, whoever holds it.
+        let dir = tempfile::tempdir().unwrap();
+        windows_gateway_status(dir.path()).unwrap();
+        let _held = claim_desktop_runtime(dir.path()).unwrap().expect("held");
+        let err = claim_desktop_runtime(dir.path()).err().expect("refused");
+        assert!(
+            matches!(&err, AgentError::Config(msg) if msg.starts_with("Desktop local runtime: ")),
+            "{err:?}"
+        );
+        // A home that is not a directory is an error, not a quiet fallback.
+        let file = dir.path().join("not-a-profile");
+        std::fs::write(&file, b"untouched").unwrap();
+        assert!(claim_desktop_runtime(&file).is_err());
+    }
+
 }

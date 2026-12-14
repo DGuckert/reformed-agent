@@ -70,6 +70,10 @@ const COLUMNS: &str = "SELECT admission_id, session_id, input_id, canonical, seq
 pub(super) const KEEP_SECONDS: i64 = 7 * 24 * 60 * 60;
 pub(super) const KEEP_RECEIPTS: i64 = 1024;
 
+/// A completed model call whose transcript did not commit. Never store the
+/// storage error or the reply itself in the admission journal.
+pub(super) const UNSAVED_REPLY: &str = "reply_not_saved";
+
 /// Drops settled rows past [`KEEP_SECONDS`] (`?1`) at time `?3`, or beyond [`KEEP_RECEIPTS`]
 /// (`?2`).
 const PRUNE: &str = "DELETE FROM desktop_admissions
@@ -144,7 +148,7 @@ pub(super) struct Row {
     pub(super) reasoning_effort: Option<String>,
     /// The session settings revision captured at prompt admission.
     pub(super) settings_revision: u64,
-    /// Why a prompt settled at start-up was not run.
+    /// A reason for a failed admission or a completed but unsaved reply.
     pub(super) error: Option<String>,
     /// The highest generation recorded for its session in any state, settled ones included.
     pub(super) highest: u64,
@@ -456,6 +460,7 @@ impl Admissions {
         receipt: &str,
         status: &str,
         generation: Option<u64>,
+        reason: Option<&str>,
     ) -> Result<(), String> {
         let settled = status != "started";
         let changed = self.with(|db| {
@@ -467,7 +472,7 @@ impl Admissions {
                     generation.map(|g| g as i64),
                     (self.now)(),
                     settled,
-                    None::<String>
+                    reason
                 ],
             )
         })?;

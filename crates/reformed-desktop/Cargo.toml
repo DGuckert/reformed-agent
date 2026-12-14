@@ -61,4 +61,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 axum = "0.8"
 egui_kittest = { version = "0.38", features = ["eframe"] }
 hermes-desktop-gateway = { workspace = true }
+rusqlite = { workspace = true }
 tempfile = "3"
