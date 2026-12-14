@@ -115,7 +115,9 @@ pub(super) async fn run_tree(
         .map(|stderr| tokio::spawn(drain_capped(stderr, log_file, MAX_LOG_BYTES)));
     let outcome = wait_with_tree(&mut child, tree, name, limit).await;
     if let Some(task) = drainer {
-        let _ = task.await;
+        let abort = task.abort_handle();
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        abort.abort();
     }
     outcome
 }
@@ -126,21 +128,21 @@ async fn wait_with_tree(
     name: std::path::Display<'_>,
     limit: Duration,
 ) -> Result<ExitStatus, String> {
-    let mut guard = TreeGuard(Some(tree));
-    match tokio::time::timeout(limit, child.wait()).await {
-        Ok(status) => {
-            guard.0 = None;
-            status.map_err(|e| format!("could not wait for {name} ({e})"))
-        }
+    let guard = TreeGuard(Some(tree));
+    let outcome = match tokio::time::timeout(limit, child.wait()).await {
+        Ok(status) => status.map_err(|e| format!("could not wait for {name} ({e})")),
         Err(_) => {
             drop(guard);
             let _ = child.wait().await;
-            Err(format!(
+            return Err(format!(
                 "{name} did not finish within {} s and was stopped with everything it started",
                 limit.as_secs_f64()
-            ))
+            ));
         }
-    }
+    };
+    // Always terminate any surviving descendants so none can keep stderr open after exit.
+    drop(guard);
+    outcome
 }
 
 fn ffmpeg_args(audio: &Path, wav: &Path) -> Vec<OsString> {

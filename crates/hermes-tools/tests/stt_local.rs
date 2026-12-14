@@ -353,22 +353,33 @@ async fn other_audio_is_converted_by_ffmpeg_first() {
 
     let ffmpeg = f.recorded(&f.bin_dir, "ffmpeg-args.txt");
     assert_eq!(
-        ffmpeg[..4],
+        ffmpeg[..6],
         [
             "-nostdin".to_string(),
             "-y".into(),
+            "-protocol_whitelist".into(),
+            "file".into(),
             "-i".into(),
             ogg.display().to_string()
         ]
     );
     assert_eq!(
-        ffmpeg[4..10],
-        ["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"]
+        ffmpeg[6..14],
+        [
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            "-fs",
+            "134217728"
+        ]
     );
-    assert!(ffmpeg[10].ends_with("input.wav"));
+    assert!(ffmpeg[14].ends_with("input.wav"));
     assert_eq!(f.recorded(&f.bin_dir, "ffmpeg-env.txt"), ["PATH"]);
     let args = f.recorded(&f.runtime_dir, "whisper-cli-args.txt");
-    assert_eq!(args[3], ffmpeg[10]);
+    assert_eq!(args[3], ffmpeg[14]);
 
     std::fs::write(f.bin_dir.join("ffmpeg-mode.txt"), "fail").unwrap();
     std::fs::remove_file(f.runtime_dir.join("whisper-cli-args.txt")).unwrap();
