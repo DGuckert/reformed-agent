@@ -272,19 +272,60 @@ impl ReadOnlyGit {
         self.0.arg(read.name()).args(read.guards());
         self.0
     }
+}
 
-    /// `git <subcommand>` for a caller that changes the repository on
-    /// purpose, as `/worktree` adds and removes worktrees and deletes their
-    /// branches. Hooks are off too, since a checkout or a ref update runs
-    /// them. The caller's arguments decide what is written.
-    pub fn write(self, subcommand: &str) -> Command {
+/// The git that `/worktree` uses to add and remove worktrees and delete
+/// their branches: a [`read_only_git`] command, so filters stay off, with
+/// hooks off too, since a checkout or a ref update runs them. It runs only
+/// the operations in [`WorktreeOp`], and takes no other argument.
+#[must_use]
+#[derive(Debug)]
+pub struct WorktreeGit(Command);
+
+/// What a [`WorktreeGit`] runs. None forces: git refuses to remove a dirty or
+/// locked tree, or to delete an unmerged branch.
+#[derive(Clone, Copy, Debug)]
+pub enum WorktreeOp<'a> {
+    /// `worktree add -b <branch> -- <path> HEAD`.
+    Add { branch: &'a str, path: &'a Path },
+    /// `worktree list`, or `worktree list --porcelain`.
+    List { porcelain: bool },
+    /// `worktree remove -- <path>`.
+    Remove(&'a Path),
+    /// `branch -d -- <branch>`.
+    DeleteBranch(&'a str),
+}
+
+/// [`WorktreeGit`] for the repository at `root`; `None` as for
+/// [`read_only_git`].
+pub fn worktree_git(root: &Path) -> Option<WorktreeGit> {
+    read_only_git(root).map(WorktreeGit::new)
+}
+
+impl WorktreeGit {
+    fn new(git: ReadOnlyGit) -> Self {
         #[cfg(windows)]
         const NO_HOOKS: &str = "NUL";
         #[cfg(not(windows))]
         const NO_HOOKS: &str = "/dev/null";
-        let mut cmd = self.config("core.hooksPath", NO_HOOKS).0;
-        cmd.arg(subcommand);
-        cmd
+        WorktreeGit(git.config("core.hooksPath", NO_HOOKS).0)
+    }
+
+    /// Runs `op`, as [`output_within_timeout`] does.
+    pub fn output(mut self, op: WorktreeOp, timeout: Duration) -> Option<Output> {
+        let cmd = &mut self.0;
+        match op {
+            WorktreeOp::Add { branch, path } => cmd
+                .args(["worktree", "add", "-b", branch, "--"])
+                .arg(path)
+                .arg("HEAD"),
+            WorktreeOp::List { porcelain } => cmd
+                .args(["worktree", "list"])
+                .args(porcelain.then_some("--porcelain")),
+            WorktreeOp::Remove(path) => cmd.args(["worktree", "remove", "--"]).arg(path),
+            WorktreeOp::DeleteBranch(branch) => cmd.args(["branch", "-d", "--", branch]),
+        };
+        output_within_timeout(cmd, timeout)
     }
 }
 

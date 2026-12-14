@@ -464,49 +464,81 @@ fn an_include_named_many_times_is_listed_once() {
     assert_eq!(listings, 3, "{listings} listings: {calls}");
 }
 
-/// A worktree checkout runs `post-checkout` from the hooks folder the
-/// repository names; a write command must not.
+/// `worktree add` runs `post-checkout` and `reference-transaction` from the
+/// hooks folder the repository names and checks files out through its smudge
+/// filter, and `branch -d` runs `reference-transaction`; a [`WorktreeGit`]
+/// runs none of them, and git still refuses to remove a dirty tree.
 #[cfg(unix)]
 #[test]
-fn a_write_command_runs_no_repository_hook() {
+fn a_worktree_git_runs_no_hook_or_filter_and_never_forces() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     new_repo(&repo);
-    git(
-        &repo,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "i",
-        ],
-    );
-    let marker = tmp.path().join("hook-ran");
+    std::fs::write(repo.join(".gitattributes"), "f.txt filter=x\n").unwrap();
+    std::fs::write(repo.join("f.txt"), "data\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    let commit = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "-m",
+        "i",
+    ];
+    git(&repo, &commit);
+    let log = tmp.path().join("ran");
     let hooks = repo.join("hooks");
     std::fs::create_dir(&hooks).unwrap();
-    let hook = hooks.join("post-checkout");
-    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = |path: &Path, body: &str| {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    for hook in ["post-checkout", "reference-transaction"] {
+        script(
+            &hooks.join(hook),
+            &format!("echo {hook} >> '{}'", log.display()),
+        );
+    }
+    let filter = tmp.path().join("filter");
+    script(&filter, &format!("echo filter >> '{}'\ncat", log.display()));
     git(&repo, &["config", "core.hooksPath", "hooks"]);
+    for key in ["filter.x.smudge", "filter.x.clean"] {
+        git(&repo, &["config", key, filter.to_str().unwrap()]);
+    }
+    git(&repo, &["config", "filter.x.required", "true"]);
+    let run = |op: WorktreeOp| {
+        let git = workspace_git(&repo, LazyFetchGuard::NoPromisorRemote).unwrap();
+        WorktreeGit::new(git)
+            .output(op, Duration::from_secs(30))
+            .unwrap()
+            .status
+            .success()
+    };
+    let side = tmp.path().join("side");
 
-    let status = workspace_git(&repo, LazyFetchGuard::NoPromisorRemote)
-        .unwrap()
-        .write("worktree")
-        .args(["add", "-q", "-b", "side"])
-        .arg(tmp.path().join("side"))
-        .status()
-        .unwrap();
+    let path = &side;
+    assert!(run(WorktreeOp::Add {
+        branch: "side",
+        path
+    }));
+    assert_eq!(
+        std::fs::read_to_string(side.join("f.txt")).unwrap(),
+        "data\n"
+    );
+    std::fs::write(side.join("new.txt"), "work").unwrap();
+    assert!(!run(WorktreeOp::Remove(&side)), "removed a dirty tree");
+    assert!(side.join("new.txt").exists());
+    std::fs::remove_file(side.join("new.txt")).unwrap();
+    assert!(run(WorktreeOp::Remove(&side)));
+    assert!(run(WorktreeOp::DeleteBranch("side")));
+    assert!(!side.exists());
+    let ran = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(ran.is_empty(), "ran: {ran}");
 
-    assert!(status.success());
-    assert!(tmp.path().join("side").is_dir());
-    assert!(!marker.exists(), "post-checkout ran");
-    // Plain git runs it, so the hook itself works.
+    // Plain git runs each of them, so the hooks and the filter work.
     let plain = tmp.path().join("plain");
     git(
         &repo,
@@ -519,7 +551,12 @@ fn a_write_command_runs_no_repository_hook() {
             plain.to_str().unwrap(),
         ],
     );
-    assert!(marker.exists());
+    git(&repo, &["worktree", "remove", plain.to_str().unwrap()]);
+    git(&repo, &["branch", "-d", "plain"]);
+    let ran = std::fs::read_to_string(&log).unwrap();
+    for name in ["post-checkout", "reference-transaction", "filter"] {
+        assert!(ran.contains(name), "{name} did not run: {ran}");
+    }
 }
 
 include!("tests/config_includes.rs");

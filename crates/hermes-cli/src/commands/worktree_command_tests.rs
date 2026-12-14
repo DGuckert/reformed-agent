@@ -34,6 +34,14 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
     (tmp, root)
 }
 
+/// The repository's branches, one per line.
+fn branches(root: &Path) -> String {
+    run_git(
+        root,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+}
+
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
@@ -114,6 +122,15 @@ fn new_creates_a_named_tree_on_a_hermes_branch_and_ignores_the_folder() {
         std::fs::read_to_string(root.join(".gitignore")).unwrap(),
         "target\n.worktrees/\n"
     );
+    // Replaced by rename, with no temporary file left behind.
+    let names: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.to_string_lossy().ends_with(".tmp")),
+        "{names:?}"
+    );
     // A second tree finds the line already there.
     new_tree(&root, "second");
     let ignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
@@ -185,6 +202,7 @@ fn a_taken_name_or_branch_or_bad_ref_is_refused_and_leaves_nothing() {
     let err = create(&root, "a..b").unwrap_err();
     assert!(err.contains("Failed to create worktree"), "{err}");
     assert!(!root.join(".worktrees/a..b").exists());
+    assert_eq!(branches(&root), "hermes/dup\nhermes/taken\nmain");
 
     let err = create(&root, "nul").unwrap_err();
     assert!(err.contains("reserved device name"), "{err}");
@@ -207,6 +225,26 @@ fn a_linked_worktrees_folder_or_gitignore_is_not_followed() {
     std::os::unix::fs::symlink(&target, root.join(".gitignore")).unwrap();
     new_tree(&root, "y");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_gitignore_with_another_hard_link_or_that_is_no_file_is_left_alone() {
+    let (tmp, root) = repo();
+    let important = tmp.path().join("important");
+    std::fs::write(&important, "keep\n").unwrap();
+    std::fs::hard_link(&important, root.join(".gitignore")).unwrap();
+    new_tree(&root, "x");
+    assert_eq!(std::fs::read_to_string(&important).unwrap(), "keep\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join(".gitignore")).unwrap(),
+        "keep\n"
+    );
+
+    let (_tmp, root) = repo();
+    std::fs::create_dir(root.join(".gitignore")).unwrap();
+    new_tree(&root, "y");
+    assert!(root.join(".gitignore").is_dir());
 }
 
 #[test]
@@ -241,7 +279,7 @@ fn a_relative_include_in_the_copied_worktree_config_is_refused() {
 }
 
 #[test]
-fn prune_removes_only_clean_merged_trees_and_their_own_branches() {
+fn prune_removes_only_clean_merged_trees_it_made_and_their_branches() {
     let (_tmp, root) = repo();
     assert!(text(&["prune"], &root, None).contains("Nothing to reclaim"));
     let clean = new_tree(&root, "clean");
@@ -257,18 +295,15 @@ fn prune_removes_only_clean_merged_trees_and_their_own_branches() {
     let active = new_tree(&root, "active");
     let locked = new_tree(&root, "locked");
     run_git(&root, &["worktree", "lock", locked.path.to_str().unwrap()]);
+    let switched = new_tree(&root, "switched");
+    run_git(&switched.path, &["checkout", "-q", "-b", "elsewhere"]);
+    // Clean, merged trees made by hand, one on a `hermes/` branch.
     let other = root.join(".worktrees/other");
-    run_git(
-        &root,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "feature",
-            other.to_str().unwrap(),
-        ],
-    );
+    let hand = root.join(".worktrees/hand");
+    for (tree, branch) in [(&other, "feature"), (&hand, "hermes/hand")] {
+        let tree = tree.to_str().unwrap();
+        run_git(&root, &["worktree", "add", "-q", "-b", branch, tree]);
+    }
     std::fs::create_dir(root.join(".worktrees/stray")).unwrap();
     std::fs::write(root.join(".worktrees/file"), "").unwrap();
 
@@ -277,7 +312,7 @@ fn prune_removes_only_clean_merged_trees_and_their_own_branches() {
         planned.contains("would remove clean (clean and merged)"),
         "{planned}"
     );
-    assert!(planned.contains("action(s) planned.") && clean.path.exists());
+    assert!(planned.contains("1 action(s) planned.") && clean.path.exists());
     assert_eq!(text(&["gc", "-n"], &root, Some(&active)), planned);
 
     let done = text(&["clean"], &root, Some(&active));
@@ -285,26 +320,116 @@ fn prune_removes_only_clean_merged_trees_and_their_own_branches() {
         done.contains("removed clean and branch hermes/clean"),
         "{done}"
     );
-    assert!(done.contains("removed other\n"), "{done}");
-    assert!(done.contains("failed to remove locked"), "{done}");
-    assert!(done.contains("action(s) done."), "{done}");
-    assert!(done.contains("dirty: uncommitted changes"), "{done}");
-    assert!(done.contains("edited: uncommitted changes"), "{done}");
-    assert!(done.contains("ahead: commits not on main"), "{done}");
-    assert!(done.contains("stray: not a registered worktree"), "{done}");
+    assert!(done.contains("1 action(s) done."), "{done}");
+    for (name, reason) in [
+        ("dirty", "uncommitted, untracked or ignored files"),
+        ("edited", "uncommitted, untracked or ignored files"),
+        ("ahead", "commits not on main"),
+        ("locked", "locked"),
+        ("switched", "not on the branch /worktree new made"),
+        ("other", "not made by /worktree new"),
+        ("hand", "not made by /worktree new"),
+        ("stray", "not a registered worktree"),
+    ] {
+        assert!(
+            done.contains(&format!("    {name}: {reason}\n"))
+                || done.ends_with(&format!("    {name}: {reason}")),
+            "{name}: {done}"
+        );
+    }
     assert!(!done.contains("active"), "{done}");
-    assert!(!clean.path.exists() && !other.exists());
+    assert!(!clean.path.exists());
     for kept in [
         &dirty.path,
         &edited.path,
         &ahead.path,
         &active.path,
         &locked.path,
+        &switched.path,
+        &other,
+        &hand,
     ] {
-        assert!(kept.exists(), "{kept:?}");
+        assert!(kept.join("a.txt").exists(), "{kept:?}");
     }
-    let branches = run_git(&root, &["branch", "--list", "hermes/clean", "feature"]);
-    assert_eq!(branches, "feature");
+    let left = branches(&root);
+    assert!(!left.contains("hermes/clean"), "{left}");
+    for branch in ["feature", "hermes/hand", "hermes/switched", "elsewhere"] {
+        assert!(left.lines().any(|line| line == branch), "{branch}: {left}");
+    }
+}
+
+/// `worktree remove` deletes ignored files without asking, and the
+/// repository's config can hide untracked ones from a plain status.
+#[test]
+fn prune_keeps_a_tree_with_ignored_or_hidden_untracked_files() {
+    let (_tmp, root) = repo();
+    let ignored = new_tree(&root, "ignored");
+    let common = run_git(&root, &["rev-parse", "--git-common-dir"]);
+    std::fs::write(root.join(common).join("info/exclude"), "*.secret\n").unwrap();
+    std::fs::write(ignored.path.join("valuable.secret"), "key").unwrap();
+    let hidden = new_tree(&root, "hidden");
+    run_git(&root, &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(hidden.path.join("notes.txt"), "work").unwrap();
+
+    let done = text(&["prune"], &root, None);
+
+    assert!(done.contains("Nothing to reclaim"), "{done}");
+    assert!(ignored.path.join("valuable.secret").exists());
+    assert!(hidden.path.join("notes.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn prune_never_follows_a_linked_worktrees_folder_or_tree() {
+    let (tmp, root) = repo();
+    let victim = new_tree(&root, "victim");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let moved = outside.join("victim");
+    let (from, to) = (victim.path.to_str().unwrap(), moved.to_str().unwrap());
+    run_git(&root, &["worktree", "move", from, to]);
+    std::os::unix::fs::symlink(&moved, &victim.path).unwrap();
+
+    let done = text(&["prune"], &root, None);
+    assert!(done.contains("victim: a link, not a folder"), "{done}");
+    assert!(moved.join("a.txt").exists());
+
+    std::fs::remove_file(&victim.path).unwrap();
+    std::fs::remove_dir(root.join(".worktrees")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join(".worktrees")).unwrap();
+    let err = worktree(&args(&["prune"]), &root, None).unwrap_err();
+    assert!(err.contains("is not a folder in the repository"), "{err}");
+    assert!(moved.join("a.txt").exists());
+    assert!(branches(&root).contains("hermes/victim"));
+}
+
+/// A `worktree add` that fails part way, or is killed on timeout, may leave
+/// files the user wants: nothing is forced away. Here git refuses a path a
+/// missing tree is still registered at, which `worktree remove --force`
+/// would have unregistered.
+#[test]
+fn a_failed_create_forces_nothing_away() {
+    let (_tmp, root) = repo();
+    let stale = root.join(".worktrees/gone");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "kept",
+            stale.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_dir_all(&stale).unwrap();
+
+    let err = create(&root, "gone").unwrap_err();
+
+    assert!(err.contains("Failed to create worktree"), "{err}");
+    let listed = run_git(&root, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains(".worktrees/gone"), "{listed}");
+    assert_eq!(branches(&root), "kept\nmain");
 }
 
 #[test]
