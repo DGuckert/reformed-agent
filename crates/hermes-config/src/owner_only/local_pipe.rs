@@ -383,7 +383,197 @@ pub fn exchange(home: &Path, request: &[u8], timeout: Duration) -> io::Result<Re
 
 #[cfg(test)]
 mod tests {
+    use std::ptr::{null, null_mut};
+    use std::time::Instant;
+
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::Security::{
+        CreateWellKnownSid, DuplicateTokenEx, SecurityImpersonation, SetTokenInformation,
+        TokenPrimary, WinLowLabelSid, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
+        TerminateProcess, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+
     use super::*;
+
+    /// This process's token lowered to low integrity, as a sandbox would hold.
+    fn low_token() -> OwnedHandle {
+        let (mut ours, mut low) = (null_mut(), null_mut());
+        // A SID is at most 68 bytes.
+        let mut sid = [0u32; 17];
+        let mut size = size_of_val(&sid) as u32;
+        // SAFETY: every pointer is to a live local of the size passed, and each
+        // handle is owned once. The label's SID outlives the call reading it.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            assert_ne!(
+                OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &mut ours),
+                0
+            );
+            let ours = OwnedHandle::from_raw_handle(ours);
+            assert_ne!(
+                DuplicateTokenEx(
+                    ours.as_raw_handle(),
+                    TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+                    null(),
+                    SecurityImpersonation,
+                    TokenPrimary,
+                    &mut low,
+                ),
+                0
+            );
+            let low = OwnedHandle::from_raw_handle(low);
+            assert_ne!(
+                CreateWellKnownSid(
+                    WinLowLabelSid,
+                    null_mut(),
+                    sid.as_mut_ptr().cast(),
+                    &mut size
+                ),
+                0
+            );
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: sid.as_mut_ptr().cast(),
+                    Attributes: SE_GROUP_INTEGRITY as u32,
+                },
+            };
+            assert_ne!(
+                SetTokenInformation(
+                    low.as_raw_handle(),
+                    TokenIntegrityLevel,
+                    (&raw const label).cast(),
+                    size_of_val(&label) as u32 + size,
+                ),
+                0
+            );
+            low
+        }
+    }
+
+    /// A PowerShell process of this user, logon and session at low integrity.
+    struct LowChild(OwnedHandle);
+
+    impl LowChild {
+        fn run(script: &str) -> Self {
+            let mut command: Vec<u16> =
+                format!("powershell.exe -NoProfile -NonInteractive -Command \"{script}\"\0")
+                    .encode_utf16()
+                    .collect();
+            let token = low_token();
+            let startup = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut child = PROCESS_INFORMATION::default();
+            // SAFETY: the command line is a live, mutable, NUL-terminated buffer
+            // and the other pointers are to live locals. Each returned handle is
+            // owned once.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe {
+                assert_ne!(
+                    CreateProcessAsUserW(
+                        token.as_raw_handle(),
+                        null(),
+                        command.as_mut_ptr(),
+                        null(),
+                        null(),
+                        0,
+                        CREATE_NO_WINDOW,
+                        null(),
+                        null(),
+                        &startup,
+                        &mut child,
+                    ),
+                    0,
+                    "{}",
+                    io::Error::last_os_error()
+                );
+                drop(OwnedHandle::from_raw_handle(child.hThread));
+                Self(OwnedHandle::from_raw_handle(child.hProcess))
+            }
+        }
+
+        /// The exit code, once the script ends by itself.
+        fn exit_code(&self) -> u32 {
+            let mut code = 0;
+            // SAFETY: the process handle is live and the code is a live local.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe {
+                assert_eq!(
+                    WaitForSingleObject(self.0.as_raw_handle(), 20_000),
+                    WAIT_OBJECT_0
+                );
+                assert_ne!(GetExitCodeProcess(self.0.as_raw_handle(), &mut code), 0);
+            }
+            code
+        }
+    }
+
+    impl Drop for LowChild {
+        fn drop(&mut self) {
+            // SAFETY: the process handle is live. Ending an ended process fails
+            // harmlessly.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe { TerminateProcess(self.0.as_raw_handle(), 1) };
+        }
+    }
+
+    /// The name .NET takes: without the `\\.\pipe\` prefix.
+    fn short_name(home: &Path) -> String {
+        let name = pipe_name(&canonical_home(home).unwrap()).unwrap();
+        name.trim_start_matches(r"\\.\pipe\").to_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_low_integrity_client_of_the_same_user_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut listener = bind(dir.path()).unwrap();
+        // Low integrity may not write up, so the client attaches to read.
+        let _client = LowChild::run(&format!(
+            "$c = New-Object IO.Pipes.NamedPipeClientStream('.', '{}', 'In'); \
+             $c.Connect(30000); $c.ReadByte()",
+            short_name(dir.path())
+        ));
+        let server = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let error = verify_client(&server).err().expect("low integrity client");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error:?}");
+    }
+
+    #[test]
+    fn a_low_integrity_listener_of_the_same_user_receives_no_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = current_user().unwrap();
+        // The owner-only descriptor a real gateway uses: only identity differs.
+        let listener = LowChild::run(&format!(
+            "$s = New-Object IO.Pipes.PipeSecurity; \
+             $s.SetSecurityDescriptorSddlForm('O:{sid}D:P(A;;FA;;;{sid})'); \
+             $p = New-Object IO.Pipes.NamedPipeServerStream('{}', 'InOut', 1, 'Byte', 'None', 0, 0, $s); \
+             $b = -1; try {{ $p.WaitForConnection(); $b = $p.ReadByte() }} catch {{}}; exit ($b + 1)",
+            short_name(dir.path())
+        ));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let error = loop {
+            let error = exchange(dir.path(), b"identify\n", Duration::from_secs(3))
+                .err()
+                .expect("low integrity listener");
+            if error.kind() != io::ErrorKind::NotFound {
+                break error;
+            }
+            assert!(Instant::now() < deadline, "the listener never started");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error:?}");
+        // The client left, or it read end of file: never the first byte of a request.
+        assert_eq!(listener.exit_code(), 0);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_listener_without_the_owner_only_descriptor_receives_no_request() {
@@ -499,10 +689,18 @@ mod tests {
     }
 
     #[test]
-    fn a_process_reads_its_own_integrity_level() {
+    fn a_low_integrity_token_of_this_user_differs_only_in_integrity() {
         let ours = identity(&process_token(None).unwrap()).unwrap();
         // Medium (0x2000) or above: tests never run at low integrity.
         assert!(ours.integrity >= 0x2000, "{ours:?}");
+        let low = identity(&low_token()).unwrap();
+        assert_eq!(
+            low,
+            Identity {
+                integrity: 0x1000,
+                ..ours
+            }
+        );
     }
 
     #[test]
