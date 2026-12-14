@@ -41,6 +41,8 @@ pub struct AgentLoop {
     last_turn_meter: Arc<Mutex<Option<crate::resource_meter::TurnResourceMeter>>>,
     /// Cached formatted skill index invalidated whenever `skills_index_desc_limit` or skills change.
     skill_index_cache: Arc<Mutex<hermes_skills::SkillIndexCache>>,
+    /// Tracks subfolder `AGENTS.md` instructions loaded on first file reach.
+    subfolder_instructions: Arc<Mutex<crate::subfolder_context::SubfolderInstructionTracker>>,
 }
 
 #[derive(Debug, Clone)]

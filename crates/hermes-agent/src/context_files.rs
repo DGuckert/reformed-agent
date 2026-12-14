@@ -32,7 +32,9 @@ mod tests;
 /// Maximum characters per context file to prevent context bloat.
 const MAX_CONTEXT_FILE_CHARS: usize = 20_000;
 /// Maximum aggregate characters across concatenated workspace instruction layers.
-const MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS: usize = 60_000;
+pub(crate) const MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS: usize = 60_000;
+/// Maximum aggregate characters for dynamically loaded subfolder instructions.
+pub(crate) const MAX_SUBFOLDER_CONTEXT_CHARS: usize = MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS;
 /// Fixed-width notice appended when aggregate workspace context reaches the cap.
 const AGGREGATE_TRUNCATION_NOTICE: &str = "\n\n[...truncated workspace context]";
 /// Maximum raw bytes read from a single workspace context file before UTF-8 decode.
@@ -530,6 +532,12 @@ pub fn load_workspace_context(working_dir: &Path) -> Option<String> {
         }
     }
     cursor.finish()
+}
+
+/// Read `AGENTS.override.md` (or `AGENTS.md`) from a verified directory handle.
+pub(crate) fn read_agents_file_in_dir(dir: &AnchoredDir) -> Option<String> {
+    read_first_candidate(dir, AGENTS_OVERRIDE_NAMES, "AGENTS.override.md")
+        .or_else(|| read_first_candidate(dir, AGENTS_NAMES, "AGENTS.md"))
 }
 
 fn read_first_candidate(dir: &AnchoredDir, names: &[&str], label: &str) -> Option<String> {

@@ -273,6 +273,9 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subfolder_instructions: Arc::new(Mutex::new(
+                crate::subfolder_context::SubfolderInstructionTracker::new(),
+            )),
         }
     }
 
@@ -327,6 +330,9 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subfolder_instructions: Arc::new(Mutex::new(
+                crate::subfolder_context::SubfolderInstructionTracker::new(),
+            )),
         }
     }
 
@@ -591,6 +597,9 @@ impl AgentLoop {
             session_budget_root: self.session_budget_root.clone(),
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subfolder_instructions: Arc::new(Mutex::new(
+                crate::subfolder_context::SubfolderInstructionTracker::new(),
+            )),
         }
     }
 }
