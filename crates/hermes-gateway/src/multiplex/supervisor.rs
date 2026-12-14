@@ -189,9 +189,10 @@ impl Watcher {
 
     /// Waits `delay`: whether the supervisor is stopping, or has gone without saying so.
     async fn wait(&mut self, delay: Duration) -> bool {
+        let mut stop = self.stop.clone();
         tokio::select! {
             () = tokio::time::sleep(delay) => *self.stop.borrow(),
-            _ = self.stop.wait_for(|stopping| *stopping) => true,
+            _ = stop.wait_for(|stopping| *stopping) => true,
         }
     }
 
@@ -267,6 +268,7 @@ impl Watcher {
     ) -> Option<Ended> {
         let mut lines = stdout.map(|out| BufReader::new(out).lines());
         let mut ticker = tokio::time::interval(self.config.poll);
+        let mut stop = self.stop.clone();
         loop {
             tokio::select! {
                 line = next_line(&mut lines) => match line {
@@ -286,7 +288,7 @@ impl Watcher {
                         return Some(Ended::Restart);
                     }
                 }
-                _ = self.stop.wait_for(|stopping| *stopping) => return Some(Ended::Stopping),
+                _ = stop.wait_for(|stopping| *stopping) => return Some(Ended::Stopping),
             }
         }
     }
