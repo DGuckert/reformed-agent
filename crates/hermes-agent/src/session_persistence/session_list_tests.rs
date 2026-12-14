@@ -242,3 +242,134 @@ fn saved_chats_are_not_marked_in_a_file_that_is_not_a_database() {
     assert!(SessionPersistence::ensure_desktop_instances(&conn).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), [b'x'; 4096]);
 }
+
+/// The schema an older build (origin/main before saved chats) makes and checks on every open:
+/// `ensure_db_inner` in `session_persistence.rs`, then its `ALTER TABLE ... ADD COLUMN` steps,
+/// which treat a duplicate column as already done.
+fn open_as_an_older_build(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, model TEXT,
+             platform TEXT DEFAULT 'cli', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             title TEXT, message_count INTEGER DEFAULT 0, system_prompt TEXT,
+             parent_session_id TEXT, model_config TEXT, end_reason TEXT, ended_at TEXT,
+             rewind_count INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT,
+             session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, tool_call_id TEXT,
+             name TEXT, tool_calls TEXT, reasoning_content TEXT, created_at TEXT NOT NULL,
+             active INTEGER NOT NULL DEFAULT 1, FOREIGN KEY (session_id) REFERENCES sessions(id));
+         CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
+         CREATE TABLE IF NOT EXISTS state_meta (key TEXT PRIMARY KEY, value TEXT);
+         CREATE INDEX IF NOT EXISTS idx_messages_session_active
+             ON messages(session_id, active, id);",
+    )
+    .unwrap();
+    for (table, column) in [
+        ("sessions", "system_prompt TEXT"),
+        ("sessions", "spent_usd REAL NOT NULL DEFAULT 0"),
+        ("sessions", "budget_pending INTEGER NOT NULL DEFAULT 0"),
+        ("messages", "reasoning_content TEXT"),
+    ] {
+        if let Err(e) = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []) {
+            assert!(e.to_string().contains("duplicate column"), "{e}");
+        }
+    }
+}
+
+/// An older build's save of a whole chat, statement for statement: `persist_session` in
+/// `session_persistence/session_io.rs` at origin/main runs `upsert_session`, then
+/// `flush_messages_to_session_db` and `insert_messages`, in one immediate transaction.
+fn save_as_an_older_build(conn: &mut rusqlite::Connection, id: &str, turns: &[(&str, &str)]) {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let now = "2030-12-01T11:00:00+00:00";
+    tx.execute(
+        "INSERT INTO sessions (id, model, platform, created_at, updated_at, title, message_count, system_prompt)
+         VALUES (?1, COALESCE(?2, 'unknown'), COALESCE(?3, 'cli'), ?4, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+            updated_at = ?4,
+            model = COALESCE(?2, sessions.model),
+            platform = COALESCE(?3, sessions.platform),
+            message_count = ?6,
+            title = COALESCE(?5, sessions.title),
+            system_prompt = COALESCE(?7, sessions.system_prompt)",
+        rusqlite::params![id, "m", "desktop", now, "Tax", turns.len() as i64, None::<&str>],
+    )
+    .unwrap();
+    tx.execute(
+        "DELETE FROM messages WHERE session_id = ?1 AND active = 1",
+        [id],
+    )
+    .unwrap();
+    for (role, content) in turns {
+        tx.execute(
+            "INSERT INTO messages (session_id, role, content, tool_call_id, name, tool_calls, reasoning_content, created_at, active)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
+            rusqlite::params![id, role, content, None::<&str>, None::<&str>, None::<&str>, None::<&str>, now],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+type Organisation = (String, Option<String>, i64, i64, i64);
+
+fn organisation(conn: &rusqlite::Connection, id: &str) -> Organisation {
+    conn.query_row(
+        "SELECT desktop_instance, desktop_project, desktop_pinned, desktop_archived,
+                desktop_revision FROM sessions WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_older_build_can_still_save_a_chat_this_build_has_organised() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let mut older = rusqlite::Connection::open(store.db_path()).unwrap();
+    open_as_an_older_build(&older);
+    let mut turns = vec![
+        ("user", "What can I claim?"),
+        ("assistant", "Work-related expenses you paid for."),
+        ("user", "And my laptop?"),
+        ("assistant", "Its work-use share, over its effective life."),
+    ];
+    save_as_an_older_build(&mut older, "chat", &turns);
+
+    // This build upgrades the store, then the chat is filed, pinned and archived.
+    store.ensure_db().unwrap();
+    let instance = organisation(&older, "chat").0;
+    older
+        .execute(
+            "UPDATE sessions SET desktop_project = 'Tax', desktop_pinned = 1,
+                 desktop_archived = 1, desktop_revision = desktop_revision + 3 WHERE id = 'chat'",
+            [],
+        )
+        .unwrap();
+    let organised = organisation(&older, "chat");
+    assert_eq!(organised, (instance.clone(), Some("Tax".into()), 1, 1, 3));
+
+    // The older build opens the upgraded store and saves the chat with one more turn.
+    open_as_an_older_build(&older);
+    turns.push(("user", "Thanks."));
+    save_as_an_older_build(&mut older, "chat", &turns);
+
+    assert_eq!(organisation(&older, "chat"), organised);
+    let history: Vec<_> = store
+        .load_session("chat")
+        .unwrap()
+        .into_iter()
+        .map(|m| m.content.unwrap_or_default())
+        .collect();
+    assert_eq!(history, turns.iter().map(|t| t.1).collect::<Vec<_>>());
+    let page = store.list_session_page(5, 0).unwrap();
+    assert_eq!(ids(&page), ["chat"]);
+    assert_eq!(page.sessions[0].message_count, 5);
+    assert_eq!(page.sessions[0].preview, "What can I claim?");
+
+    // Opening with this build again neither re-marks the chat nor resets its organisation.
+    store.ensure_db().unwrap();
+    assert_eq!(organisation(&older, "chat"), organised);
+}
