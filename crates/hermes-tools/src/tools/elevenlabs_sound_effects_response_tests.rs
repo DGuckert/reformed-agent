@@ -35,12 +35,40 @@ async fn audio_exactly_at_the_cap_is_saved() {
         .respond_with(sound_mock(200).set_body_raw(MP3, "audio/mpeg"))
         .mount(&server)
         .await;
-    let output = capped(&server.uri(), dir.path(), MP3.len())
+    let output_dir = dir.path().join("cache").join("audio");
+    let output = capped(&server.uri(), &output_dir, MP3.len())
+        .with_media_root(dir.path().to_path_buf())
         .execute(json!({"prompt": "thud"}))
         .await
         .unwrap();
     let result: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(result["bytes"], MP3.len());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_output_dir_is_refused_without_writing_outside() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let cache = home.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let output_dir = cache.join("audio");
+    std::os::unix::fs::symlink(outside.path(), &output_dir).unwrap();
+    Mock::given(method("POST"))
+        .respond_with(sound_mock(200).set_body_raw(MP3, "audio/mpeg"))
+        .mount(&server)
+        .await;
+    let tool = handler_with(
+        Some(KEY),
+        &base_yaml(&server.uri(), ""),
+        &output_dir,
+        Duration::from_millis(300),
+    )
+    .with_media_root(home.path().to_path_buf());
+    let message = failure(&tool, json!({"prompt": "thud"})).await;
+    assert!(message.contains("media root"), "{message}");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
 #[tokio::test]

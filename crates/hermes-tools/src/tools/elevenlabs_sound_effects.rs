@@ -231,6 +231,7 @@ pub struct ElevenLabsSoundEffectHandler {
     client: Client,
     api_key: Option<String>,
     settings: Settings,
+    media_root: PathBuf,
     output_dir: PathBuf,
     read_timeout: Duration,
     deadline: Duration,
@@ -241,13 +242,21 @@ impl ElevenLabsSoundEffectHandler {
     /// Key from `ELEVENLABS_API_KEY`, settings from config.yaml, files under
     /// `<HERMES_HOME>/cache/audio/`, inside the gateway's media roots.
     pub fn from_env() -> Self {
+        let home = hermes_config::hermes_home();
+        let output_dir = home.join("cache").join("audio");
         Self::new(
             std::env::var(API_KEY_ENV).ok(),
             crate::backends::image_gen::load_config_yaml_root().as_ref(),
-            hermes_config::hermes_home().join("cache").join("audio"),
+            output_dir,
             READ_TIMEOUT,
             DEADLINE,
         )
+        .with_media_root(home)
+    }
+
+    fn with_media_root(mut self, media_root: PathBuf) -> Self {
+        self.media_root = media_root;
+        self
     }
 
     fn new(
@@ -272,6 +281,7 @@ impl ElevenLabsSoundEffectHandler {
                 .map(|key| key.trim().to_string())
                 .filter(|key| !key.is_empty()),
             settings: Settings::from_config_root(config_root),
+            media_root: output_dir.clone(),
             output_dir,
             read_timeout,
             deadline,
@@ -326,16 +336,48 @@ impl ElevenLabsSoundEffectHandler {
         prompt: &str,
         extension: &str,
     ) -> std::io::Result<(PathBuf, String)> {
-        tokio::fs::create_dir_all(&self.output_dir).await?;
+        let dir = ensure_safe_output_dir(&self.media_root, &self.output_dir)?;
         let stamp = jiff::Zoned::now().strftime("%Y%m%d_%H%M%S").to_string();
         let sound_id: String = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-        let path = self.output_dir.join(format!(
+        let path = dir.join(format!(
             "sfx_{}_{stamp}_{sound_id}.{extension}",
             slug(prompt)
         ));
         write_new(&path, audio).await?;
         Ok((path, sound_id))
     }
+}
+
+/// Rejects any symlink along `output_dir` relative to `root` before creating
+/// directories, and verifies the canonical output directory stays inside `root`.
+fn ensure_safe_output_dir(root: &Path, output_dir: &Path) -> std::io::Result<PathBuf> {
+    let denied = || {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "output directory escapes the configured media root",
+        )
+    };
+    let rel = output_dir.strip_prefix(root).map_err(|_| denied())?;
+    let mut cursor = root.to_path_buf();
+    let mut parts = rel.components();
+    loop {
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(denied()),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        let Some(part) = parts.next() else {
+            break;
+        };
+        cursor.push(part);
+    }
+    std::fs::create_dir_all(output_dir)?;
+    let root_canon = std::fs::canonicalize(root)?;
+    let out_canon = std::fs::canonicalize(output_dir)?;
+    out_canon
+        .starts_with(&root_canon)
+        .then_some(out_canon)
+        .ok_or_else(denied)
 }
 
 /// Write `audio` to a new file at `path`; an existing file is never replaced.

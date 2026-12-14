@@ -62,6 +62,7 @@ pub(super) fn api_error(status: StatusCode, body: &[u8]) -> String {
             }
         }
     };
+    let message: String = message.chars().take(500).collect();
     let detail_status = detail
         .and_then(|detail| detail.get("status"))
         .and_then(Value::as_str);
