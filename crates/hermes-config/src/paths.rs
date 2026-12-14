@@ -293,11 +293,23 @@ pub fn normalize_hermes_home_env() {
 /// The user's home directory: `HOME`, else `USERPROFILE`, ignoring empty
 /// values; `.` when neither is set.
 pub fn user_home_dir() -> PathBuf {
+    selected_home().unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The home that holds account files other tools keep there (`~/.aws`,
+/// `~/.honcho`): [`user_home_dir`]'s `HOME`, else `USERPROFILE`, so they
+/// resolve beside the Hermes home, else the OS profile folder. On Windows
+/// `dirs::home_dir` alone returns the profile folder and ignores both.
+pub fn account_home_dir() -> Option<PathBuf> {
+    selected_home().or_else(dirs::home_dir)
+}
+
+fn selected_home() -> Option<PathBuf> {
     ["HOME", "USERPROFILE"]
         .into_iter()
         .filter_map(std::env::var_os)
         .find(|home| !home.is_empty())
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        .map(PathBuf::from)
 }
 
 /// Hermes state root directory (same rule as CLI `--config-dir` / gateway data).

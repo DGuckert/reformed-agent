@@ -1612,7 +1612,15 @@ fn add_resource_payload_passes_through_unknown_sources_and_rejects_missing_local
 
 #[test]
 fn expanduser_resolves_the_home_directory_prefix() {
-    let home = dirs::home_dir().expect("home directory");
+    let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().to_path_buf();
+    // The selected home, not the Windows profile folder `dirs::home_dir` returns.
+    let _home = EnvGuard::remove("HOME");
+    let _profile = EnvGuard::set("USERPROFILE", &home);
+    assert_eq!(PathBuf::from("~").expanduser(), home);
+    let _home = EnvGuard::set("HOME", &home);
+    let _profile = EnvGuard::remove("USERPROFILE");
     assert_eq!(PathBuf::from("~").expanduser(), home);
     assert_eq!(
         PathBuf::from("~/notes/a.md").expanduser(),

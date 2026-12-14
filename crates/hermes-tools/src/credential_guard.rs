@@ -483,17 +483,9 @@ fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
     let Some(path) = local_write_path(path) else {
         return true;
     };
-    let account = dirs::home_dir();
-    // On Windows the backend expands HOME, but the known folder ignores it.
-    // Keep both roots protected when the terminal uses a separate home.
-    #[cfg(windows)]
-    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-        let home = Path::new(&home);
-        if Some(home) != account.as_deref()
-            && is_expanded_write_denied(&path, Some(home), None, None, None)
-        {
-            return true;
-        }
+    let (account, selected) = account_homes();
+    if selected.is_some_and(|home| is_expanded_write_denied(&path, Some(&home), None, None, None)) {
+        return true;
     }
     is_expanded_write_denied(
         &path,
@@ -502,6 +494,17 @@ fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
         hermes_config::paths::auth_json_override().as_deref(),
         safe_root,
     )
+}
+
+/// The account's profile folder, and the home selected by `HOME`, else
+/// `USERPROFILE`, when that is another folder. The local backend expands `~`
+/// with the selected home and account files resolve under it, whilst on
+/// Windows the profile folder ignores both variables: both stay protected.
+fn account_homes() -> (Option<PathBuf>, Option<PathBuf>) {
+    let account = dirs::home_dir();
+    let selected =
+        hermes_config::paths::account_home_dir().filter(|home| Some(home) != account.as_ref());
+    (account, selected)
 }
 
 /// `path` with a leading `~` or `~/` expanded once to `home`, as the local
@@ -784,14 +787,19 @@ pub struct ProtectedPaths {
 }
 
 impl ProtectedPaths {
-    /// The paths the file tools protect now: the account's home, the active
-    /// Hermes home and a configured auth store.
+    /// The paths the file tools protect now: both homes `account_homes`
+    /// names, the active Hermes home and a configured auth store.
     pub fn current() -> Self {
-        Self::build(
-            dirs::home_dir().as_deref(),
+        let (account, selected) = account_homes();
+        let protected = Self::build(
+            account.as_deref(),
             Some(&hermes_config::hermes_home()),
             hermes_config::paths::auth_json_override().as_deref(),
-        )
+        );
+        match selected {
+            Some(home) => protected.merged(Self::build(Some(&home), None, None)),
+            None => protected,
+        }
     }
 
     /// The paths under the given roots.
@@ -800,8 +808,11 @@ impl ProtectedPaths {
     }
 
     /// These paths and another Hermes home's stores and sources.
-    pub fn and_hermes_home(mut self, hermes_home: &Path) -> Self {
-        let other = Self::build(None, Some(hermes_home), None);
+    pub fn and_hermes_home(self, hermes_home: &Path) -> Self {
+        self.merged(Self::build(None, Some(hermes_home), None))
+    }
+
+    fn merged(mut self, other: Self) -> Self {
         self.incomplete |= other.incomplete;
         self.members.extend(other.members);
         self

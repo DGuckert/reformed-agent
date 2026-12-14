@@ -607,7 +607,7 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
     }
 
     fn backup_paths(&self) -> Vec<PathBuf> {
-        dirs::home_dir()
+        hermes_config::paths::account_home_dir()
             .map(|home| vec![home.join(".openviking")])
             .unwrap_or_default()
     }

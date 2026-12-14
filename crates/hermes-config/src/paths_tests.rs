@@ -99,6 +99,20 @@ fn the_profile_uses_userprofile_when_home_is_absent() {
 }
 
 #[test]
+fn account_files_resolve_under_the_selected_home() {
+    with_clean_home(|user_home| {
+        assert_eq!(account_home_dir().as_deref(), Some(user_home));
+        std::env::remove_var("HOME");
+        std::env::set_var("USERPROFILE", user_home);
+        assert_eq!(account_home_dir().as_deref(), Some(user_home));
+        std::env::set_var("HOME", "");
+        assert_eq!(account_home_dir().as_deref(), Some(user_home));
+        std::env::remove_var("USERPROFILE");
+        assert_eq!(account_home_dir(), dirs::home_dir());
+    });
+}
+
+#[test]
 fn an_unconfigured_default_needs_a_choice_until_a_profile_is_selected() {
     with_clean_home(|user_home| {
         assert!(needs_profile_choice());

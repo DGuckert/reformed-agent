@@ -1889,7 +1889,7 @@ fn claw_status_cmd() {
     println!("OpenClaw Legacy Status");
     println!("======================\n");
 
-    let home = dirs::home_dir();
+    let home = crate::account_home();
 
     report_openclaw_dir_status(find_openclaw_dir(None), home.as_deref());
 
@@ -1950,7 +1950,7 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     println!("  Contains:  ~{} file(s)\n", file_count);
 
     // Check shell configs
-    let home = dirs::home_dir();
+    let home = crate::account_home();
     let affected_shells = find_openclaw_shell_refs(home.as_deref());
     for f in &affected_shells {
         println!("  Shell config: ~/{} (contains openclaw references)", f);

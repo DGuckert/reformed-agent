@@ -526,7 +526,7 @@ async fn claw(hermes: &Path) {
     use crate::claw_migrate::find_openclaw_dir;
 
     let home = hermes.parent().unwrap();
-    assert_eq!(dirs::home_dir().as_deref(), Some(home));
+    assert_eq!(crate::account_home().as_deref(), Some(home));
     assert!(find_openclaw_dir(None).unwrap().is_none());
     handle_cli_claw(None).await.unwrap();
     handle_cli_claw(Some("migrate".into())).await.unwrap();

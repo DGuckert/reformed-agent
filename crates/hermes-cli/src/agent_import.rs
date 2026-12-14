@@ -55,7 +55,7 @@ impl SourceAgent {
 
 /// The agent's own folder under the user's home directory.
 pub fn default_source_dir(agent: SourceAgent) -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(agent.default_folder()))
+    crate::account_home().map(|home| home.join(agent.default_folder()))
 }
 
 pub struct AgentImportRequest<'a> {

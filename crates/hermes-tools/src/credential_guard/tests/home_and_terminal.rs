@@ -102,6 +102,42 @@ fn write_deny_keeps_home_rules_when_home_is_unset() {
     assert_eq!(denied, Some(true), "{}", home.display());
 }
 
+#[test]
+fn write_deny_protects_the_selected_home_and_the_profile_folder() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let selected = tmp.path().join("selected");
+    let hermes_home = tmp.path().join("hermes");
+    let (key, notes) = (selected.join(".aws/credentials"), selected.join("notes.txt"));
+    std::fs::create_dir_all(key.parent().unwrap()).expect("home");
+    std::fs::write(&key, "fixture").expect("key");
+    std::fs::write(&notes, "fixture").expect("notes");
+    // `USERPROFILE` selects the home when `HOME` is unset. The Windows
+    // profile folder ignores both variables, so it stays protected as well.
+    for (home, profile) in [(Some(selected.as_path()), None), (None, Some(selected.as_path()))] {
+        let (key_kept, notes_kept, account_kept) = with_env(
+            &[
+                ("HOME", home),
+                ("USERPROFILE", profile),
+                ("HERMES_HOME", Some(&hermes_home)),
+                ("TERMINAL_CWD", None),
+                ("HERMES_WRITE_SAFE_ROOT", None),
+            ],
+            || {
+                let protected = ProtectedPaths::current();
+                let account = dirs::home_dir().map(|home| home.join(".ssh/authorized_keys"));
+                (
+                    is_write_denied(&key) && protected.contains(&key),
+                    protected.contains(&notes),
+                    account.map(|path| is_write_denied(&path) && protected.contains(&path)),
+                )
+            },
+        );
+        assert!(key_kept, "{home:?} {profile:?}");
+        assert!(!notes_kept, "{home:?} {profile:?}");
+        assert_ne!(account_kept, Some(false), "{home:?} {profile:?}");
+    }
+}
+
 /// Runs `check` with the given variables set (`None` removes one), under
 /// the shared env lock, and restores them afterwards.
 fn with_env<T>(vars: &[(&str, Option<&Path>)], check: impl FnOnce() -> T) -> T {

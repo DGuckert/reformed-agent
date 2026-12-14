@@ -107,7 +107,7 @@ fn resolve_brv_path() -> Option<String> {
         return Some(path.to_string_lossy().to_string());
     }
 
-    let home = dirs::home_dir()?;
+    let home = hermes_config::paths::account_home_dir()?;
     let candidates = [
         home.join(".brv-cli").join("bin").join("brv"),
         std::path::PathBuf::from("/usr/local/bin/brv"),

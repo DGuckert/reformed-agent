@@ -58,16 +58,9 @@ fn account_home() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-// Same rule as `hermes_config::paths::user_home_dir`, so `~/.codex` and `~/.reformed-agent`
-// resolve under one home; the Windows profile folder alone ignores HOME and USERPROFILE.
 #[cfg(not(all(test, windows)))]
 fn account_home() -> Option<std::path::PathBuf> {
-    ["HOME", "USERPROFILE"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .find(|home| !home.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(dirs::home_dir)
+    hermes_config::paths::account_home_dir()
 }
 
 #[cfg(test)]

@@ -118,11 +118,7 @@ fn maybe_nous_401_diagnostic(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".reformed-agent")
-        })
+        .unwrap_or_else(hermes_config::hermes_home)
         .join("auth.json");
 
     Some(format!(

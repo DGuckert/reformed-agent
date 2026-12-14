@@ -11,7 +11,7 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(py_home).join(".env"));
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         candidates.push(home.join("Documents/Projects/hermes-agent/.env"));
         candidates.push(home.join("Projects/hermes-agent/.env"));
         candidates.push(home.join("Documents/Projects/hermes-agent-python/.env"));

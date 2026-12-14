@@ -361,7 +361,7 @@ fn workspace_root(cwd: &Path) -> Option<PathBuf> {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    dirs::home_dir().and_then(|path| path.canonicalize().ok())
+    hermes_config::paths::account_home_dir().and_then(|path| path.canonicalize().ok())
 }
 
 fn ancestors_nearest_first(start: &Path) -> Vec<PathBuf> {

@@ -89,7 +89,7 @@ fn openclaw_candidates(explicit_source: Option<&Path>, home: Option<PathBuf>) ->
 }
 
 pub fn find_openclaw_dir(explicit_source: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let candidates = openclaw_candidates(explicit_source, dirs::home_dir());
+    let candidates = openclaw_candidates(explicit_source, crate::account_home());
     for candidate in candidates {
         match std::fs::metadata(&candidate) {
             Ok(meta) if meta.is_dir() => return Ok(Some(candidate)),

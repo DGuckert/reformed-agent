@@ -253,7 +253,10 @@ impl HonchoConfig {
     }
 
     fn from_config_file(hermes_home: &str) -> Self {
-        Self::from_config_file_in(hermes_home, dirs::home_dir().as_deref())
+        Self::from_config_file_in(
+            hermes_home,
+            hermes_config::paths::account_home_dir().as_deref(),
+        )
     }
 
     fn from_config_file_in(hermes_home: &str, home: Option<&std::path::Path>) -> Self {
@@ -1086,7 +1089,7 @@ impl MemoryProviderPlugin for HonchoMemoryPlugin {
     }
 
     fn backup_paths(&self) -> Vec<std::path::PathBuf> {
-        dirs::home_dir()
+        hermes_config::paths::account_home_dir()
             .map(|home| vec![home.join(".honcho")])
             .unwrap_or_default()
     }
