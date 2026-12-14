@@ -464,6 +464,64 @@ fn an_include_named_many_times_is_listed_once() {
     assert_eq!(listings, 3, "{listings} listings: {calls}");
 }
 
+/// A worktree checkout runs `post-checkout` from the hooks folder the
+/// repository names; a write command must not.
+#[cfg(unix)]
+#[test]
+fn a_write_command_runs_no_repository_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    new_repo(&repo);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ],
+    );
+    let marker = tmp.path().join("hook-ran");
+    let hooks = repo.join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&repo, &["config", "core.hooksPath", "hooks"]);
+
+    let status = workspace_git(&repo, LazyFetchGuard::NoPromisorRemote)
+        .unwrap()
+        .write("worktree")
+        .args(["add", "-q", "-b", "side"])
+        .arg(tmp.path().join("side"))
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    assert!(tmp.path().join("side").is_dir());
+    assert!(!marker.exists(), "post-checkout ran");
+    // Plain git runs it, so the hook itself works.
+    let plain = tmp.path().join("plain");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "plain",
+            plain.to_str().unwrap(),
+        ],
+    );
+    assert!(marker.exists());
+}
+
 include!("tests/config_includes.rs");
 
 include!("tests/repository_layout.rs");

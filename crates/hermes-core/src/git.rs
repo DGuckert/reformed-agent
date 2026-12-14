@@ -272,6 +272,20 @@ impl ReadOnlyGit {
         self.0.arg(read.name()).args(read.guards());
         self.0
     }
+
+    /// `git <subcommand>` for a caller that changes the repository on
+    /// purpose, as `/worktree` adds and removes worktrees and deletes their
+    /// branches. Hooks are off too, since a checkout or a ref update runs
+    /// them. The caller's arguments decide what is written.
+    pub fn write(self, subcommand: &str) -> Command {
+        #[cfg(windows)]
+        const NO_HOOKS: &str = "NUL";
+        #[cfg(not(windows))]
+        const NO_HOOKS: &str = "/dev/null";
+        let mut cmd = self.config("core.hooksPath", NO_HOOKS).0;
+        cmd.arg(subcommand);
+        cmd
+    }
 }
 
 /// [`workspace_git`] for the git program `git`.
