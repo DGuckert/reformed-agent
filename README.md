@@ -103,6 +103,39 @@ release with the new names it is `reformed-agent-linux-x86_64.tar.gz`:
 gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 ```
 
+### Container image
+
+Releases after v0.23.1 also publish a Linux image (`amd64`, `arm64`) holding the release's
+own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
+`<version>` is the release without its `v`; `latest` names the highest stable release.
+The image runs as user 10000 and keeps its profile in `/data`; for a bind mount, add
+`--user "$(id -u):$(id -g)"`.
+
+```bash
+docker run --rm ghcr.io/yungsnat/reformed-agent:<version> --version
+```
+
+To confirm that this repository's release workflow built and signed an image, look up
+the digest its tag names and verify that digest with cosign 3.1.3 or later and the GitHub
+CLI: the signature, the build provenance and the SBOM. Then run the image by that digest.
+
+```bash
+image=ghcr.io/yungsnat/reformed-agent
+digest="$(docker buildx imagetools inspect "$image:<version>" --format '{{.Manifest.Digest}}')"
+cosign verify "$image@$digest" \
+  --certificate-identity https://github.com/yungSNAT/reformed-agent/.github/workflows/release.yml@refs/tags/v<version> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+for type in https://slsa.dev/provenance/v1 https://cyclonedx.org/bom; do
+  gh attestation verify "oci://$image@$digest" --repo yungSNAT/reformed-agent \
+    --signer-workflow yungSNAT/reformed-agent/.github/workflows/release.yml \
+    --source-ref refs/tags/v<version> --predicate-type "$type"
+done
+docker run --rm "$image@$digest" --version
+```
+
+The release workflow signs the image index and each platform's image, so `cosign verify`
+also accepts the digest of the `amd64` or `arm64` image.
+
 ### Desktop app
 
 From v0.23.0, download the desktop installer for your platform from
