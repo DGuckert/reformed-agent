@@ -20,12 +20,12 @@ pub(super) const BACKTRACK_EDIT_CANCELLED: &str = "↺ Rewind cancelled; nothing
 pub(super) const BACKTRACK_STALE_PICK: &str =
     "↺ The conversation changed while the picker was open; nothing was picked or removed.";
 
-/// A picked prompt, bound to the history it was picked from.
+/// A picked prompt, bound to the exact session history it was picked from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BacktrackEdit {
     session_id: String,
-    /// History length when the picker opened.
-    message_count: usize,
+    /// Full-history fingerprint when the picker opened.
+    fingerprint: u64,
     /// The prompt's position in that history.
     index: usize,
     /// The prompt's place among the user turns, oldest first.
@@ -33,6 +33,36 @@ pub(super) struct BacktrackEdit {
     /// User turns in that history: the active turns the saved session must hold.
     user_turns: usize,
     content: Option<String>,
+}
+
+/// Deterministic FNV-1a fingerprint over the session id and every message in
+/// the conversation so any insertion, deletion, or same-length replacement
+/// invalidates an open picker or armed edit.
+pub(super) fn history_fingerprint(app: &App) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        *h ^= 0xff;
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(&mut hash, app.session_id.as_bytes());
+    mix(&mut hash, &(app.messages.len() as u64).to_le_bytes());
+    for m in &app.messages {
+        mix(&mut hash, format!("{:?}", m.role).as_bytes());
+        mix(
+            &mut hash,
+            m.content.as_deref().unwrap_or_default().as_bytes(),
+        );
+        mix(
+            &mut hash,
+            m.tool_call_id.as_deref().unwrap_or_default().as_bytes(),
+        );
+        mix(&mut hash, m.name.as_deref().unwrap_or_default().as_bytes());
+    }
+    hash
 }
 
 /// Positions of every user turn, oldest first: the turns `/undo` counts.
@@ -46,20 +76,20 @@ fn user_turns(messages: &[Message]) -> Vec<usize> {
 }
 
 impl BacktrackEdit {
-    /// The prompt a picker entry names, if `app` still holds the history the
-    /// picker showed. Entries carry `index:message_count`.
+    /// The prompt a picker entry names, if `app` still holds the exact history
+    /// the picker showed. Entries carry `index:fingerprint_hex`.
     fn pick(app: &App, value: &str) -> Option<Self> {
-        let (index, message_count) = value.split_once(':')?;
-        let (index, message_count): (usize, usize) =
-            (index.parse().ok()?, message_count.parse().ok()?);
-        if app.messages.len() != message_count {
+        let (index, fp_hex) = value.split_once(':')?;
+        let index: usize = index.parse().ok()?;
+        let fingerprint = u64::from_str_radix(fp_hex, 16).ok()?;
+        if history_fingerprint(app) != fingerprint {
             return None;
         }
         let turns = user_turns(&app.messages);
         let ordinal = turns.iter().position(|&turn| turn == index)?;
         Some(Self {
             session_id: app.session_id.clone(),
-            message_count,
+            fingerprint,
             index,
             ordinal,
             user_turns: turns.len(),
@@ -67,13 +97,9 @@ impl BacktrackEdit {
         })
     }
 
-    /// Whether `app` still holds the history this prompt was picked from.
+    /// Whether `app` still holds the exact history this prompt was picked from.
     fn is_current(&self, app: &App) -> bool {
-        self.session_id == app.session_id
-            && app.messages.len() == self.message_count
-            && app.messages.get(self.index).is_some_and(|m| {
-                m.role == hermes_core::MessageRole::User && m.content == self.content
-            })
+        history_fingerprint(app) == self.fingerprint
     }
 
     /// Archive the picked turn and every later row in the saved session, the
@@ -127,7 +153,7 @@ impl TuiState {
             self.status_message = BACKTRACK_NO_PREVIOUS.to_string();
             return;
         }
-        let message_count = app.messages.len();
+        let fingerprint = history_fingerprint(app);
         let items = turns
             .iter()
             .enumerate()
@@ -141,7 +167,7 @@ impl TuiState {
                         truncate_chars(text.lines().next().unwrap_or_default(), 100)
                     ),
                     detail: String::new(),
-                    value: format!("{index}:{message_count}"),
+                    value: format!("{index}:{fingerprint:016x}"),
                 }
             })
             .collect();

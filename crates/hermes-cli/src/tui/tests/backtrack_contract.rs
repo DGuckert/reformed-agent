@@ -1,5 +1,6 @@
 use super::backtrack::{
-    BACKTRACK_EDIT_CANCELLED, BACKTRACK_NO_PREVIOUS, BACKTRACK_PRIME_HINT, BACKTRACK_STALE_PICK,
+    history_fingerprint, BACKTRACK_EDIT_CANCELLED, BACKTRACK_NO_PREVIOUS, BACKTRACK_PRIME_HINT,
+    BACKTRACK_STALE_PICK,
 };
 
 fn backtrack_key(code: crossterm::event::KeyCode) -> KeyEvent {
@@ -29,7 +30,7 @@ fn backtrack_contents(app: &App) -> Vec<String> {
 
 /// The picker value naming the user message at `index` in the current history.
 fn backtrack_value(app: &App, index: usize) -> String {
-    format!("{index}:{}", app.messages.len())
+    format!("{index}:{:016x}", history_fingerprint(app))
 }
 
 /// Every stored row of the session, oldest first, with whether it is active.
@@ -379,10 +380,38 @@ fn a_pick_from_a_history_that_changed_while_the_picker_was_open_is_refused() {
     assert!(state.backtrack_edit.is_none());
     assert_eq!(backtrack_contents(&app), before);
 
+    // Same-length replacement before Enter also invalidates the open picker.
+    let mut app = backtrack_fixture_app();
+    state.handle_key(backtrack_key(KeyCode::Esc), &mut app);
+    state.handle_key(backtrack_key(KeyCode::Esc), &mut app);
+    state.handle_modal_key(backtrack_key(KeyCode::Down));
+    app.messages[3] = Message::user("replaced in place");
+    let before = backtrack_contents(&app);
+    assert!(matches!(
+        state.handle_modal_key(backtrack_key(KeyCode::Enter)),
+        ModalAction::Confirm
+    ));
+    runtime
+        .block_on(process_modal_confirm(&mut state, &mut app))
+        .unwrap();
+    assert!(!state.modal_active());
+    assert_eq!(state.status_message, BACKTRACK_STALE_PICK);
+    assert!(state.input.is_empty());
+    assert!(state.backtrack_edit.is_none());
+    assert_eq!(backtrack_contents(&app), before);
+
     // Values that name no user message in this history arm nothing.
     let app = backtrack_fixture_app();
-    for value in ["2:7", "3:6", "9:7", "3", "x:7"] {
-        state.backtrack_begin_edit(&app, value);
+    let fp = format!("{:016x}", history_fingerprint(&app));
+    for value in [
+        format!("2:{fp}"),
+        "3:0000000000000000".into(),
+        format!("9:{fp}"),
+        "3".into(),
+        format!("x:{fp}"),
+        "3:nothex".into(),
+    ] {
+        state.backtrack_begin_edit(&app, &value);
         assert!(state.backtrack_edit.is_none(), "{value}");
         assert_eq!(state.status_message, BACKTRACK_STALE_PICK);
     }
@@ -395,13 +424,19 @@ fn a_history_that_changed_after_the_pick_refuses_the_rewind_and_keeps_the_edit()
     ) {
         return;
     }
-    let changes: [(&str, fn(&mut App)); 3] = [
+    let changes: [(&str, fn(&mut App)); 4] = [
         // Same text at the same user-turn position, different message.
         ("a duplicate prompt inserted before it", |app| {
             app.messages.splice(
                 3..3,
-                [Message::user("second prompt\nsecond line"), Message::assistant("dup")],
+                [
+                    Message::user("second prompt\nsecond line"),
+                    Message::assistant("dup"),
+                ],
             );
+        }),
+        ("an earlier prompt replaced at the same length", |app| {
+            app.messages[1] = Message::user("altered first prompt");
         }),
         ("the picked prompt rewritten", |app| {
             app.messages[3] = Message::user("rewritten elsewhere");
