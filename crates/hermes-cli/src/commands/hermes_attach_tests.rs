@@ -31,6 +31,20 @@ fn upstream(root: &Path) -> std::path::PathBuf {
     home
 }
 
+/// A keyword search and a recent listing from an empty home find the
+/// attached home's sessions.
+async fn attached_sessions_are_found(own: &Path, upstream: &Path) {
+    let own_sessions =
+        SqliteSessionSearchBackend::new(own.join("sessions.db").to_str().unwrap()).unwrap();
+    let sessions = with_attached_sessions(Arc::new(own_sessions), Some(upstream.to_path_buf()));
+    for query in [Some("notes"), None] {
+        let text = sessions.search(query, None, 5, None).await.unwrap();
+        let found: Value = serde_json::from_str(&text).unwrap();
+        assert!(found["count"].as_u64() >= Some(1), "{found}");
+        assert_eq!(found["results"][0]["home"], "attached", "{found}");
+    }
+}
+
 #[tokio::test]
 async fn a_session_with_an_attached_home_changes_nothing_in_it() {
     let root = tempfile::tempdir().unwrap();
@@ -73,15 +87,7 @@ async fn a_session_with_an_attached_home_changes_nothing_in_it() {
     );
     assert!(commands["/notes"].skill_dir.starts_with(&own));
 
-    let own_sessions =
-        SqliteSessionSearchBackend::new(own.join("sessions.db").to_str().unwrap()).unwrap();
-    let sessions = with_attached_sessions(Arc::new(own_sessions), Some(upstream.clone()));
-    for query in [Some("notes"), None] {
-        let text = sessions.search(query, None, 5, None).await.unwrap();
-        let found: Value = serde_json::from_str(&text).unwrap();
-        assert!(found["count"].as_u64() >= Some(1), "{found}");
-        assert_eq!(found["results"][0]["home"], "attached", "{found}");
-    }
+    attached_sessions_are_found(&own, &upstream).await;
 
     assert_eq!(tree(&upstream), before);
     for sidecar in ["state.db-wal", "state.db-shm", "state.db-journal"] {

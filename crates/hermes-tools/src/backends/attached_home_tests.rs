@@ -28,7 +28,7 @@ fn state_db(path: &Path, version: Option<i64>, user_version: i64) {
     conn.execute(
         "INSERT INTO messages (session_id, role, content, timestamp)
          VALUES ('up_one', 'user', ?1, 1794220201)",
-        ["\u{0}json:\"Find the croft ledger.\""],
+        ["\u{0}json:\"Find the croft ledger, caf\\u00e9.\""],
     )
     .unwrap();
     if let Some(version) = version {
@@ -193,8 +193,14 @@ async fn the_copy_decodes_content_and_leaves_metadata_rows_out() {
     let empty = json!({"success": true, "results": []});
     let found = search(empty.clone(), home.path(), Some("ledger"), 5).await;
     let summary = found["results"][0]["summary"].as_str().unwrap();
-    assert!(summary.contains("\"Find the croft ledger.\""), "{summary}");
-    assert!(!summary.contains("json:"), "{summary}");
+    assert!(
+        summary.contains("Find the croft ledger, café."),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("json:") && !summary.contains("\"Find"),
+        "{summary}"
+    );
     let metadata = search(empty, home.path(), Some("metadata"), 5).await;
     assert_eq!(metadata["count"], 0);
 }
@@ -329,14 +335,20 @@ fn write_skill(root: &Path, name: &str, body: &str) {
     .unwrap();
 }
 
-#[tokio::test]
-async fn this_homes_skill_wins_and_edits_stay_in_this_home() {
+/// This home with a `notes` skill, attached to one with `notes` and `ledger`.
+fn skill_homes() -> (tempfile::TempDir, tempfile::TempDir, Arc<dyn SkillProvider>) {
     let (own_home, upstream) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     write_skill(own_home.path(), "notes", "Own notes.");
     write_skill(upstream.path(), "notes", "Upstream notes.");
     write_skill(upstream.path(), "ledger", "Upstream ledger.");
     let provider =
         with_attached_skills(skills(own_home.path()), Some(upstream.path().to_path_buf()));
+    (own_home, upstream, provider)
+}
+
+#[tokio::test]
+async fn this_homes_skill_wins_a_shared_name() {
+    let (_own_home, _upstream, provider) = skill_homes();
     let notes = provider.get_skill("notes").await.unwrap().unwrap();
     assert!(notes.content.contains("Own notes."));
     let ledger = provider.get_skill("ledger").await.unwrap().unwrap();
@@ -351,7 +363,11 @@ async fn this_homes_skill_wins_and_edits_stay_in_this_home() {
         .collect();
     names.sort();
     assert_eq!(names, ["ledger", "notes"]);
+}
 
+#[tokio::test]
+async fn edits_to_skills_stay_in_this_home() {
+    let (own_home, upstream, provider) = skill_homes();
     let before = fs::read(upstream.path().join("skills/ledger/SKILL.md")).unwrap();
     provider
         .update_skill("ledger", "Edited ledger.")

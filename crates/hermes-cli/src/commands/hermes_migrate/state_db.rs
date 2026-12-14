@@ -90,34 +90,14 @@ fn message(row: &rusqlite::Row<'_>, names: &[&str]) -> Result<Value, &'static st
     Ok(Value::Object(fields))
 }
 
-/// Feeds every session to `importer` in one read transaction and returns the
-/// number of message rows that belong to no session.
-pub(super) fn read(
-    conn: &Connection,
-    importer: &mut SessionImporter<'_>,
-) -> Result<usize, AgentError> {
-    let unreadable = |error: rusqlite::Error| AgentError::Config(failure(&error));
-    let tx = conn.unchecked_transaction().map_err(unreadable)?;
-    let session_columns = columns(&tx, "sessions").map_err(unreadable)?;
-    let message_columns = columns(&tx, "messages").map_err(unreadable)?;
-    if !["id", "started_at"]
-        .iter()
-        .all(|name| session_columns.contains(*name))
-        || !["session_id", "role", "timestamp"]
-            .iter()
-            .all(|name| message_columns.contains(*name))
-    {
-        return Err(AgentError::Config(
-            "could not be read: it lacks the session or message columns Hermes writes".into(),
-        ));
-    }
-    let prompts: bool = tx
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'system_prompts')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(unreadable)?;
+/// The sessions query for the columns this `state.db` has, with each
+/// session's system prompt from `system_prompts` where Hermes keeps it there.
+fn sessions_query(tx: &Connection, session_columns: &HashSet<String>) -> rusqlite::Result<String> {
+    let prompts: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'system_prompts')",
+        [],
+        |row| row.get(0),
+    )?;
     let session_field = |name: &str| {
         if session_columns.contains(name) {
             format!("s.{name}")
@@ -132,7 +112,7 @@ pub(super) fn read(
         (false, true) => "s.system_prompt",
         (false, false) => "NULL",
     };
-    let sessions_sql = format!(
+    Ok(format!(
         "SELECT {}, {prompt} FROM sessions s{} ORDER BY s.id",
         SESSION_FIELDS.map(session_field).join(", "),
         if joined {
@@ -140,7 +120,27 @@ pub(super) fn read(
         } else {
             ""
         }
-    );
+    ))
+}
+
+/// The sessions and messages queries, and the message fields the second
+/// reads; a `state.db` without the columns Hermes always writes is refused.
+fn queries(tx: &Connection) -> Result<(String, String, Vec<&'static str>), AgentError> {
+    let unreadable = |error: rusqlite::Error| AgentError::Config(failure(&error));
+    let session_columns = columns(tx, "sessions").map_err(unreadable)?;
+    let message_columns = columns(tx, "messages").map_err(unreadable)?;
+    if !["id", "started_at"]
+        .iter()
+        .all(|name| session_columns.contains(*name))
+        || !["session_id", "role", "timestamp"]
+            .iter()
+            .all(|name| message_columns.contains(*name))
+    {
+        return Err(AgentError::Config(
+            "could not be read: it lacks the session or message columns Hermes writes".into(),
+        ));
+    }
+    let sessions_sql = sessions_query(tx, &session_columns).map_err(unreadable)?;
     let message_names: Vec<&str> = MESSAGE_FIELDS
         .into_iter()
         .filter(|name| message_columns.contains(*name))
@@ -149,6 +149,45 @@ pub(super) fn read(
         "SELECT {} FROM messages WHERE session_id = ?1 ORDER BY rowid",
         message_names.join(", ")
     );
+    Ok((sessions_sql, messages_sql, message_names))
+}
+
+/// A session row and its messages as an export record.
+fn session(
+    row: &rusqlite::Row<'_>,
+    id: &str,
+    messages: &mut rusqlite::Statement<'_>,
+    message_names: &[&str],
+    invalid: &dyn Fn(&str) -> AgentError,
+) -> Result<ExportSession, AgentError> {
+    let unreadable = |error: rusqlite::Error| AgentError::Config(failure(&error));
+    let mut record = Map::new();
+    for (index, name) in SESSION_FIELDS
+        .iter()
+        .chain(["system_prompt"].iter())
+        .enumerate()
+    {
+        let field = value(row.get_ref(index).map_err(unreadable)?).map_err(invalid)?;
+        record.insert((*name).to_string(), field);
+    }
+    let mut transcript = Vec::new();
+    let mut message_rows = messages.query([id]).map_err(unreadable)?;
+    while let Some(message_row) = message_rows.next().map_err(unreadable)? {
+        transcript.push(message(message_row, message_names).map_err(invalid)?);
+    }
+    record.insert("messages".into(), Value::Array(transcript));
+    serde_json::from_value(Value::Object(record)).map_err(|_| invalid("invalid session record"))
+}
+
+/// Feeds every session to `importer` in one read transaction and returns the
+/// number of message rows that belong to no session.
+pub(super) fn read(
+    conn: &Connection,
+    importer: &mut SessionImporter<'_>,
+) -> Result<usize, AgentError> {
+    let unreadable = |error: rusqlite::Error| AgentError::Config(failure(&error));
+    let tx = conn.unchecked_transaction().map_err(unreadable)?;
+    let (sessions_sql, messages_sql, message_names) = queries(&tx)?;
     let mut sessions = tx.prepare(&sessions_sql).map_err(unreadable)?;
     let mut messages = tx.prepare(&messages_sql).map_err(unreadable)?;
     let mut rows = sessions.query([]).map_err(unreadable)?;
@@ -165,23 +204,7 @@ pub(super) fn read(
             .unwrap_or_else(|| format!("#{position}"));
         let invalid = |reason: &str| AgentError::Config(format!("session {label}: {reason}"));
         let id = id.ok_or_else(|| invalid("invalid session ID"))?;
-        let mut record = Map::new();
-        for (index, name) in SESSION_FIELDS
-            .iter()
-            .chain(["system_prompt"].iter())
-            .enumerate()
-        {
-            let field = value(row.get_ref(index).map_err(unreadable)?).map_err(invalid)?;
-            record.insert((*name).to_string(), field);
-        }
-        let mut transcript = Vec::new();
-        let mut message_rows = messages.query([&id]).map_err(unreadable)?;
-        while let Some(message_row) = message_rows.next().map_err(unreadable)? {
-            transcript.push(message(message_row, &message_names).map_err(invalid)?);
-        }
-        record.insert("messages".into(), Value::Array(transcript));
-        let exported: ExportSession = serde_json::from_value(Value::Object(record))
-            .map_err(|_| invalid("invalid session record"))?;
+        let exported = session(row, &id, &mut messages, &message_names, &invalid)?;
         importer.add(exported, &invalid)?;
     }
     let orphans: i64 = tx

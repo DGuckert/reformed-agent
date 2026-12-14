@@ -147,7 +147,8 @@ pub fn open_attached_state_db(path: &Path) -> Result<Connection, String> {
 }
 
 /// Upstream sessions and messages in this build's search schema: times as
-/// RFC 3339, JSON-encoded content without its marker, metadata rows left out.
+/// RFC 3339, JSON-encoded content decoded (a string to its text, other JSON
+/// kept as JSON text, invalid JSON as stored), metadata rows left out.
 const COPY_SQL: &str = "
 INSERT INTO sessions (id, model, platform, created_at, updated_at, title, message_count,
                       parent_session_id, model_config, end_reason, ended_at)
@@ -162,7 +163,9 @@ FROM upstream.sessions s;
 INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls, created_at, active)
 SELECT m.session_id, m.role,
        CASE WHEN substr(CAST(m.content AS BLOB), 1, 6) = x'006a736f6e3a'
-            THEN CAST(substr(CAST(m.content AS BLOB), 7) AS TEXT) ELSE m.content END,
+            THEN (SELECT CASE WHEN json_valid(j) THEN json_extract(j, '$') ELSE j END
+                  FROM (SELECT CAST(substr(CAST(m.content AS BLOB), 7) AS TEXT) AS j))
+            ELSE m.content END,
        m.tool_call_id, m.tool_calls,
        strftime('%Y-%m-%dT%H:%M:%fZ', m.timestamp, 'unixepoch'), m.active
 FROM upstream.messages m WHERE m.role <> 'session_meta' ORDER BY m.id;
@@ -225,7 +228,8 @@ fn merge_results(own: Vec<Value>, attached: Vec<Value>, recent: bool, limit: usi
         .map(|mut result| {
             result["home"] = json!("attached");
             result
-        });
+        })
+        .collect::<Vec<_>>();
     let mut merged = Vec::new();
     if recent {
         merged.extend(own);
@@ -236,7 +240,7 @@ fn merge_results(own: Vec<Value>, attached: Vec<Value>, recent: bool, limit: usi
             ))
         });
     } else {
-        let (mut own, mut attached) = (own.into_iter(), attached);
+        let (mut own, mut attached) = (own.into_iter(), attached.into_iter());
         loop {
             let pair: Vec<_> = own.next().into_iter().chain(attached.next()).collect();
             if pair.is_empty() {
