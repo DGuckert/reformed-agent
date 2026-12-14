@@ -49,10 +49,6 @@ pub type BackgroundDelegationCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Default wall-clock cap for a single child agent turn-chain.
 pub const DEFAULT_SUB_AGENT_TIMEOUT_SECS: u64 = 600;
-/// Floor on child max_turns regardless of parent budget.
-pub const SUB_AGENT_MIN_TURNS: u32 = 2;
-/// Ceiling on child max_turns to keep sub-tasks bounded.
-pub const SUB_AGENT_MAX_TURNS_CAP: u32 = 12;
 
 /// Lineage record persisted to disk for each spawned sub-agent.
 ///
@@ -433,13 +429,6 @@ impl SubAgentOrchestrator {
     fn build_child_config(&self, req: &SubAgentRequest, sub_agent_id: &str) -> AgentConfig {
         let parent = &self.cfg.parent_config;
 
-        let remaining_parent_turns = parent
-            .max_turns
-            .saturating_sub(req.child_depth.saturating_mul(2));
-        let child_turns = remaining_parent_turns
-            .saturating_div(2)
-            .clamp(SUB_AGENT_MIN_TURNS, SUB_AGENT_MAX_TURNS_CAP);
-
         let child_session_id = match parent.session_id.as_deref() {
             Some(s) if !s.is_empty() => format!("{}::{}", s, sub_agent_id),
             _ => sub_agent_id.to_string(),
@@ -449,7 +438,9 @@ impl SubAgentOrchestrator {
         // A child runs to the end unattended: nothing waits on its cache.
         child.prompt_caching.keep_alive.max_pings = 0;
         child.session_id = Some(child_session_id);
-        child.max_turns = child_turns;
+        // As upstream: `delegation.max_iterations` caps each child; unset, it
+        // has no turn cap (0). Timeout, cost cap and interrupt still apply.
+        child.max_turns = parent.delegation_max_iterations.unwrap_or(0);
         child.stream = false;
         // Keep child sessions silent/contained (Python child quiet_mode semantics).
         child.background_review_enabled = false;
@@ -979,6 +970,85 @@ mod tests {
         assert!(record.is_file(), "{}", record.display());
     }
 
+    /// A child that never finishes: every reply asks for another tool call,
+    /// each priced at $0.006 (60,000 Haiku prompt tokens).
+    fn endless_orchestrator(
+        parent_config: AgentConfig,
+        home: &std::path::Path,
+    ) -> Arc<SubAgentOrchestrator> {
+        let provider = TestProvider(|_: &[Message], _: &[ToolSchema]| {
+            std::future::ready(Ok(LlmResponse {
+                message: Message::assistant_with_tool_calls(
+                    None,
+                    vec![hermes_core::ToolCall {
+                        id: "call-1".into(),
+                        function: hermes_core::FunctionCall {
+                            name: "missing_tool".into(),
+                            arguments: "{}".into(),
+                        },
+                        extra_content: None,
+                    }],
+                ),
+                usage: Some(UsageStats {
+                    prompt_tokens: 60_000, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+                    total_tokens: 60_000,  // nosemgrep: codacy.yaml.security.hard-coded-tokens
+                    ..UsageStats::default()
+                }),
+                model: "claude-haiku-5-5".into(),
+                finish_reason: Some("tool_calls".into()),
+            }))
+        });
+        Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
+            parent_config: AgentConfig {
+                model: "anthropic:claude-haiku-5-5".into(),
+                hermes_home: Some(home.display().to_string()),
+                skip_memory: true,
+                skip_context_files: true,
+                ..parent_config
+            },
+            tool_registry: Arc::new(ToolRegistry::new()),
+            llm_provider: Arc::new(provider),
+            parent_credential_pool: None,
+            parent_interrupt: InterruptController::new(),
+            hermes_home: home.to_path_buf(),
+            parent_session_id: Some("parent".into()),
+            timeout: Duration::from_secs(30),
+            background_delegation_callback: None,
+            code_index: None,
+        }))
+    }
+
+    #[tokio::test]
+    async fn uncapped_child_still_stops_on_max_iterations_and_cost_cap() {
+        let request = |budget: Option<f64>| SubAgentRequest {
+            task: "loop".into(),
+            child_depth: 1,
+            max_depth: 4,
+            parent_budget_remaining_usd: budget,
+            ..Default::default()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let capped = AgentConfig {
+            delegation_max_iterations: Some(3),
+            ..AgentConfig::default()
+        };
+        let out = endless_orchestrator(capped, tmp.path())
+            .execute(request(None))
+            .await;
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["status"], "completed", "{parsed}");
+        assert_eq!(parsed["total_turns"], 3, "{parsed}");
+        assert_eq!(parsed["finished_naturally"], false, "{parsed}");
+
+        // No turn cap: the parent's remaining budget ($0.01) stops it at the second $0.006 turn.
+        let out = endless_orchestrator(AgentConfig::default(), tmp.path())
+            .execute(request(Some(0.01)))
+            .await;
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["total_turns"], 2, "{parsed}");
+        assert_eq!(parsed["finished_naturally"], false, "{parsed}");
+    }
+
     #[tokio::test]
     async fn background_request_dispatches_handle_and_emits_completion_callback() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1066,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn build_child_config_clamps_turns() {
+    fn build_child_config_sets_no_turn_cap_by_default() {
         let parent = AgentConfig {
             max_turns: 20,
             model: "m".into(),
@@ -1096,8 +1166,10 @@ mod tests {
             },
             "subagent-test",
         );
-        assert!(child.max_turns >= SUB_AGENT_MIN_TURNS);
-        assert!(child.max_turns <= SUB_AGENT_MAX_TURNS_CAP);
+        assert_eq!(
+            child.max_turns, 0,
+            "no child turn cap by default, as upstream"
+        );
         assert_eq!(child.session_id.as_deref(), Some("root::subagent-test"));
         assert_eq!(child.max_cost_usd, Some(1.25));
         assert!(child.skip_memory);

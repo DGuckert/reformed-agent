@@ -361,6 +361,11 @@ pub struct AgentConfig {
     #[serde(default = "default_max_delegate_depth")]
     pub max_delegate_depth: u32,
 
+    /// `delegation.max_iterations`: each child agent's turn cap. `None`
+    /// leaves children uncapped, as upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_max_iterations: Option<u32>,
+
     /// Optional config-level model override for delegated child agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_model: Option<String>,
@@ -779,6 +784,7 @@ impl Default for AgentConfig {
             max_tokens: None,
             max_concurrent_delegates: default_max_concurrent_delegates(),
             max_delegate_depth: default_max_delegate_depth(),
+            delegation_max_iterations: None,
             delegation_model: None,
             delegation_provider: None,
             delegation_base_url: None,

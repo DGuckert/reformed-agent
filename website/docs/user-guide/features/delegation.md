@@ -163,15 +163,14 @@ Certain toolsets are blocked for subagents regardless of what you specify:
 
 ## Max Iterations
 
-Each subagent has an iteration limit (default: 50) that controls how many tool-calling turns it can take:
+Subagents have no turn cap by default, as in upstream Hermes Agent v1.0. Earlier releases of this port capped each child at 12 turns (fewer when the parent's `max_turns` was low); that cap is gone, and the parent's `max_turns` no longer limits its children. **A long delegated task can therefore make more model calls and cost more than before.** A child still stops after 600 seconds of wall-clock time, at `agent.max_session_cost_usd` or the parent's remaining budget, or when the parent is interrupted. To cap each child's turns, set `delegation.max_iterations`:
 
-```python
-delegate_task(
-    goal="Quick file check",
-    context="Check if /etc/nginx/nginx.conf exists and print its first 10 lines",
-    max_iterations=10  # Simple task, don't need many turns
-)
+```yaml
+delegation:
+  max_iterations: 30   # unset, null, 0, -1 or "unlimited" = no cap
 ```
+
+The setting applies to every child; a `max_iterations` value passed to `delegate_task` is not used.
 
 ## Child Timeout
 
@@ -262,7 +261,7 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  max_iterations: 50                        # Max turns per child (default: 50)
+  # max_iterations: 50                      # Turn cap per child (default: unset = no cap)
   # max_concurrent_children: 3              # Parallel children per batch (default: 3)
   # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.

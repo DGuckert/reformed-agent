@@ -215,6 +215,7 @@ pub fn build_agent_config_with_reasoning(
             .filter(|cap| cap.is_finite() && *cap > 0.0),
         max_tokens,
         max_delegate_depth,
+        delegation_max_iterations: config.delegation.max_iterations,
         delegation_model: config
             .delegation
             .model

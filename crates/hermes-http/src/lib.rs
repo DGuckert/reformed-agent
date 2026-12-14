@@ -881,6 +881,7 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
             .agent
             .max_session_cost_usd
             .filter(|cap| cap.is_finite() && *cap > 0.0),
+        delegation_max_iterations: config.delegation.max_iterations,
         delegation_model: config
             .delegation
             .model
@@ -1306,9 +1307,11 @@ mod tests {
         config.delegation.provider = Some(" openrouter ".to_string());
         config.delegation.base_url = Some(" https://openrouter.ai/api/v1 ".to_string());
         config.delegation.api_key = Some(" sk-or-test ".to_string());
+        config.delegation.max_iterations = Some(40);
         config.skills.index_desc_limit = Some(120);
 
         let agent_config = build_agent_config(&config, "nous:hermes-3");
+        assert_eq!(agent_config.delegation_max_iterations, Some(40));
         assert_eq!(agent_config.skills_index_desc_limit, Some(120));
 
         assert_eq!(

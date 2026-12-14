@@ -288,6 +288,33 @@ pub struct DelegationConfig {
     /// Optional direct API key override for delegated child agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    /// Turn cap for each child agent; `None` sets none of its own.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_turn_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_iterations: Option<u32>,
+}
+
+/// A turn limit read as upstream reads `agent.max_turns`: a positive number
+/// (or numeric string) is the limit; null, 0, a negative number,
+/// `"unlimited"` or anything unreadable sets none.
+fn deserialize_turn_limit<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let float = |f: f64| f as i64;
+    let n = match serde_yaml::Value::deserialize(deserializer)? {
+        serde_yaml::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(float)),
+        serde_yaml::Value::String(s) => {
+            let s = s.trim();
+            s.parse().ok().or_else(|| s.parse().ok().map(float))
+        }
+        _ => None,
+    };
+    Ok(n.filter(|n| *n > 0)
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -719,6 +719,27 @@ prompt_caching:
     }
 
     #[test]
+    fn delegation_max_iterations_reads_like_upstream_turn_limit() {
+        let read = |raw: &str| {
+            serde_yaml::from_str::<GatewayConfig>(&format!("delegation:\n  max_iterations: {raw}\n"))
+                .expect("delegation section")
+                .delegation
+                .max_iterations
+        };
+        assert_eq!(GatewayConfig::default().delegation.max_iterations, None);
+        assert_eq!(read("7"), Some(7));
+        assert_eq!(read("7.9"), Some(7));
+        assert_eq!(read("\" 9 \""), Some(9));
+        assert_eq!(read("\"4.5\""), Some(4));
+        assert_eq!(read("99999999999"), Some(u32::MAX));
+        for none in ["null", "0", "-1", "unlimited", "\"\"", "true", "[1]"] {
+            assert_eq!(read(none), None, "{none}");
+        }
+        let cfg: GatewayConfig = serde_yaml::from_str("delegation:\n  max_iterations: 5\n").unwrap();
+        assert!(serde_yaml::to_string(&cfg).unwrap().contains("max_iterations: 5"));
+    }
+
+    #[test]
     fn prompt_profile_and_hashline_edit_config_defaults_and_roundtrips() {
         let def = GatewayConfig::default();
         assert_eq!(def.prompt.profile, PromptProfile::Standard);

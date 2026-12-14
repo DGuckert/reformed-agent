@@ -179,6 +179,15 @@ mod tests {
     }
 
     #[test]
+    fn test_build_agent_config_maps_delegation_max_iterations() {
+        let mut cfg = GatewayConfig::default();
+        assert_eq!(build_agent_config(&cfg, "openai:gpt-4o").delegation_max_iterations, None);
+        cfg.delegation.max_iterations = Some(40);
+        let agent_cfg = build_agent_config(&cfg, "openai:gpt-4o");
+        assert_eq!(agent_cfg.delegation_max_iterations, Some(40));
+    }
+
+    #[test]
     fn test_build_agent_config_maps_delegation_provider_model_runtime_overrides() {
         let mut cfg = GatewayConfig::default();
         cfg.delegation.model = Some(" google/gemini-3-flash-preview ".to_string());
