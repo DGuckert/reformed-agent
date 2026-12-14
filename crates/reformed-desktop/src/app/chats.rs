@@ -365,3 +365,6 @@ impl DesktopApp {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

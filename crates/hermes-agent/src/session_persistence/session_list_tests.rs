@@ -232,3 +232,13 @@ fn only_the_preview_is_lost_when_the_first_message_cannot_be_read_or_starts_with
     assert_eq!(page.sessions[0].preview, "");
     assert_eq!(page.sessions[1].preview, "hello");
 }
+
+#[test]
+fn saved_chats_are_not_marked_in_a_file_that_is_not_a_database() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.db");
+    std::fs::write(&path, [b'x'; 4096]).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert!(SessionPersistence::ensure_desktop_instances(&conn).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), [b'x'; 4096]);
+}
