@@ -31,8 +31,10 @@ pub fn args(source: &str, apply: bool) -> Vec<String> {
     if !source.is_empty() {
         args.extend(["--from".to_owned(), source.to_owned()]);
     }
+    // The profile's home always exists here, and migrate refuses one without this, even to preview.
+    args.push("--into-existing".to_owned());
     if apply {
-        args.extend(["--apply".to_owned(), "--into-existing".to_owned()]);
+        args.push("--apply".to_owned());
     }
     args
 }

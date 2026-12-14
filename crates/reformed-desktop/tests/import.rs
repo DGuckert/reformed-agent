@@ -41,13 +41,16 @@ fn fixture(mode: &[&str]) -> (Config, tempfile::TempDir) {
 
 #[test]
 fn args_name_the_folder_only_when_given_and_apply_adds_to_the_existing_home() {
-    assert!(args("", false).is_empty());
-    assert!(args("   ", false).is_empty());
-    assert_eq!(args("  /h  ", false), strings(&["--from", "/h"]));
-    assert_eq!(args("", true), strings(&["--apply", "--into-existing"]));
+    assert_eq!(args("", false), strings(&["--into-existing"]));
+    assert_eq!(args("   ", false), strings(&["--into-existing"]));
+    assert_eq!(
+        args("  /h  ", false),
+        strings(&["--from", "/h", "--into-existing"])
+    );
+    assert_eq!(args("", true), strings(&["--into-existing", "--apply"]));
     assert_eq!(
         args(" /h ", true),
-        strings(&["--from", "/h", "--apply", "--into-existing"])
+        strings(&["--from", "/h", "--into-existing", "--apply"])
     );
 }
 
@@ -58,7 +61,7 @@ fn import_waits_for_a_successful_preview_of_the_same_folder() {
     assert_eq!(flow.begin(true), None);
     assert!(!flow.busy);
 
-    assert_eq!(flow.begin(false), Some(Vec::new()));
+    assert_eq!(flow.begin(false), Some(strings(&["--into-existing"])));
     assert!(flow.busy);
     assert_eq!(flow.begin(false), None, "one run at a time");
     assert_eq!(flow.begin(true), None);
@@ -77,13 +80,13 @@ fn import_waits_for_a_successful_preview_of_the_same_folder() {
     assert!(flow.can_import());
 
     // A preview in progress disables Import too.
-    assert_eq!(flow.begin(false), Some(Vec::new()));
+    assert_eq!(flow.begin(false), Some(strings(&["--into-existing"])));
     assert!(!flow.can_import());
     flow.finish(false, String::new(), outcome(true, &["a"]));
 
     assert_eq!(
         flow.begin(true),
-        Some(strings(&["--apply", "--into-existing"]))
+        Some(strings(&["--into-existing", "--apply"]))
     );
     assert!(flow.busy);
     flow.finish(true, String::new(), outcome(true, &["c"]));
@@ -152,7 +155,7 @@ fn the_page_previews_then_imports() {
 
     page.get_by_label("Preview").click();
     page.run();
-    assert_eq!(page.state().1, vec![(false, Vec::new())]);
+    assert_eq!(page.state().1, vec![(false, strings(&["--into-existing"]))]);
     assert!(page.state().0.busy);
     page.get_by_label("Working…");
     assert!(page.get_by_label("Preview").accesskit_node().is_disabled());
@@ -169,7 +172,7 @@ fn the_page_previews_then_imports() {
     page.run();
     assert_eq!(
         page.state().1[1],
-        (true, strings(&["--apply", "--into-existing"]))
+        (true, strings(&["--into-existing", "--apply"]))
     );
     assert_eq!(page.state().1.len(), 2);
 }
@@ -279,8 +282,8 @@ fn the_app_runs_the_preview_and_the_import_off_the_paint_thread() {
     assert_eq!(
         *seen.lock().unwrap(),
         vec![
-            strings(&["--from", "/h"]),
-            strings(&["--from", "/h", "--apply", "--into-existing"]),
+            strings(&["--from", "/h", "--into-existing"]),
+            strings(&["--from", "/h", "--into-existing", "--apply"]),
         ]
     );
 
