@@ -1006,6 +1006,54 @@ fn is_fork_bomb(command: &str) -> bool {
     FORK_BOMB_PATTERN.is_match(&unquoted)
 }
 
+fn is_disk_format_target(arg: &str) -> bool {
+    let stripped = arg.trim_matches(['"', '\'']);
+    let bytes = stripped.as_bytes();
+    (bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || stripped.len() >= 5 && stripped[..5].eq_ignore_ascii_case("/dev/")
+}
+
+fn is_disk_format_words(words: &[&str]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let prog = first
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(first)
+        .to_ascii_lowercase();
+    match prog.as_str() {
+        "format-volume" => true,
+        "format" | "format.com" | "format.exe" => {
+            words[1..].iter().any(|arg| is_disk_format_target(arg))
+        }
+        "nvme"
+            if words
+                .get(1)
+                .is_some_and(|w| w.eq_ignore_ascii_case("format")) =>
+        {
+            words[2..].iter().any(|arg| is_disk_format_target(arg))
+        }
+        "cmd" | "cmd.exe" => words
+            .iter()
+            .position(|w| w.eq_ignore_ascii_case("/c") || w.eq_ignore_ascii_case("/k"))
+            .is_some_and(|idx| is_disk_format_words(&words[idx + 1..])),
+        _ => false,
+    }
+}
+
+fn is_disk_format_command(command: &str) -> bool {
+    if WINDOWS_FORMAT_PATH.is_match(command) {
+        return true;
+    }
+    pipe_shell::command_lines::command_lines(command).is_ok_and(|read| {
+        read.lines.iter().any(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            is_disk_format_words(&words)
+        })
+    })
+}
+
 /// Checks the raw command, then each simple command it runs: behind wrappers,
 /// in a shell's `-c` code and with quoted option words as the shell passes them.
 /// A raw match keeps its own reason when the lines cannot be read.
@@ -1661,6 +1709,7 @@ impl ApprovalManager {
     fn evaluate_confirmation_patterns(&self, command: &str) -> ApprovalDecision {
         let normalized = collapse_command(command);
         if delete_without_where(&normalized)
+            || is_disk_format_command(command)
             || pipe_shell::pipes_remote_content_to_shell(command)
             || pipe_shell::sources_remote_process_substitution(command)
             || pipe_shell::runs_downloaded_script(command)

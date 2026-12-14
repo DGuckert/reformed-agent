@@ -1,9 +1,14 @@
 static FORK_BOMB_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[;&|\n]\s*):\(\)\s*\{[^}]*:\s*\|\s*:[^}]*\}").unwrap());
 
-/// `format` as a command word aimed at a bare drive letter (`D:`) or a `/dev/`
-/// path within the same simple command, stopping at redirections or separators.
-const FORMAT_DISK: &str = r#"(?i)(?:^|[^\w.-])format(?:\.com|\.exe)?\s+(?:[^\s;&|<>]+\s+)*?["']?(?:[a-z]:["']?(?:\s|$|[;&|<>])|/dev/)"#;
+/// Windows backslash-qualified `format` executable at command position (since
+/// POSIX shell unescaping consumes backslashes in `command_lines`).
+static WINDOWS_FORMAT_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(?:^|[;&|\n(]\s*)(?:cmd(?:\.exe)?\s+/[ck]\s+)?[A-Za-z]:\\[\w.\\-]+\\format(?:\.com|\.exe)?\s+(?:[^\s;&|<>)]+\s+)*?["']?(?:[A-Za-z]:["']?(?:\s|$|[;&|<>)]|$)|/dev/)"#,
+    )
+    .unwrap()
+});
 
 static DENIED_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
@@ -35,9 +40,7 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // Process killing
         Regex::new(r"(?i)\bkill\s+-9\b").unwrap(),
         Regex::new(r"(?i)\bkillall\s+(?:-[A-Za-z]*9|-[A-Za-z]*KILL|-[A-Za-z]*SIGKILL|-s\s+(?:9|KILL)|-r\b)").unwrap(),
-        // Disk operations
-        Regex::new(FORMAT_DISK).unwrap(),
-        Regex::new(r"(?i)\bformat-volume\b").unwrap(),
+        // Disk operations (format / Format-Volume handled via command-position lexer)
         Regex::new(
             r#"(?i)(?:^|[;&|\n]\s*)(?:(?:sudo|env)\s+)*(?:(?:/[\w./-]+/)?mkfs(?:\.[A-Za-z0-9_+-]+)?\b|(?:[A-Za-z]:\\[\w.\\-]+\\)?diskpart(?:\.exe)?\b)"#,
         )

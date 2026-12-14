@@ -357,6 +357,9 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         "ruff format . && cat /dev/null",
         "ruff format .; ls /dev/",
         r"dotnet format C:\repo\app.sln",
+        "echo format D:",
+        "printf 'format D:'",
+        "ruff format D:",
         "echo format the notes",
         "printf 'format: %s' ok",
         "echo 'not a fork bomb'",
@@ -375,6 +378,7 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         );
     }
     assert!(!is_fork_bomb(r#"echo "note; \" :(){ :|:& };:""#));
+    assert!(!is_disk_format_words(&[]));
 
     for denied in [
         ":(){ :|:& };:",
@@ -404,6 +408,9 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         "format D:;",
         "format D:|",
         "format D:&",
+        "'format' D:",
+        r"f\ormat D:",
+        "(format D:)",
         "format d: /fs:ntfs /q",
         "format /Q C:",
         "format /FS:NTFS D:",
