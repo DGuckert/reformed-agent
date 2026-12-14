@@ -183,10 +183,10 @@ fn normalize_model_block(map: &mut Mapping) {
                 (Some(p), Some(d)) => format!("{}:{d}", canonical_custom_provider_name(p)),
                 (None, Some(d)) => d.to_string(),
                 (Some(p), None) => format!("{}:", canonical_custom_provider_name(p)),
-                // No model and no endpoint chosen, as in `model: {}`, which Python
-                // reads as unset. An endpoint without a provider still fails to load.
+                // `model: {}`, which Python reads as unset, sets nothing; any other
+                // block without a route is kept as written and fails to load.
                 (None, None) => {
-                    if base_url.is_some() || api_key.is_some() || api_key_env.is_some() {
+                    if m.keys().any(|k| *k != key("persist_switch_by_default")) {
                         map.insert(model_key, Value::Mapping(m));
                     }
                     return;
@@ -1209,7 +1209,7 @@ platform_toolsets:
             let cfg = crate::load_user_config_file(&path).expect(raw);
             assert_eq!(cfg.model, None, "{raw}");
         }
-        // An endpoint with no provider to hold it is still refused, not dropped.
+        // A block that sets something without a route is still refused, not dropped.
         std::fs::write(&path, "model: {base_url: 'https://x.invalid/v1'}\n").unwrap();
         assert!(crate::load_user_config_file(&path).is_err());
     }
