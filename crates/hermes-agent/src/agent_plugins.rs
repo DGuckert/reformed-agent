@@ -21,9 +21,14 @@ use crate::plugin_provenance::{fingerprint, plain_dir, plain_file, present, LITT
 
 pub mod load;
 mod policy;
+mod servers;
 pub mod trust;
 
 pub use policy::{ServerPolicy, ToolCost};
+pub use servers::run_time_fetch;
+use servers::{read_mcp, translate};
+#[cfg(test)]
+use servers::{scoped, valid_headers, validate_url};
 
 /// `$schema` of a v1 `plugin.json`.
 pub const PLUGIN_SCHEMA_V1: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
@@ -335,8 +340,6 @@ fn valid_plugin_name(name: &str) -> bool {
 fn all_strings(values: &[Value]) -> bool {
     values.iter().all(Value::is_string)
 }
-
-include!("agent_plugins_servers.rs");
 
 /// Skill folders (`skills/<name>/SKILL.md`), counted only: skills from
 /// packages are not loaded yet.

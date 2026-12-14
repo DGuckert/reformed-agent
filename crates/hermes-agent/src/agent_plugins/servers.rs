@@ -1,9 +1,10 @@
-// Translating `mcp.json` servers and run time fetch checks.
-// Split from `agent_plugins.rs`; included into the same module.
+//! Translating `mcp.json` servers and run time fetch checks.
+
+use super::*;
 
 /// The server entries of root `mcp.json`, or none with one diagnostic when
 /// the file itself is unusable.
-fn read_mcp(root: &Path, diagnostics: &mut Vec<Diagnostic>) -> Map<String, Value> {
+pub(super) fn read_mcp(root: &Path, diagnostics: &mut Vec<Diagnostic>) -> Map<String, Value> {
     let path = root.join("mcp.json");
     if !present(&path) {
         return Map::new();
@@ -31,7 +32,12 @@ fn read_mcp(root: &Path, diagnostics: &mut Vec<Diagnostic>) -> Map<String, Value
     })
 }
 
-fn translate(name: &str, entry: &Value, root: &Path, data: &Path) -> Result<Transport, String> {
+pub(super) fn translate(
+    name: &str,
+    entry: &Value,
+    root: &Path,
+    data: &Path,
+) -> Result<Transport, String> {
     let entry = entry
         .as_object()
         .filter(|_| !name.trim().is_empty())
@@ -170,7 +176,7 @@ fn expand(value: &str, root: &Path, data: &Path) -> String {
 }
 
 /// `relative` under `root`, refused when it would leave it.
-fn scoped(root: &Path, relative: &str) -> Result<PathBuf, String> {
+pub(super) fn scoped(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let escapes = || "path escapes its resolved root".to_string();
     let mut path = root.to_path_buf();
     let mut depth = 0usize;
@@ -233,7 +239,7 @@ fn headers_of(entry: &Map<String, Value>) -> Option<BTreeMap<String, String>> {
 
 /// Absolute http(s), no user information or fragment; plain http only for
 /// `localhost` or a loopback address.
-fn validate_url(value: Option<&Value>) -> Result<String, String> {
+pub(super) fn validate_url(value: Option<&Value>) -> Result<String, String> {
     let text = value
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
@@ -262,7 +268,7 @@ fn validate_url(value: Option<&Value>) -> Result<String, String> {
 
 /// Header names are HTTP tokens, distinct ignoring case; values are strings
 /// without line breaks.
-fn valid_headers(headers: &Value) -> Option<BTreeMap<String, String>> {
+pub(super) fn valid_headers(headers: &Value) -> Option<BTreeMap<String, String>> {
     let headers = string_map(Some(headers))?;
     let token = |name: &String| {
         !name.is_empty()
