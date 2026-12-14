@@ -19,7 +19,19 @@ use hermes_core::git::{output_within_timeout, read_only_git, GitRead};
 const TRAILING_PUNCTUATION: &str = ",.;!?";
 const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube"];
 const HIDDEN_SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "__pycache__"];
-const SENSITIVE_HERMES_SUBDIR: &str = "skills/.hub";
+/// Under the Hermes home, each blocked with everything below it: the
+/// credential stores hermes-tools' write guard denies
+/// (`WRITE_DENY_HERMES_HOME_PREFIX`, less the plugin provenance record, which
+/// is not secret) and the skills hub's internal folder.
+const SENSITIVE_HERMES_PATHS: &[&str] = &[
+    ".env",
+    "auth.json",
+    "auth",
+    "mcp_auth.json",
+    "mcp-tokens",
+    "hub_token",
+    "skills/.hub",
+];
 const SENSITIVE_HOME_FILES: &[&str] = &[
     ".ssh/authorized_keys",
     ".ssh/id_rsa",
@@ -605,31 +617,42 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
 }
 
 fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
-    let home = canonicalize_or_normalize(
-        &hermes_config::paths::account_home_dir()
-            .ok_or_else(|| "home directory is unavailable".to_string())?,
-    );
-    let hermes_home = canonicalize_or_normalize(
-        &std::env::var("HERMES_HOME")
-            .ok()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".hermes")),
-    );
-
-    let mut blocked_exact: Vec<PathBuf> = SENSITIVE_HOME_FILES
-        .iter()
-        .map(|rel| home.join(rel))
+    // The profile folder and the home `HOME`, else `USERPROFILE`, selects: on
+    // Windows the profile folder ignores both, so the two can differ.
+    let mut homes: Vec<PathBuf> = [dirs::home_dir(), hermes_config::paths::account_home_dir()]
+        .into_iter()
+        .flatten()
+        .map(|home| canonicalize_or_normalize(&home))
         .collect();
-    blocked_exact.push(hermes_home.join(".env"));
+    homes.dedup();
+    if homes.is_empty() {
+        return Err("home directory is unavailable".to_string());
+    }
+    let hermes_home = canonicalize_or_normalize(&hermes_config::hermes_home());
+    // Canonical, as `path` is, so an entry that links elsewhere is blocked where it points.
+    let under = |root: &Path, names: &[&str]| -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|name| canonicalize_or_normalize(&root.join(name)))
+            .collect()
+    };
+
+    let mut blocked_exact: Vec<PathBuf> = homes
+        .iter()
+        .flat_map(|home| under(home, SENSITIVE_HOME_FILES))
+        .collect();
+    blocked_exact.extend(
+        hermes_config::paths::auth_json_override().map(|file| canonicalize_or_normalize(&file)),
+    );
     if blocked_exact.iter().any(|blocked| path == blocked) {
         return Err("path is a sensitive credential file and cannot be attached".to_string());
     }
 
-    let mut blocked_dirs: Vec<PathBuf> = SENSITIVE_HOME_DIRS
+    let mut blocked_dirs: Vec<PathBuf> = homes
         .iter()
-        .map(|rel| home.join(rel))
+        .flat_map(|home| under(home, SENSITIVE_HOME_DIRS))
         .collect();
-    blocked_dirs.push(hermes_home.join(SENSITIVE_HERMES_SUBDIR));
+    blocked_dirs.extend(under(&hermes_home, SENSITIVE_HERMES_PATHS));
     if blocked_dirs.iter().any(|dir| path.starts_with(dir)) {
         return Err(
             "path is a sensitive credential or internal Hermes path and cannot be attached"
@@ -874,7 +897,11 @@ mod tests {
             "blocks_the_default_home_credential_stores_when_the_workspace_is_home",
             |home| async move {
                 // The child runs only this test, so it can select the default home.
-                for name in ["HERMES_HOME", "REFORMED_AGENT_HOME", "HERMES_AGENT_ULTRA_HOME"] {
+                for name in [
+                    "HERMES_HOME",
+                    "REFORMED_AGENT_HOME",
+                    "HERMES_AGENT_ULTRA_HOME",
+                ] {
                     std::env::remove_var(name);
                 }
                 let stores = [
