@@ -147,7 +147,7 @@ pub(super) fn enabled_servers_with(
                 }
             };
             if let Transport::Stdio { cwd, .. } = &server.transport {
-                if let Err(why) = ready_cwd(cwd, &package.root, &package.data_root) {
+                if let Err(why) = ready_cwd(cwd, &package.root, &package.data_root, hermes_home) {
                     warnings.push(skipped(why));
                     continue;
                 }
@@ -299,13 +299,14 @@ fn is_symlink_loop_error(err: &std::io::Error) -> bool {
 
 /// Check a server's working folder once links are resolved: it must be in
 /// the plugin folder or its data folder. One in the data folder is created
-/// without traversing symlinks.
-fn ready_cwd(cwd: &Path, root: &Path, data: &Path) -> Result<(), String> {
+/// anchored to `hermes_home` without traversing symlinks at any component.
+fn ready_cwd(cwd: &Path, root: &Path, data: &Path, hermes_home: &Path) -> Result<(), String> {
     let shown = cwd.display();
     let outside =
         || format!("its working folder {shown} leads outside the plugin and its data folder");
-    if let Ok(rel) = cwd.strip_prefix(data) {
-        create_dir_no_symlink(data, rel).map_err(|e| {
+    if cwd.starts_with(data) {
+        let rel = cwd.strip_prefix(hermes_home).map_err(|_| outside())?;
+        create_dir_no_symlink(hermes_home, rel).map_err(|e| {
             if is_symlink_loop_error(&e) {
                 outside()
             } else {
