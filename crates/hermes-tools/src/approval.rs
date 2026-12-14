@@ -1048,8 +1048,63 @@ fn is_disk_format_words(words: &[&str]) -> bool {
     }
 }
 
+fn push_shell_token(current: &mut String, words: &mut Vec<String>) {
+    if !current.is_empty() {
+        words.push(std::mem::take(current));
+    }
+}
+
+fn read_double_quoted_token(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    current: &mut String,
+) {
+    while let Some(inner) = chars.next() {
+        if inner == '\\' && matches!(chars.peek(), Some('"' | '\\')) {
+            if let Some(escaped) = chars.next() {
+                current.push(escaped);
+            }
+        } else if inner == '"' {
+            return;
+        } else {
+            current.push(inner);
+        }
+    }
+}
+
+fn split_shell_commands(command: &str) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => current.extend(chars.by_ref().take_while(|&inner| inner != '\'')),
+            '"' => read_double_quoted_token(&mut chars, &mut current),
+            ';' | '&' | '|' | '\n' | '(' | ')' => {
+                push_shell_token(&mut current, &mut words);
+                if !words.is_empty() {
+                    commands.push(std::mem::take(&mut words));
+                }
+            }
+            c if c.is_whitespace() => push_shell_token(&mut current, &mut words),
+            _ => current.push(ch),
+        }
+    }
+    push_shell_token(&mut current, &mut words);
+    if !words.is_empty() {
+        commands.push(words);
+    }
+    commands
+}
+
 fn is_disk_format_command(command: &str) -> bool {
     if WINDOWS_FORMAT_PATH.is_match(&strip_quoted(command)) {
+        return true;
+    }
+    if split_shell_commands(command).iter().any(|words| {
+        let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+        is_disk_format_words(&refs)
+    }) {
         return true;
     }
     pipe_shell::command_lines::command_lines(command).is_ok_and(|read| {
