@@ -379,7 +379,8 @@ async fn stage_plugin_catalogue_entry(
             )));
         }
         let moved = staged.folder.path().join("package");
-        std::fs::rename(&package, &moved)
+        tokio::fs::rename(&package, &moved)
+            .await
             .map_err(|e| AgentError::Io(format!("Failed to move the plugin's folder: {e}")))?;
         staged.dir = moved;
     }
