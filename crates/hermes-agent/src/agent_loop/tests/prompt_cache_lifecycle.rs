@@ -192,6 +192,12 @@ async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
         .await
         .expect("run");
     assert_eq!(agent.prompt_cache_ttl(), OneHour);
+    let ten_minutes_ago = Instant::now()
+        .checked_sub(Duration::from_secs(600))
+        .expect("ten minutes ago");
+    crate::context::tool_result_prune::record_cache_touch_at("auto-paused", ten_minutes_ago);
+    assert!(!agent.session_cache_cold(), "upgraded 1h session stays warm at 10m");
+    assert!(!agent.prompt_cache_expiring(), "upgraded 1h session not expiring at 10m");
     let body = agent
         .extra_body_for_api_mode(&agent.config.api_mode)
         .unwrap_or_default();

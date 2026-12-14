@@ -1047,6 +1047,54 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["total_turns"], 2, "{parsed}");
         assert_eq!(parsed["finished_naturally"], false, "{parsed}");
+
+        // No turn cap and no monetary cap: parent interrupt cancels the endless child.
+        let interrupt = InterruptController::new();
+        let slow_provider = TestProvider(|_: &[Message], _: &[ToolSchema]| async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok(LlmResponse {
+                message: Message::assistant_with_tool_calls(
+                    None,
+                    vec![hermes_core::ToolCall {
+                        id: "call-1".into(),
+                        function: hermes_core::FunctionCall {
+                            name: "missing_tool".into(),
+                            arguments: "{}".into(),
+                        },
+                        extra_content: None,
+                    }],
+                ),
+                usage: None,
+                model: "claude-haiku-5-5".into(),
+                finish_reason: Some("tool_calls".into()),
+            })
+        });
+        let timed = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
+            parent_config: AgentConfig {
+                model: "anthropic:claude-haiku-5-5".into(),
+                hermes_home: Some(tmp.path().display().to_string()),
+                skip_memory: true,
+                skip_context_files: true,
+                ..AgentConfig::default()
+            },
+            tool_registry: Arc::new(ToolRegistry::new()),
+            llm_provider: Arc::new(slow_provider),
+            parent_credential_pool: None,
+            parent_interrupt: interrupt.clone(),
+            hermes_home: tmp.path().to_path_buf(),
+            parent_session_id: Some("parent".into()),
+            timeout: Duration::from_millis(45),
+            background_delegation_callback: None,
+            code_index: None,
+        }));
+        let out = timed.execute(request(None)).await;
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["status"], "timed_out", "{parsed}");
+
+        interrupt.trigger();
+        let out = timed.execute(request(None)).await;
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["finished_naturally"], false, "{parsed}");
     }
 
     #[tokio::test]

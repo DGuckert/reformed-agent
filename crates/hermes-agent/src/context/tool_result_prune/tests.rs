@@ -481,18 +481,15 @@ fn archive_edge_cases_cover_shallow_path_and_exhausted_attempts() {
 }
 
 #[test]
-fn auto_tier_upgrades_are_remembered_for_the_newest_sessions() {
-    let mut ids = VecDeque::new();
-    remember_newest(&mut ids, "oldest");
-    remember_newest(&mut ids, "kept");
-    for i in 0..CLOCK_SESSIONS_MAX - 1 {
-        remember_newest(&mut ids, &format!("fill-{i}"));
+fn auto_tier_upgrades_persist_across_many_concurrent_sessions() {
+    mark_auto_tier_upgraded("auto-oldest");
+    for i in 0..CLOCK_SESSIONS_MAX + 5 {
+        mark_auto_tier_upgraded(&format!("auto-fill-{i}"));
     }
-    // Marking again moves a session to the newest end instead of adding it twice.
-    remember_newest(&mut ids, "kept");
-    assert_eq!(ids.len(), CLOCK_SESSIONS_MAX);
-    assert!(!ids.contains(&"oldest".to_string()));
-    assert_eq!(ids.back().map(String::as_str), Some("kept"));
-    mark_auto_tier_upgraded("auto-marked");
-    assert!(auto_tier_upgraded("auto-marked"));
+    assert!(auto_tier_upgraded("auto-oldest"));
+    assert!(auto_tier_upgraded(&format!(
+        "auto-fill-{}",
+        CLOCK_SESSIONS_MAX + 4
+    )));
+    assert!(!auto_tier_upgraded("auto-never-upgraded"));
 }
