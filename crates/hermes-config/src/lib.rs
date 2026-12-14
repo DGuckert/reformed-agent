@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod context_policy;
+pub mod disk_reserve;
 
 /// Project selected for agent and Kanban checkpoints, independent of plugin memory.
 pub fn contextlattice_checkpoint_project() -> String {
