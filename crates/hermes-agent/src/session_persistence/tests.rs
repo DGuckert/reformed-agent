@@ -1380,6 +1380,49 @@ fn pruning_old_sessions_removes_their_tool_result_archives() {
     assert!(left[0].starts_with("recent."), "{left:?}");
 }
 
+/// Archives one lossless compaction for each session; returns the archive folder.
+fn archive_a_compaction_for(home: &Path, sessions: &[&str]) -> PathBuf {
+    use crate::context::{tool_result_prune::PRUNED_SUBDIR, ContextCompressor, ContextManager};
+    let archives = home.join(PRUNED_SUBDIR);
+    for session in sessions {
+        let mut cm = ContextManager::with_compressor(1_000_000, ContextCompressor::new(2));
+        cm.set_lossless_context(session, archives.clone());
+        for i in 0..3 {
+            cm.add_message(Message::user(format!("question {i}")));
+            cm.add_message(Message::assistant(format!("answer {i}")));
+        }
+        cm.compress_now();
+        assert!(cm.take_lossless_pending().is_some(), "{session} archived");
+    }
+    let names = archive_names(&archives);
+    assert_eq!(names.len(), sessions.len());
+    assert!(
+        names.iter().all(|name| name.contains("_context_")),
+        "{names:?}"
+    );
+    archives
+}
+
+#[test]
+fn deleting_and_pruning_sessions_removes_their_context_archives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    for session in ["old", "recent"] {
+        sp.persist_session(session, &[Message::user("hi")], None, None, None, None)
+            .unwrap();
+    }
+    let archives = archive_a_compaction_for(tmp.path(), &["gone", "old", "recent"]);
+
+    sp.delete_session("gone").unwrap();
+    assert_eq!(archive_names(&archives).len(), 2);
+    mark_session_old(&sp, "old", 40);
+    assert_eq!(sp.prune_sessions(30).unwrap(), 1);
+
+    let left = archive_names(&archives);
+    assert_eq!(left.len(), 1);
+    assert!(left[0].starts_with("recent."), "{left:?}");
+}
+
 #[test]
 fn delete_session_changes_nothing_when_the_store_lacks_the_session() {
     let tmp = tempfile::tempdir().unwrap();

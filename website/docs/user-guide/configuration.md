@@ -705,23 +705,27 @@ prompt_caching:
 
 ## Context Engine
 
-The context engine controls how conversations are managed when approaching the model's token limit. The built-in `compressor` engine uses lossy summarization (see [Context Compression](/docs/developer-guide/context-compression-and-caching)). Plugin engines can replace it with alternative strategies.
+The context engine controls how conversations are managed when approaching the model's token limit. The built-in `compressor` engine replaces older turns with a short summary (see [Context Compression](/docs/developer-guide/context-compression-and-caching)). Plugin engines can replace it with alternative strategies.
 
 ```yaml
 context:
-  engine: "compressor"    # default — built-in lossy summarization
+  engine: "compressor"    # default: a short summary replaces older turns
 ```
 
-To use a plugin engine (e.g., LCM for lossless context management):
+The built-in `lossless` engine keeps what a compaction replaces:
 
 ```yaml
 context:
-  engine: "lcm"          # must match the plugin's name
+  engine: "lossless"      # `lcm` and `lcm-x` select the same engine
 ```
 
-Plugin engines are **never auto-activated** — you must explicitly set `context.engine` to the plugin name. Available engines can be browsed and selected via `hermes plugins` → Provider Plugins → Context Engine.
+With `lossless`, each compaction first writes the turns it replaces to an archive of the session, and the summary names that archive. The agent gets a `context_recall` tool that returns the exact turns behind a summary, or searches every archive of the session, so a detail that compaction dropped can be read back. The session's model writes the summary; if that call fails or takes longer than 45 seconds, the built-in summary is used. The call uses no tools and at most 2,048 output tokens, and its cost is not included in the run's reported cost. A session with a spend cap (`max_cost_usd`) makes no such call and keeps the built-in summary.
 
-See [Memory Providers](/docs/user-guide/features/memory-providers) for the analogous single-select system for memory plugins.
+- **Retention.** Archives are kept until the session is deleted, or pruned after `sessions.retention_days` when `sessions.auto_prune` is on. An archive of a session that was never saved, such as a one-shot run, or one written under a different home from the session store, is not removed with it.
+- **Scope.** Delegated agents, background reviews, isolated runs and runs without a session use `compressor`. `/compress` summarises without an archive.
+- **Untrusted text.** A summary is history, not instructions, and says so in its first line. Text returned by `context_recall` is marked as data.
+
+The engine is a native port of [LCM-X](https://github.com/electricsheephq/lcm-x) and needs no plugin. Any other `context.engine` value logs a warning and uses `compressor`: Python context-engine plugins are not loaded.
 
 ## Iteration Budget Pressure
 

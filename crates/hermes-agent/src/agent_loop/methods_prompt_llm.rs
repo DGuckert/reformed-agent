@@ -104,6 +104,16 @@ impl AgentLoop {
         if self.delegate_depth > 0 {
             schemas.retain(|schema| !schema.name.starts_with("kanban_"));
         }
+        // A turn offered no tools stays without them, and one that brings its
+        // own `context_recall` keeps that one.
+        if !schemas.is_empty()
+            && self.lossless_archive().is_some()
+            && !schemas
+                .iter()
+                .any(|schema| schema.name == crate::context::lossless::recall::NAME)
+        {
+            schemas.push(crate::context::lossless::recall::schema());
+        }
         schemas
     }
 
@@ -354,6 +364,12 @@ impl AgentLoop {
             ctx.compress_now();
         } else {
             ctx.compress();
+        }
+        if ctx.take_lossless_unarchived() {
+            self.emit_status(
+                "lifecycle",
+                "The compacted turns were not archived; context_recall cannot return them.",
+            );
         }
         let after_chars = ctx.total_chars();
         if after_chars >= before_chars {

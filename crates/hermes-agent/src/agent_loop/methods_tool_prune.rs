@@ -77,6 +77,32 @@ impl AgentLoop {
         }
     }
 
+    /// Run start: in lossless mode, let each compaction archive what it
+    /// replaces among this session's archives.
+    fn start_lossless_context(&self, ctx: &mut ContextManager) {
+        if let Some((session_id, dir)) = self.lossless_archive() {
+            ctx.set_lossless_context(session_id, dir);
+        }
+    }
+
+    /// In lossless mode, the session whose compactions are archived and the
+    /// folder its archives go in; the `context_recall` tool reads them there.
+    fn lossless_archive(&self) -> Option<(&str, PathBuf)> {
+        crate::context::lossless::active_session(
+            self.config.lossless_context,
+            self.config.session_id.as_deref(),
+            self.delegate_depth,
+            self.config.isolated,
+        )
+        .map(|session_id| {
+            (
+                session_id,
+                crate::context::resolve_hermes_home(self.config.hermes_home.as_deref())
+                    .join(tool_result_prune::PRUNED_SUBDIR),
+            )
+        })
+    }
+
     /// Before compressing: archive old tool results, which loses nothing.
     /// Returns true when that alone left the history well under the budget
     /// (70%), so no summary is needed.

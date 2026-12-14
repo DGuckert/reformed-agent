@@ -64,6 +64,14 @@ mod tests {
     }
 
     #[test]
+    fn build_agent_config_maps_the_context_engine() {
+        let mut config = GatewayConfig::default();
+        assert!(!build_agent_config(&config, "openai:dynamic").lossless_context);
+        config.context.engine = Some("lcm-x".into());
+        assert!(build_agent_config(&config, "openai:dynamic").lossless_context);
+    }
+
+    #[test]
     fn test_build_agent_config_maps_runtime_provider_api_key_env() {
         let mut cfg = GatewayConfig::default();
         let mut providers = std::collections::HashMap::new();

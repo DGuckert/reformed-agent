@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use hermes_core::{BudgetConfig, Message, MessageRole};
 
 pub mod cache_keep_alive;
+pub(crate) mod lossless;
 pub mod tool_result_prune;
 
 /// Number of recent messages to preserve during compression.
@@ -37,6 +38,18 @@ const USER_CHAR_LIMIT: usize = 1375;
 pub struct ContextCompressor {
     /// Number of the most recent messages to keep unchanged.
     pub recent_messages_count: usize,
+}
+
+/// Where one compression splits the history.
+#[derive(Debug, Clone, Copy)]
+struct Plan {
+    /// End of the leading system block.
+    system_end: usize,
+    /// Start of the block kept as-is.
+    recent_start: usize,
+    /// The user message kept before that block, as an index into
+    /// `system_end..recent_start`.
+    kept_user_at: Option<usize>,
 }
 
 impl ContextCompressor {
@@ -83,10 +96,15 @@ impl ContextCompressor {
 
     /// Prioritise excerpts that mention the requested phrase, if any.
     pub fn compress_with_focus(&self, messages: &[Message], focus: &str) -> Vec<Message> {
-        if messages.is_empty() {
-            return messages.to_vec();
+        match self.plan(messages) {
+            Some(plan) => Self::apply_plan(messages, plan, focus),
+            None => messages.to_vec(),
         }
+    }
 
+    /// Where a compression of `messages` splits it, or `None` when there is
+    /// nothing to summarise.
+    fn plan(&self, messages: &[Message]) -> Option<Plan> {
         // Only summaries carrying our marker may be replaced.
         let system_end = messages
             .iter()
@@ -122,7 +140,7 @@ impl ContextCompressor {
         // 3. The "middle" block: everything between system_end and recent_start.
         //    Its latest user message is also kept unless the recent block
         //    starts with one. If nothing else is in the middle block, there is
-        //    nothing to compress: return unchanged.
+        //    nothing to compress.
         let middle_slice = &messages[system_end..recent_start];
         let kept_user_at = if messages
             .get(recent_start)
@@ -135,10 +153,21 @@ impl ContextCompressor {
                 .rposition(|m| m.role == MessageRole::User)
         };
         let summarised = middle_slice.len() - usize::from(kept_user_at.is_some());
-        if summarised == 0 {
-            return messages.to_vec();
-        }
+        (summarised > 0).then_some(Plan {
+            system_end,
+            recent_start,
+            kept_user_at,
+        })
+    }
 
+    /// The compressed history `plan` describes.
+    fn apply_plan(messages: &[Message], plan: Plan, focus: &str) -> Vec<Message> {
+        let Plan {
+            system_end,
+            recent_start,
+            kept_user_at,
+        } = plan;
+        let middle_slice = &messages[system_end..recent_start];
         let (mut compressed, previous): (Vec<_>, Vec<_>) = messages[..system_end]
             .iter()
             .cloned()
@@ -370,6 +399,13 @@ pub struct ContextManager {
     /// Kept apart from `compressed_transcripts`, whose first entry callers
     /// read as the full history before the first compression.
     pruned_originals: Vec<Vec<Message>>,
+    /// Session and folder that each compaction archives its replaced
+    /// messages in first; `None` keeps compaction lossy.
+    lossless: Option<(String, PathBuf)>,
+    /// The last lossless compaction until its summary is rewritten.
+    lossless_pending: Option<lossless::Pending>,
+    /// The last compaction's archive write failed, until reported.
+    lossless_unarchived: bool,
 }
 
 /// The tool results `after` replaced, each after a copy of the assistant
@@ -423,6 +459,9 @@ impl ContextManager {
             prefill: None,
             archive_dir: None,
             pruned_originals: Vec::new(),
+            lossless: None,
+            lossless_pending: None,
+            lossless_unarchived: false,
         }
     }
 
@@ -442,6 +481,9 @@ impl ContextManager {
             prefill: None,
             archive_dir: None,
             pruned_originals: Vec::new(),
+            lossless: None,
+            lossless_pending: None,
+            lossless_unarchived: false,
         }
     }
 
@@ -561,13 +603,43 @@ impl ContextManager {
     /// keep the replaced messages as a compressed transcript.
     pub fn compress_now(&mut self) {
         let head = self.protected_head.min(self.messages.len());
-        let tail = self.compressor.compress(&self.messages[head..]);
+        let (tail, pending) = match &self.lossless {
+            Some((session_id, dir)) => {
+                lossless::compress(&self.compressor, &self.messages[head..], session_id, dir)
+            }
+            None => (self.compressor.compress(&self.messages[head..]), None),
+        };
         if tail != self.messages[head..] {
             let mut compressed = self.messages[..head].to_vec();
             compressed.extend(tail);
             let replaced = std::mem::replace(&mut self.messages, compressed);
             self.compressed_transcripts.push(replaced);
+            // A lossless compaction leaves no summary pending only when its
+            // archive write failed.
+            self.lossless_unarchived = self.lossless.is_some() && pending.is_none();
+            self.lossless_pending = pending.map(|p| lossless::Pending {
+                at: head + p.at,
+                ..p
+            });
         }
+    }
+
+    /// The last lossless compaction, handed out once, for a model to rewrite
+    /// its summary.
+    pub(crate) fn take_lossless_pending(&mut self) -> Option<lossless::Pending> {
+        self.lossless_pending.take()
+    }
+
+    /// True once after a compaction whose archive write failed.
+    pub(crate) fn take_lossless_unarchived(&mut self) -> bool {
+        std::mem::take(&mut self.lossless_unarchived)
+    }
+
+    /// Before each compaction, archive the messages it replaces in `dir` as
+    /// an archive of `session_id`, and name that archive in the summary (the
+    /// `lossless` module).
+    pub fn set_lossless_context(&mut self, session_id: &str, dir: PathBuf) {
+        self.lossless = Some((session_id.to_string(), dir));
     }
 
     /// Archive pruned tool results in `dir`, which the agent's `read_file`

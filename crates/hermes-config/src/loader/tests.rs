@@ -1887,3 +1887,13 @@ fn warn_keep_mode_failure_handles_ok_and_err() {
         target,
     );
 }
+
+#[test]
+fn an_unknown_context_engine_warns_at_most_once_a_process() {
+    let unknown = crate::config::ContextConfig {
+        engine: Some("lossy".into()),
+    };
+    let (lossless, warnings) = count_warnings(|| [unknown.lossless(), unknown.lossless()]);
+    assert_eq!(lossless, [false, false]);
+    assert!(warnings <= 1, "{warnings} warnings");
+}

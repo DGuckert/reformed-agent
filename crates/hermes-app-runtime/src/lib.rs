@@ -299,6 +299,7 @@ pub fn build_agent_config_with_reasoning(
         harness_profile: config.harness.profile,
         turn_resource_meter: config.display.turn_resource_meter,
         prompt_caching: config.prompt_caching,
+        lossless_context: config.context.lossless(),
         ..AgentConfig::default()
     }
 }

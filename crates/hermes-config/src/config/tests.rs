@@ -705,6 +705,50 @@ prompt_caching:
     }
 
     #[test]
+    fn context_engine_reads_lossless_and_its_aliases_and_is_saved_only_when_set() {
+        let engine = |yaml: &str| {
+            serde_yaml::from_str::<GatewayConfig>(yaml)
+                .expect("context section")
+                .context
+        };
+        assert!(!GatewayConfig::default().context.lossless());
+        for name in ["lossless", "lcm", "lcm-x", " lossless "] {
+            assert!(
+                engine(&format!("context:\n  engine: \"{name}\"\n")).lossless(),
+                "{name}"
+            );
+        }
+        for name in ["compressor", "lossy", "LCMX", ""] {
+            assert!(
+                !engine(&format!("context:\n  engine: \"{name}\"\n")).lossless(),
+                "{name}"
+            );
+        }
+        assert!(!engine("context: {}\n").lossless());
+
+        // A top-level `context:` line; `coding_context:` is another key.
+        let saved = |cfg: &GatewayConfig| {
+            serde_yaml::to_string(cfg)
+                .expect("serialize")
+                .lines()
+                .any(|line| line == "context:")
+        };
+        assert!(GatewayConfig::default().context.is_default());
+        assert!(!saved(&GatewayConfig::default()));
+        let set = GatewayConfig {
+            context: ContextConfig {
+                engine: Some("lcm".into()),
+            },
+            ..Default::default()
+        };
+        assert!(!set.context.is_default());
+        assert!(saved(&set));
+        let back: GatewayConfig =
+            serde_yaml::from_str(&serde_yaml::to_string(&set).expect("serialize")).expect("parse");
+        assert_eq!(back.context, set.context);
+    }
+
+    #[test]
     fn prompt_profile_and_hashline_edit_config_defaults_and_roundtrips() {
         let def = GatewayConfig::default();
         assert_eq!(def.prompt.profile, PromptProfile::Standard);

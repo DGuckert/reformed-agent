@@ -197,6 +197,7 @@ fn gateway_config(
         agent: AgentLoopBehaviorConfig::default(),
         prompt: Default::default(),
         prompt_caching: Default::default(),
+        context: Default::default(),
         home_dir: None,
     }
 }

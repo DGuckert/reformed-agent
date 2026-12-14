@@ -105,7 +105,11 @@ impl AgentLoop {
     /// Try to repair an unknown tool name via case-insensitive or substring matching.
     /// Returns `true` if the tool call was repaired.
     fn repair_tool_call(&self, tc: &mut ToolCall) -> bool {
-        if self.tool_registry.get(&tc.function.name).is_some() {
+        // Summaries of an earlier lossless run may name `context_recall`
+        // whether or not the mode is on now: never repair it into another tool.
+        if self.tool_registry.get(&tc.function.name).is_some()
+            || tc.function.name == crate::context::lossless::recall::NAME
+        {
             return false;
         }
         let names = self.tool_registry.names();
@@ -931,6 +935,40 @@ impl AgentLoop {
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
                 continue;
             }
+            // Lossless mode answers `context_recall` from the session's
+            // archives, unless the turn's tools brought their own.
+            if let Some((session_id, dir)) = self.lossless_archive().filter(|_| {
+                tc.function.name == crate::context::lossless::recall::NAME
+                    && tool_schemas.contains(&crate::context::lossless::recall::schema())
+            }) {
+                let answer = || {
+                    crate::context::lossless::recall::answer(
+                        &tc.id,
+                        &tc.function.arguments,
+                        session_id,
+                        &dir,
+                    )
+                };
+                // File reads off the async worker; a current-thread runtime
+                // cannot hand its thread over, so it reads in place.
+                let multi_thread = tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+                    handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+                });
+                let result = if multi_thread {
+                    tokio::task::block_in_place(answer)
+                } else {
+                    answer()
+                };
+                if result.is_error {
+                    tool_errors.push(hermes_core::ToolErrorRecord {
+                        tool_name: tc.function.name.clone(),
+                        error: result.content.clone(),
+                        turn,
+                    });
+                }
+                results.push(result);
+                continue;
+            }
             if contextlattice_connect_intent
                 && tc.function.name == "terminal"
                 && is_contextlattice_shell_invocation(&tc.function.arguments)
@@ -1135,7 +1173,7 @@ impl AgentLoop {
     /// Metrics (always) + optional Python-style memory/skill review LLM pass on session end.
     /// The review agent's config: no nudges, no delegates, no keep-alive (it
     /// shares the session id, and the session's cache holds the parent's
-    /// prefix, not the review's).
+    /// prefix, not the review's), no context archives under that id.
     fn background_review_config(&self) -> AgentConfig {
         let mut cfg = self.config.clone();
         cfg.background_review_enabled = false;
@@ -1145,6 +1183,7 @@ impl AgentLoop {
         cfg.max_concurrent_delegates = 0;
         cfg.quiet_mode = true;
         cfg.prompt_caching.keep_alive.max_pings = 0;
+        cfg.lossless_context = false;
         cfg.max_turns = if cfg.max_turns == 0 {
             16
         } else {

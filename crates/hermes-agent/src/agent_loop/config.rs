@@ -460,6 +460,12 @@ pub struct AgentConfig {
     #[serde(default)]
     pub prompt_caching: hermes_config::PromptCachingConfig,
 
+    /// Archive what each compaction replaces and name it in the summary
+    /// (`context.engine: lossless`). Takes effect only for a named session's
+    /// top-level, non-isolated run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lossless_context: bool,
+
     /// Ratio (0.0-1.0) at which to proactively degrade to a cheaper model.
     #[serde(default = "default_cost_guard_degrade_at_ratio")]
     pub cost_guard_degrade_at_ratio: f64,
@@ -802,6 +808,7 @@ impl Default for AgentConfig {
             prefill_messages: Vec::new(),
             max_cost_usd: None,
             prompt_caching: hermes_config::PromptCachingConfig::default(),
+            lossless_context: false,
             cost_guard_degrade_at_ratio: default_cost_guard_degrade_at_ratio(),
             cost_guard_degrade_model: None,
             prompt_cost_per_million_usd: None,

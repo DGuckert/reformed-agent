@@ -148,7 +148,7 @@ fn stub_arguments(arguments: &str) -> String {
 /// Start of every archive name of `session_id`: its readable part plus the
 /// SHA-256 of the whole id. The readable part never holds a `.`, so no
 /// session's prefix starts another's.
-fn session_prefix(session_id: &str) -> String {
+pub(super) fn session_prefix(session_id: &str) -> String {
     let digest = Sha256::digest(session_id.as_bytes());
     let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("{}.{hash}_", safe_name_part(session_id))

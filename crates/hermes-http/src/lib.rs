@@ -961,6 +961,7 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
         harness_profile: config.harness.profile,
         turn_resource_meter: config.display.turn_resource_meter,
         prompt_caching: config.prompt_caching,
+        lossless_context: config.context.lossless(),
         ..AgentConfig::default()
     }
 }
@@ -1260,6 +1261,14 @@ mod tests {
 
         assert_eq!(agent_config.prompt_profile, config.prompt.profile);
         assert_eq!(agent_config.prompt_caching, config.prompt_caching);
+    }
+
+    #[test]
+    fn build_agent_config_maps_the_context_engine() {
+        let mut config = GatewayConfig::default();
+        assert!(!build_agent_config(&config, "openai:dynamic").lossless_context);
+        config.context.engine = Some("lossless".into());
+        assert!(build_agent_config(&config, "openai:dynamic").lossless_context);
     }
 
     #[test]
