@@ -490,7 +490,7 @@ async fn drain_http_post(sock: &mut tokio::net::TcpStream) {
 }
 
 #[tokio::test]
-async fn device_poll_truncated_http_400_body_stops_immediately() {
+async fn device_poll_truncated_http_400_body_retries_transient_transport() {
     use tokio::io::AsyncWriteExt;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -504,17 +504,28 @@ async fn device_poll_truncated_http_400_body_stops_immediately() {
             .write_all(b"HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc")
             .await;
         let _ = sock.shutdown().await;
+
+        let (mut sock2, _) = listener.accept().await.unwrap();
+        h.fetch_add(1, Ordering::SeqCst);
+        drain_http_post(&mut sock2).await;
+        let body = r#"{"access_token":"gho_after_400_retry"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock2.write_all(resp.as_bytes()).await;
+        let _ = sock2.shutdown().await;
     });
     let cfg = fixture_config(format!("http://{addr}"));
     let (_, _, poll_ep) = build_device_flow_endpoints(&cfg.github_base).unwrap();
     let deadline = compute_deadline(Duration::from_secs(5)).unwrap();
-    let err = poll_device_token(&poll_ep, &cfg, "dev-1", Duration::ZERO, deadline)
+    let token = poll_device_token(&poll_ep, &cfg, "dev-1", Duration::ZERO, deadline)
         .await
-        .unwrap_err();
-    assert!(err.to_string().contains("status 400"), "{err}");
+        .unwrap();
+    assert_eq!(token, "gho_after_400_retry");
     tokio::time::timeout(Duration::from_secs(2), srv)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }

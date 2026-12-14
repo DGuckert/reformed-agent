@@ -443,3 +443,56 @@ async fn loopback_http_and_https_bypass_proxies_and_pin_localhost_in_subprocess(
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn extra_status_preserves_transport_body_too_large_and_timeout_errors() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ep = validate_http_url(&format!("http://{addr}/oauth"), false).unwrap();
+    let policy = AuthHttpPolicy::new(
+        Duration::from_millis(200),
+        Duration::from_millis(200),
+        16,
+        "reformed-test",
+    );
+    let srv = tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        // 1. Interrupted chunked HTTP 400 -> Transport
+        let (mut s1, _) = listener.accept().await.unwrap();
+        let _ = s1.read(&mut buf).await;
+        let _ = s1
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc")
+            .await;
+        let _ = s1.shutdown().await;
+        // 2. Oversized HTTP 400 -> BodyTooLarge
+        let (mut s2, _) = listener.accept().await.unwrap();
+        let _ = s2.read(&mut buf).await;
+        let _ = s2
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 32\r\n\r\n0123456789abcdef0123456789abcdef")
+            .await;
+        let _ = s2.shutdown().await;
+        // 3. Stalled HTTP 400 -> TimedOut
+        let (mut s3, _) = listener.accept().await.unwrap();
+        let _ = s3.read(&mut buf).await;
+        let _ = s3
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 10\r\n\r\nhi")
+            .await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    });
+    let d1 = compute_deadline(Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        send_bounded_bytes_with_status(&ep, &policy, d1, Some(400), |c, u| c.get(u)).await,
+        Err(AuthHttpError::Transport)
+    );
+    let d2 = compute_deadline(Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        send_bounded_bytes_with_status(&ep, &policy, d2, Some(400), |c, u| c.get(u)).await,
+        Err(AuthHttpError::BodyTooLarge(16))
+    );
+    let d3 = compute_deadline(Duration::from_millis(120)).unwrap();
+    assert_eq!(
+        send_bounded_bytes_with_status(&ep, &policy, d3, Some(400), |c, u| c.get(u)).await,
+        Err(AuthHttpError::TimedOut)
+    );
+    srv.abort();
+}
