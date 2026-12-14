@@ -3,10 +3,13 @@ use std::path::{Path, PathBuf};
 
 use super::{plan_migration, MigrationPlan};
 
+mod child;
+mod control;
 mod credentials;
 mod plan;
 mod routes;
 mod served;
+mod supervisor;
 
 /// A Telegram-shaped token whose 6-character pieces appear in no word the plan prints.
 const TOKEN: &str = "8841920077:QzXv-KpWj_RtYmLs9";

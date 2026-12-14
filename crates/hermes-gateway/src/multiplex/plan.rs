@@ -17,6 +17,9 @@ pub struct MigrationPlan {
     pub parked: Vec<String>,
     /// Faults that would break a profile's bots after migrating.
     pub blockers: Vec<String>,
+    /// The profiles holding a credential an earlier profile holds (default first, then by name),
+    /// which the supervising gateway does not start.
+    pub colliding: Vec<String>,
     /// Credentials the plan could not compare.
     pub unresolved: Vec<String>,
     pub notices: Vec<String>,
@@ -124,7 +127,11 @@ fn claim_credentials<'a>(
             Entry::Vacant(slot) => {
                 slot.insert(name);
             }
-            Entry::Occupied(owner) => plan.blockers.push(format!(
+            Entry::Occupied(owner) => {
+                if !plan.colliding.iter().any(|held| held == name) {
+                    plan.colliding.push(name.to_string());
+                }
+                plan.blockers.push(format!(
                 "profiles '{}' and '{name}' hold the same {} credential ({}). One bot \
                  answers one gateway: give '{name}' its own bot, or remove {} from the \
                  profile that should not answer",
@@ -132,7 +139,8 @@ fn claim_credentials<'a>(
                 bot.platform,
                 bot.env_key,
                 bot.env_key,
-            )),
+            ))
+            }
         }
     }
 }
