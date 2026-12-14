@@ -651,7 +651,7 @@ fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
 fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(dst).is_ok() {
         return Err(std::io::Error::new(
@@ -660,6 +660,14 @@ fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
         ));
     }
     std::fs::rename(src, dst)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_no_replace(_src: &Path, _dst: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "atomic no-replace rename is not supported on this platform",
+    ))
 }
 
 /// Move a staged plugin to `target`, atomically refusing if `target` already exists.
