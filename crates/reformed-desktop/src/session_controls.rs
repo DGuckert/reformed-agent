@@ -4,7 +4,7 @@
 //! session defaults for subsequent prompt admissions (`applies_from: "next_admission"`) without
 //! interrupting the in-flight turn or clearing the composer draft.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, AtomExt, Ui};
 
 use crate::palette;
 
@@ -111,35 +111,47 @@ pub fn show_session_controls(
         .unwrap_or("Auto");
 
     ui.horizontal_wrapped(|ui| {
-        let model_btn = pill_button(format!("Model: {model_label}"));
-        if ui
-            .add_enabled(enabled && !defaults.available_models.is_empty(), model_btn)
-            .clicked()
-        {
+        let note = if defaults.updating {
+            Some("Saving...")
+        } else if streaming {
+            Some("Applies next turn")
+        } else {
+            None
+        };
+        // The Model pill gets what the Effort pill and the note leave on this line (less a
+        // point for rounding), so a long name is cut rather than wrapping the row.
+        let gap = ui.spacing().item_spacing.x;
+        let padding = 2.0 * ui.spacing().button_padding.x;
+        let effort_text = format!("Effort: {effort_label}");
+        // The widest standard effort in this font: each fits, and a longer name is cut.
+        let max_effort_text_width = DEFAULT_REASONING_EFFORTS
+            .iter()
+            .map(|effort| text_width(ui, &format!("Effort: {effort}")))
+            .fold(0.0, f32::max);
+        let effort_width = text_width(ui, &effort_text).min(max_effort_text_width) + padding;
+        let note_width = note.map_or(0.0, |note| gap + text_width(ui, note));
+        let model_text_width =
+            ui.available_size_before_wrap().x - padding - gap - effort_width - note_width - 1.0;
+
+        let model_enabled = enabled && !defaults.available_models.is_empty();
+        let model_text = format!("Model: {model_label}");
+        if capped_pill(ui, model_enabled, model_text, model_text_width).clicked() {
             *model_picker_open = !*model_picker_open;
             if *model_picker_open {
                 *effort_picker_open = false;
             }
         }
 
-        let effort_btn = pill_button(format!("Effort: {effort_label}"));
-        if ui
-            .add_enabled(
-                enabled && !defaults.available_efforts.is_empty(),
-                effort_btn,
-            )
-            .clicked()
-        {
+        let effort_enabled = enabled && !defaults.available_efforts.is_empty();
+        if capped_pill(ui, effort_enabled, effort_text, max_effort_text_width).clicked() {
             *effort_picker_open = !*effort_picker_open;
             if *effort_picker_open {
                 *model_picker_open = false;
             }
         }
 
-        if defaults.updating {
-            ui.label("Saving...");
-        } else if streaming {
-            ui.label("Applies next turn");
+        if let Some(note) = note {
+            ui.label(note);
         }
     });
 
@@ -181,6 +193,34 @@ pub fn show_session_controls(
 }
 
 fn pill_button(label: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(label.into()).color(palette::PLATINUM))
-        .fill(palette::TYRIAN_PURPLE)
+    capped_pill_button(label.into(), f32::INFINITY)
+}
+
+fn capped_pill_button(label: String, max_text_width: f32) -> egui::Button<'static> {
+    let text = egui::RichText::new(label).color(palette::PLATINUM);
+    egui::Button::new(text.atom_max_width(max_text_width)).fill(palette::TYRIAN_PURPLE)
+}
+
+/// A pill whose text beyond `max_text_width` is cut with an ellipsis; a cut pill shows its full
+/// text on hover, and its accessible label is always the full text.
+fn capped_pill(ui: &mut Ui, enabled: bool, text: String, max_text_width: f32) -> egui::Response {
+    let max_text_width = max_text_width.max(0.0);
+    let cut = text_width(ui, &text) > max_text_width;
+    let response = ui.add_enabled(enabled, capped_pill_button(text.clone(), max_text_width));
+    if cut {
+        response
+            .on_hover_text(text.as_str())
+            .on_disabled_hover_text(text)
+    } else {
+        response
+    }
+}
+
+/// Width of `text` on one line in the font a pill or label uses.
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    let wrap = Some(egui::TextWrapMode::Extend);
+    egui::WidgetText::from(text)
+        .into_galley(ui, wrap, f32::INFINITY, egui::FontSelection::Default)
+        .size()
+        .x
 }

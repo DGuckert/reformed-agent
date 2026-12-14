@@ -3,14 +3,14 @@
 //! spacing, whatever the draft and transcript.
 
 use eframe::egui::{self, accesskit};
-use egui_kittest::kittest::{By, Queryable};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use egui_kittest::Harness;
 use reformed_desktop::app::native_options;
 use reformed_desktop::bridge::Status;
 use reformed_desktop::chat::{
     ChatMessage, ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState,
 };
-use reformed_desktop::session_controls::SessionDefaultsState;
+use reformed_desktop::session_controls::{SessionDefaultsState, DEFAULT_REASONING_EFFORTS};
 use reformed_desktop::ui::{self, AppState};
 
 const SIZE: egui::Vec2 = egui::vec2(720.0, 480.0);
@@ -89,9 +89,10 @@ fn window(
 }
 
 /// Asserts that Send and the pills, and whilst this window's reply streams also Stop and
-/// 'Applies next turn', lie wholly inside the window.
+/// 'Applies next turn', lie wholly inside the window on Send's line.
 fn assert_send_row_inside(harness: &Harness<'static, AppState>, streaming: bool) {
     let bounds = harness.ctx.viewport_rect();
+    let send = harness.get_by_label("Send").rect();
     let mut exact = vec!["Send"];
     if streaming {
         exact.extend(["Stop the reply", "Applies next turn"]);
@@ -109,7 +110,21 @@ fn assert_send_row_inside(harness: &Harness<'static, AppState>, streaming: bool)
             bounds.contains_rect(rect),
             "{label} at {rect:?} falls outside the window {bounds:?}"
         );
+        assert!(
+            rect.top() < send.bottom() && rect.bottom() > send.top(),
+            "{label} at {rect:?} is not on Send's line {send:?}"
+        );
     }
+}
+
+/// The width of a pill showing `text` uncut: the text on one line in the button font, plus padding.
+fn natural_pill_width(harness: &Harness<'static, AppState>, text: &str) -> f32 {
+    let style = harness.ctx.global_style();
+    let font = egui::TextStyle::Button.resolve(&style);
+    let galley = harness
+        .ctx
+        .fonts_mut(|fonts| fonts.layout_no_wrap(text.into(), font, egui::Color32::WHITE));
+    galley.size().x + 2.0 * style.spacing.button_padding.x
 }
 
 #[test]
@@ -180,4 +195,64 @@ fn the_send_row_stays_inside_the_smallest_window_with_a_six_line_draft_whilst_th
     let smallest = native_options().viewport.min_inner_size;
     let smallest = smallest.expect("the app sets a minimum window size");
     assert_send_row_inside(&window(SIX_LINES, true, 1.0, smallest, true), true);
+}
+
+/// A 60-character model name and a 30-character effort name, as a gateway may send.
+const LONG_MODEL: &str = "gateway:an-extraordinarily-long-model-name-for-testing-width";
+const LONG_EFFORT: &str = "an-unusually-long-effort-level";
+
+#[test]
+fn the_send_row_stays_on_one_line_in_the_smallest_window_with_long_names_whilst_the_reply_streams()
+{
+    let smallest = native_options().viewport.min_inner_size;
+    let smallest = smallest.expect("the app sets a minimum window size");
+    let mut harness = window(SIX_LINES, true, 1.0, smallest, true);
+    let defaults = &mut harness.state_mut().chat.as_mut().expect("a chat").defaults;
+    defaults.model = Some(LONG_MODEL.into());
+    defaults.reasoning_effort = Some(LONG_EFFORT.into());
+    harness.run();
+    assert_send_row_inside(&harness, true);
+    let model = format!("Model: {LONG_MODEL}");
+    assert_eq!(
+        harness.get_by_label(&model).accesskit_node().description(),
+        Some(model.clone()),
+        "a cut name keeps its full text for screen readers and the hover"
+    );
+    // With no model list the pill is disabled, so this is the disabled pill's hover.
+    assert!(harness.get_by_label(&model).accesskit_node().is_disabled());
+    harness
+        .ctx
+        .all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+    harness.get_by_label(&model).hover();
+    harness.run();
+    assert_eq!(
+        harness.get_all_by_label(&model).count(),
+        2,
+        "hovering the cut pill shows its full name"
+    );
+}
+
+/// A model name that fits beside every standard effort at the default size in any likely font.
+const FITTING_MODEL: &str = "claude-opus-4-6";
+
+#[test]
+fn a_model_name_that_fits_and_every_standard_effort_show_in_full_whilst_the_reply_streams() {
+    for effort in DEFAULT_REASONING_EFFORTS {
+        let mut harness = window(SIX_LINES, true, 1.0, SIZE, false);
+        let defaults = &mut harness.state_mut().chat.as_mut().expect("a chat").defaults;
+        defaults.model = Some(FITTING_MODEL.into());
+        defaults.reasoning_effort = Some((*effort).into());
+        harness.run();
+        for text in [
+            format!("Model: {FITTING_MODEL}"),
+            format!("Effort: {effort}"),
+        ] {
+            let width = harness.get_by_label(&text).rect().width();
+            let full = natural_pill_width(&harness, &text);
+            assert!(
+                (width - full).abs() < 1.0,
+                "'{text}' is {width} wide, not its full {full}"
+            );
+        }
+    }
 }
