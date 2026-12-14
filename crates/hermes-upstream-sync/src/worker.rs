@@ -80,7 +80,7 @@ use crate::drift::{maybe_check_cli_surface_drift, truthy, DriftCheck};
 use crate::event::{valid_delivery_id, SyncEvent};
 use crate::git::git_ref_exists;
 use crate::global_drift::{maybe_check_global_parity_drift, GlobalCheck};
-use crate::queue::{QueueItem, SqliteQueue};
+use crate::queue::{QueueError, QueueItem, SqliteQueue};
 use crate::report::report_status;
 use crate::upkeep::{maybe_create_upkeep_commit_issues, UpkeepCheck, STATE_FILE};
 use crate::{log, Level};
@@ -656,7 +656,8 @@ pub fn recover(tools: &Tools, config: &WorkerConfig, queue: &SqliteQueue) -> Res
 
 /// `worker_loop`: claims and runs rows until [`Tools::stop`] is set,
 /// sleeping between empty polls; with `stop_when_empty` it returns at the
-/// first empty poll.
+/// first empty poll. A claim that finds the queue still locked after its
+/// busy budget is logged and tried again after the poll interval.
 pub fn run_worker(
     tools: &Tools,
     config: &WorkerConfig,
@@ -668,10 +669,18 @@ pub fn run_worker(
         .map_err(|e| format!("could not create {}: {e}", report_dir.display()))?;
     let stopped = || tools.stop.load(Ordering::SeqCst);
     while !stopped() {
-        match queue.claim_next()? {
-            Some(item) => process(tools, config, queue, &item)?,
-            None if stop_when_empty => return Ok(()),
-            None => {
+        match queue.claim_next() {
+            Ok(Some(item)) => process(tools, config, queue, &item)?,
+            Err(QueueError::Failed(error)) => return Err(error),
+            claim => {
+                if let Err(QueueError::Busy(error)) = claim {
+                    log(
+                        Level::Warning,
+                        &format!("{error}; claiming again after the poll interval"),
+                    );
+                } else if stop_when_empty {
+                    return Ok(());
+                }
                 let until = Instant::now() + config.poll_interval;
                 while !stopped() && Instant::now() < until {
                     thread::sleep(Duration::from_millis(50).min(config.poll_interval));

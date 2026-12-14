@@ -105,6 +105,7 @@ impl SqliteQueue {
             tx.commit()
         })
         .map(|()| queue)
+        .map_err(String::from)
     }
 
     fn connect(&self, timeout: Duration) -> rusqlite::Result<Connection> {
@@ -128,7 +129,7 @@ impl SqliteQueue {
     }
 
     /// Oldest pending event, marked `processing` with one more attempt.
-    pub fn claim_next(&self) -> Result<Option<QueueItem>, String> {
+    pub fn claim_next(&self) -> Result<Option<QueueItem>, QueueError> {
         enum Claim {
             Empty,
             Dead,
@@ -272,6 +273,7 @@ impl SqliteQueue {
             })?;
             rows.collect()
         })
+        .map_err(String::from)
     }
 
     /// Back to `pending`, or `dead` once `attempts` reaches `max_attempts`.
@@ -305,6 +307,7 @@ impl SqliteQueue {
                 .execute(sql, values)
                 .map(|changed| changed > 0)
         })
+        .map_err(String::from)
     }
 }
 
@@ -345,6 +348,7 @@ impl Publisher for SqliteQueue {
                 Err(e) => Err(e),
             }
         })
+        .map_err(String::from)
     }
 }
 
@@ -353,14 +357,30 @@ const BUSY_BUDGET: Duration = Duration::from_secs(5);
 /// default automatic checkpoint of 1,000 frames of 4 KiB pages, so this runs first.
 const WAL_LIMIT: u64 = 1000 * 4096;
 
-fn retry_busy<T>(op: impl FnMut(Duration) -> rusqlite::Result<T>) -> Result<T, String> {
+/// Why a queue call failed: `Busy` when the database stayed locked past the call's
+/// busy budget, `Failed` for anything else.
+#[derive(Debug)]
+pub enum QueueError {
+    Busy(String),
+    Failed(String),
+}
+
+impl From<QueueError> for String {
+    fn from(error: QueueError) -> String {
+        match error {
+            QueueError::Busy(error) | QueueError::Failed(error) => error,
+        }
+    }
+}
+
+fn retry_busy<T>(op: impl FnMut(Duration) -> rusqlite::Result<T>) -> Result<T, QueueError> {
     retry_busy_within(BUSY_BUDGET, op)
 }
 
 fn retry_busy_within<T>(
     budget: Duration,
     mut op: impl FnMut(Duration) -> rusqlite::Result<T>,
-) -> Result<T, String> {
+) -> Result<T, QueueError> {
     let deadline = Instant::now() + budget;
     let mut attempt = 0u64;
     loop {
@@ -370,12 +390,14 @@ fn retry_busy_within<T>(
             Err(rusqlite::Error::SqliteFailure(e, msg)) if e.code == ErrorCode::DatabaseBusy => {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    return Err(db_error(rusqlite::Error::SqliteFailure(e, msg)));
+                    return Err(QueueError::Busy(db_error(rusqlite::Error::SqliteFailure(
+                        e, msg,
+                    ))));
                 }
                 attempt += 1;
                 std::thread::sleep(Duration::from_millis(10 * attempt).min(left));
             }
-            Err(e) => return Err(db_error(e)),
+            Err(e) => return Err(QueueError::Failed(db_error(e))),
         }
     }
 }
@@ -693,15 +715,17 @@ mod tests {
                 .enqueue(&push_event(&format!("d-{n}")), &n.to_string())
                 .unwrap());
         }
-        let workers: Vec<_> = (0..4)
-            .map(|_| {
-                let queue = SqliteQueue::open(&db).unwrap();
+        let queues: Vec<_> = (0..4).map(|_| SqliteQueue::open(&db).unwrap()).collect();
+        let workers: Vec<_> = queues
+            .into_iter()
+            .map(|queue| {
                 std::thread::spawn(move || {
-                    let mut ids = vec![];
-                    while let Some(item) = queue.claim_next().unwrap() {
-                        ids.push(item.id);
-                    }
-                    ids
+                    std::iter::repeat_with(|| queue.claim_next())
+                        // As `run_worker` does, a claim locked past its budget is tried again.
+                        .filter(|claim| !matches!(claim, Err(QueueError::Busy(_))))
+                        .map_while(|claim| claim.unwrap())
+                        .map(|item| item.id)
+                        .collect::<Vec<_>>()
                 })
             })
             .collect();
@@ -762,7 +786,7 @@ mod tests {
         assert_eq!((value, tries), (7, 2));
 
         let err = retry_busy::<()>(|_| Err(rusqlite::Error::QueryReturnedNoRows)).unwrap_err();
-        assert!(err.starts_with("queue database error:"));
+        assert!(matches!(&err, QueueError::Failed(e) if e.starts_with("queue database error:")));
 
         let mut exhausted_tries = 0;
         let err = retry_busy_within::<()>(Duration::from_millis(25), |_| {
@@ -771,6 +795,6 @@ mod tests {
         })
         .unwrap_err();
         assert!(exhausted_tries >= 1);
-        assert!(err.starts_with("queue database error:"));
+        assert!(matches!(&err, QueueError::Busy(e) if e.starts_with("queue database error:")));
     }
 }
