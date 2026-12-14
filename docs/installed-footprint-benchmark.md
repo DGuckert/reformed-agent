@@ -179,4 +179,22 @@ Gateway method and caveats:
 - Gateway timing used 5 cold runs (page cache dropped before each) and 10 warm runs (after 1 discarded warm-up), polling `GET /api/health` (Reformed Agent, dynamic listening port) and `GET /health` (mercury-hermes-rust-rewrite, `--port 18765 --data-dir <home>/d`) every 5 ms until the first HTTP 200. Memory (`VmRSS` and `Pss`) and idle CPU used 3 separate runs per tool. Each gateway ran in a short `/tmp` scratch home so Unix socket paths stayed under Linux's 108-byte `sun_path` limit; `processes_in_tree` and health endpoints were recorded as non-scored metadata.
 - The comparison is between what each release archive ships, not equal feature sets; `--version` is omitted for mercury-hermes-rust-rewrite for the same display-requirement reason noted on 4 December 2026.
 
+## 15 December 2026 benchmark
+
+Measured on 15 December 2026 on 1 x86_64 Linux machine (CachyOS, Linux 7.3.8-1-cachyos, AMD Ryzen 7 4800H): Reformed Agent `reformed` built with `--release --locked --target x86_64-unknown-linux-musl` (`opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true`, and the bare `--version`/`-V` fast path merged in `#1217`) against [itsflownium/mercury-hermes-rust-rewrite v0.3.1](https://github.com/itsflownium/mercury-hermes-rust-rewrite/releases/tag/v0.3.1) (`Mercury-linux-x86_64.tar.gz`, `Mercury/bin/mercury`).
+
+| Row | Reformed Agent (`musl`, `#1217`) | mercury-hermes-rust-rewrite v0.3.1 | Ratio (other / Reformed) | Ahead |
+| --- | ---: | ---: | ---: | --- |
+| Download, `.tar.gz` bytes | 16,113,142 | 114,441,654 | 7.1 | Reformed Agent |
+| Extracted binary bytes | 34,935,984 | 177,400,624 | 5.1 | Reformed Agent |
+| Extracted archive bytes | 34,935,984 | 277,989,360 | 8.0 | Reformed Agent |
+| `--version`, warm median (min / p90), ms | 2.37 (1.31 / 2.91) | 23.43 (22.20 / 30.66) | 9.9 | Reformed Agent |
+| `--version`, peak RSS, KiB | 9,788 | 25,824 | 2.6 | Reformed Agent |
+| `mcp serve` idle RSS (2.5 s), MiB | 26.59 | n/a (exited 101) | n/a | Metadata |
+
+Method:
+
+- Warm `--version` timings used 5 warm-up runs followed by 25 timed invocations (`time.perf_counter()`). Peak RSS used 5 `os.wait4` `ru_maxrss` runs (note: Python `fork` + `execvp` imposes a ~9.5 MiB parent RSS floor across both tools; values above that floor remain comparable).
+- Archive size for Reformed Agent was measured by `tar -czf` over the stripped static-pie `x86_64-unknown-linux-musl` `reformed` binary; `mercury-hermes-rust-rewrite` v0.3.1 used the published `Mercury-linux-x86_64.tar.gz` release archive and its extracted `Mercury/bin/mercury` binary.
+
 These are footprint and start-up figures from 1 machine, not a general speed comparison.

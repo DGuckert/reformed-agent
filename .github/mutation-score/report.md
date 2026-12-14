@@ -20,22 +20,25 @@ In addition to this periodic baseline, every ready pull request runs the live di
 
 ## Missed mutants (27)
 
-Most surviving mutants are in OS-keyring adapter methods (`OsKeyVault`, `os_entry`, `platform_vault`, `map_keyring_*`) that require a live desktop keyring service rather than unit tests, plus four HMAC pad-operation mutants and accessor boundary checks:
+Most surviving mutants are in OS-keyring adapter methods (`OsKeyVault`, `os_entry`, `platform_vault`, `map_keyring_*`) that require a live desktop keyring service rather than unit tests, plus four HMAC pad-operation mutants and accessor boundary checks (`8` in `credential_view.rs` + `19` in `store_key.rs` = `27`):
 
 - `crates/hermes-auth/src/credential_view.rs:58` — `hmac_sha256_prefix`: replace `^=` with `|=` / `&=` (2)
 - `crates/hermes-auth/src/credential_view.rs:59` — `hmac_sha256_prefix`: replace `^=` with `|=` / `&=` (2)
-- `crates/hermes-auth/src/credential_view.rs:117` — `allowlist_scopes`: replace `>` with `>=`
-- `crates/hermes-auth/src/credential_view.rs:167` — `CredentialView::has_access_token`: return `true`
-- `crates/hermes-auth/src/credential_view.rs:172` — `CredentialView::has_refresh_token`: return `true`
-- `crates/hermes-auth/src/credential_view.rs:177` — `CredentialView::expires_at`: return `None`
+- `crates/hermes-auth/src/credential_view.rs:117` — `allowlist_scopes`: replace `>` with `>=` (1)
+- `crates/hermes-auth/src/credential_view.rs:167` — `CredentialView::has_access_token`: return `true` (1)
+- `crates/hermes-auth/src/credential_view.rs:172` — `CredentialView::has_refresh_token`: return `true` (1)
+- `crates/hermes-auth/src/credential_view.rs:177` — `CredentialView::expires_at`: return `None` (1)
 - `crates/hermes-auth/src/store_key.rs:63, 71` — `os_entry`: return `Ok(Default::default())` (2)
 - `crates/hermes-auth/src/store_key.rs:78` — `map_keyring_get`: return `Ok(None)` / `Ok(Some(""))` / `Ok(Some("xyzzy"))` (3)
-- `crates/hermes-auth/src/store_key.rs:88` — `map_keyring_delete`: return `Ok(())`
-- `crates/hermes-auth/src/store_key.rs:97, 101, 107, 111` — `OsKeyVault::{get, set, delete, on_by_default}` (7)
+- `crates/hermes-auth/src/store_key.rs:88` — `map_keyring_delete`: return `Ok(())` (1)
+- `crates/hermes-auth/src/store_key.rs:97` — `OsKeyVault::get`: return `Ok(None)` / `Ok(Some(""))` / `Ok(Some("xyzzy"))` (3)
+- `crates/hermes-auth/src/store_key.rs:101` — `OsKeyVault::set`: return `Ok(())` (1)
+- `crates/hermes-auth/src/store_key.rs:107` — `OsKeyVault::delete`: return `Ok(())` (1)
+- `crates/hermes-auth/src/store_key.rs:111` — `OsKeyVault::on_by_default`: return `false` / `true` (2)
 - `crates/hermes-auth/src/store_key.rs:118` — `platform_vault`: return `None` / `Some(Default)` (2)
-- `crates/hermes-auth/src/store_key.rs:221` — `report`: delete `!`
+- `crates/hermes-auth/src/store_key.rs:221` — `report`: delete `!` (1)
 - `crates/hermes-auth/src/store_key.rs:260, 262` — `entry_name`: delete `!` / delete match arm (2)
-- `crates/hermes-auth/src/store_key.rs:529` — `read_key_file`: replace `e.kind() == ErrorKind::NotFound` guard with `true`
+- `crates/hermes-auth/src/store_key.rs:529` — `read_key_file`: replace `e.kind() == ErrorKind::NotFound` guard with `true` (1)
 
 Rust mutation score v1 uses `floor(1000 × caught / (caught + missed + timed out)) / 10`. No extra exclusions beyond unviable (compile-error) mutants.
 
