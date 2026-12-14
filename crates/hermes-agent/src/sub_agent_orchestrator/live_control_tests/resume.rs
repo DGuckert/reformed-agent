@@ -334,6 +334,9 @@ async fn continue_narrows_a_toolset_child_to_the_tools_the_parent_offers() {
     spawned_with.sort();
     assert_eq!(spawned_with, ["extra", "probe"]);
 
+    // "browse" makes the first run retry for web evidence and then summarise,
+    // so the continued run's first call comes after several.
+    let continued = provider.call_count();
     let now = [schema("probe"), schema("web_search")];
     act_in(
         &fx.orch,
@@ -342,7 +345,7 @@ async fn continue_narrows_a_toolset_child_to_the_tools_the_parent_offers() {
     )
     .await
     .unwrap();
-    assert_eq!(provider.seen(1).1, ["probe", "web_search"]);
+    assert_eq!(provider.seen(continued).1, ["probe", "web_search"]);
 }
 
 /// The model's delegate_task call, at even calls; its final answer at odd.
