@@ -389,6 +389,7 @@ fn an_answer_typed_for_an_ended_request_is_never_the_clarify_answer() {
     let (shows, shown) = channel();
     let reader = &reader;
     std::thread::scope(|scope| {
+        let typing = typing;
         let asking = scope.spawn(|| ask(&booking(), reader, &mut std::io::sink(), &ended));
         asks.recv_timeout(WAIT).unwrap();
         // The client gives up whilst the person is still typing the seats.

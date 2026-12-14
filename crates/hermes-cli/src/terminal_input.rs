@@ -154,6 +154,9 @@ pub(crate) mod tests {
         let (shows, shown) = channel();
         let reader = &reader;
         std::thread::scope(|scope| {
+            // Owned here, so a failed check ends the input and the prompt
+            // threads instead of leaving them waiting.
+            let typing = typing;
             let first = scope.spawn(|| reader.next_line(&ended, &mut io::sink(), "a> "));
             asks.recv_timeout(WAIT).unwrap();
             ended.store(true, Ordering::SeqCst);
@@ -169,7 +172,6 @@ pub(crate) mod tests {
             assert_eq!(second.join().unwrap().unwrap(), "fresh\n");
         });
         let mut output = Vec::new();
-        drop(typing);
         assert_eq!(
             reader
                 .next_line(&ended, &mut output, "c> ")
