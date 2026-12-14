@@ -50,6 +50,10 @@ fn main() {
             std::process::exit(0)
         }
         "ensure-unready" => std::process::exit(0),
+        "ensure-ready-failed" => {
+            println!(r#"{{"detail":null,"reason_code":null,"state":"ready"}}"#);
+            std::process::exit(3)
+        }
         "ensure-hang" => forever(),
         // Adds its arguments after the file's name to the file, one run a line, and stops.
         "args" => {

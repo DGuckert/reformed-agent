@@ -3,25 +3,17 @@
 //! private engine; the app adds no gateway code of its own. Only the window's start-up runs it:
 //! a reconnect never starts a gateway again, so `gateway stop` stays stopped.
 
-use std::io::Read;
-use std::process::Stdio;
-use std::sync::mpsc::channel;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 
-use super::launch::command;
+use super::launch::run_bounded;
 use super::Config;
 
 /// Seconds `ensure` waits for a gateway it starts to answer.
 const ENSURE_TIMEOUT_SECS: &str = "30";
 /// How long the app waits for `ensure` itself before ending it: its own timeout, and some.
 const ENSURE_DEADLINE: Duration = Duration::from_secs(45);
-/// The most of `ensure`'s output that is read; its verdict is one short line.
-const VERDICT_BYTES: u64 = 65_536;
-/// How long the output is waited for once `ensure` has ended. A process it left running may
-/// still hold the pipe open.
-const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 /// The most characters of a refusal's reason that are shown.
 const MAX_REASON: usize = 40;
 
@@ -32,42 +24,15 @@ pub fn ensure(config: &Config) -> Result<(), String> {
 
 /// [`ensure`], ending the command and saying `no answer` if it has not ended within `deadline`.
 pub fn ensure_within(config: &Config, deadline: Duration) -> Result<(), String> {
-    let mut child = command(
-        config,
-        &[
-            "gateway",
-            "ensure",
-            "--json",
-            "--timeout",
-            ENSURE_TIMEOUT_SECS,
-        ],
-    )
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .spawn()
-    .map_err(|err| format!("the engine could not be started: {err}"))?;
-    let out = child.stdout.take().expect("standard output was piped");
-    let (tx, output) = channel();
-    std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = out.take(VERDICT_BYTES).read_to_end(&mut text);
-        let _ = tx.send(text);
-    });
-    let end = Instant::now() + deadline;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("no answer".to_owned());
-            }
-        }
-    };
-    let stdout = output.recv_timeout(OUTPUT_GRACE).unwrap_or_default();
-    judge(status.success(), &stdout)
+    let args = [
+        "gateway",
+        "ensure",
+        "--json",
+        "--timeout",
+        ENSURE_TIMEOUT_SECS,
+    ];
+    let finished = run_bounded(config, &args, deadline)?;
+    judge(finished.success, &finished.stdout)
 }
 
 /// Whether `ensure` found a gateway: it exited 0 and its one JSON line says `ready`. Otherwise

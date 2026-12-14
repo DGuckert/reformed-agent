@@ -15,6 +15,12 @@ const MAX_LINE: u64 = 2048;
 /// The most one stream of the engine's output adds to the log; the rest is read and dropped.
 const LOG_BYTES: usize = 64 * 1024;
 
+/// The most of a bounded run's output that is read.
+const RUN_OUTPUT_BYTES: u64 = 65_536;
+/// How long a bounded run's output is waited for once it has ended. A process it left running
+/// may still hold the pipe open.
+const OUTPUT_GRACE: Duration = Duration::from_millis(500);
+
 /// A console program started by a window app must not flash a console window.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -77,6 +83,56 @@ pub(super) fn probe_version(config: &Config) -> std::io::Result<Probe> {
     Ok(match judge_version(&text, &config.expected_version) {
         Ok(()) => Probe::Match,
         Err(message) => Probe::Refused(message),
+    })
+}
+
+/// How a [`run_bounded`] command ended.
+pub(super) struct Finished {
+    /// It exited 0.
+    pub(super) success: bool,
+    /// The start of its standard output, at most [`RUN_OUTPUT_BYTES`].
+    pub(super) stdout: Vec<u8>,
+}
+
+/// Runs the engine with `args`, with no input and its errors dropped, and ends it with
+/// `no answer` if it has not ended within `deadline`. Its output is then waited for only
+/// [`OUTPUT_GRACE`]: a process that inherits its output and outlives it leaves the reading
+/// thread blocked until that process ends, but the caller never waits for it longer.
+pub(super) fn run_bounded(
+    config: &Config,
+    args: &[&str],
+    deadline: Duration,
+) -> Result<Finished, String> {
+    let mut child = command(config, args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("the engine could not be started: {err}"))?;
+    let out = child.stdout.take().expect("standard output was piped");
+    let (tx, output) = channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = out.take(RUN_OUTPUT_BYTES).read_to_end(&mut text);
+        let _ = tx.send(text);
+    });
+    let end = Instant::now() + deadline;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if end.checked_duration_since(Instant::now()).is_some() => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("no answer".to_owned());
+            }
+        }
+    };
+    Ok(Finished {
+        success: status.success(),
+        stdout: output.recv_timeout(OUTPUT_GRACE).unwrap_or_default(),
     })
 }
 

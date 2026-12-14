@@ -51,20 +51,12 @@ pub const SHARED_CHOICE_FILE: &str = "desktop-shared-gateway";
 /// `Some(false)` stops them with it, and `None` means it has not been asked (or the file says
 /// neither).
 pub fn read_shared_choice(home: &Path) -> Option<bool> {
-    match std::fs::read_to_string(home.join(SHARED_CHOICE_FILE))
-        .ok()?
-        .trim()
-    {
-        "yes" => Some(true),
-        "no" => Some(false),
-        _ => None,
-    }
+    crate::prefs::read_flag(home, SHARED_CHOICE_FILE)
 }
 
 /// Saves the profile's answer, which takes effect the next time the app opens.
 pub fn save_shared_choice(home: &Path, keep: bool) -> std::io::Result<()> {
-    let answer = if keep { "yes\n" } else { "no\n" };
-    std::fs::write(home.join(SHARED_CHOICE_FILE), answer)
+    crate::prefs::write_flag(home, SHARED_CHOICE_FILE, keep)
 }
 
 /// The engine `ensure` was run with and its answer, from the start-up thread.
@@ -341,7 +333,7 @@ impl DesktopApp {
         if choice != Some(true) {
             if choice.is_none() {
                 app.choice_home = Some(home.to_owned());
-                app.state.keep_running = Some(ui::KeepRunning::Ask);
+                app.state.keep_running = Some(ui::KeepRunning::Ask(None));
             }
             return app.with_bridge(bridge::Bridge::start_from(Ok(config), wake));
         }
@@ -525,9 +517,9 @@ impl DesktopApp {
                 UiAction::KeepRunning(keep) => {
                     if let Some(home) = &self.choice_home {
                         self.state.keep_running = match save_shared_choice(home, keep) {
-                            Err(err) => Some(ui::KeepRunning::Said(format!(
+                            Err(err) => Some(ui::KeepRunning::Ask(Some(format!(
                                 "Your answer was not saved: {err}"
-                            ))),
+                            )))),
                             Ok(()) if keep => {
                                 Some(ui::KeepRunning::Said(ui::TAKES_EFFECT.to_owned()))
                             }

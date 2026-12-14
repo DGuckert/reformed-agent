@@ -48,9 +48,10 @@ pub enum UiAction {
 /// The one-time question whether this profile's turns keep running after the window closes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeepRunning {
-    /// Not answered yet: [`KEEP_QUESTION`] and its 2 buttons.
-    Ask,
-    /// Answered: when the answer takes effect, or why it was not saved.
+    /// Not answered yet: [`KEEP_QUESTION`] and its 2 buttons, and why the last answer was not
+    /// saved, if it was not.
+    Ask(Option<String>),
+    /// Answered: when the answer takes effect.
     Said(String),
 }
 
@@ -162,7 +163,7 @@ fn home(ui: &mut Ui, state: &mut AppState) {
                 ui.label(note);
             }
             match &state.keep_running {
-                Some(KeepRunning::Ask) => {
+                Some(KeepRunning::Ask(error)) => {
                     ui.label(KEEP_QUESTION);
                     // Their own ids, so the engine status changing beside them cannot move a click.
                     ui.push_id("keep_running", |ui| {
@@ -173,6 +174,9 @@ fn home(ui: &mut Ui, state: &mut AppState) {
                             state.actions.push(UiAction::KeepRunning(false));
                         }
                     });
+                    if let Some(error) = error {
+                        ui.label(error);
+                    }
                 }
                 Some(KeepRunning::Said(line)) => {
                     ui.label(line);

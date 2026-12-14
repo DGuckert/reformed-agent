@@ -63,10 +63,14 @@ fn ensure_reports_the_verdict_the_engine_prints() {
         ensure(&config("ensure-garbled", home.path())),
         Err("no verdict".to_owned())
     );
-    // Exit 0 alone is not a gateway.
+    // Exit 0 alone is not a gateway, nor is a ready verdict without it.
     assert_eq!(
         ensure(&config("ensure-unready", home.path())),
         Err("no verdict".to_owned())
+    );
+    assert_eq!(
+        ensure(&config("ensure-ready-failed", home.path())),
+        Err("ready".to_owned())
     );
     let missing = Config::new(home.path().join("no-such-engine"), home.path().to_owned());
     let err = ensure(&missing).unwrap_err();
@@ -79,12 +83,16 @@ fn ensure_reports_the_verdict_the_engine_prints() {
 #[test]
 fn ensure_ends_a_command_that_never_answers() {
     let home = tempfile::tempdir().unwrap();
-    let started = Instant::now();
+    let config = config("ensure-hang", home.path());
+    let (tx, answer) = std::sync::mpsc::channel();
+    // On a thread of its own, so a command that is never ended fails the test, not hangs it.
+    std::thread::spawn(move || {
+        let _ = tx.send(ensure_within(&config, Duration::from_secs(1)));
+    });
     assert_eq!(
-        ensure_within(&config("ensure-hang", home.path()), Duration::from_secs(1)),
-        Err("no answer".to_owned())
+        answer.recv_timeout(Duration::from_secs(10)),
+        Ok(Err("no answer".to_owned()))
     );
-    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
@@ -237,10 +245,25 @@ fn stop_with_the_window_is_saved_and_the_question_goes() {
 #[test]
 fn an_answer_that_cannot_be_saved_says_so() {
     let home = set_up_home();
-    // A folder where the answer goes cannot be written as a file.
-    std::fs::create_dir(home.path().join(SHARED_CHOICE_FILE)).unwrap();
+    // A folder where the answer goes cannot be replaced by a file.
+    let blocker = home.path().join(SHARED_CHOICE_FILE);
+    std::fs::create_dir(&blocker).unwrap();
     let mut window = asking_window(home.path());
     window.get_by_label("Keep running").click_accesskit();
     wait_for_label(&mut window, "Your answer was not saved: ");
     assert!(window.query_by_label_contains(TAKES_EFFECT).is_none());
+    // The question stays, so the answer can be given again once the cause is gone.
+    assert!(window.query_by_label_contains(KEEP_QUESTION).is_some());
+    let seen = std::fs::read_to_string(home.path().join("runs.txt")).unwrap();
+    assert!(!seen.contains("ensure"), "{seen}");
+    std::fs::remove_dir(&blocker).unwrap();
+    for _ in 0..4 {
+        window.step();
+    }
+    window.get_by_label("Keep running").click_accesskit();
+    wait_for_label(&mut window, TAKES_EFFECT);
+    assert!(window
+        .query_by_label_contains("Your answer was not saved: ")
+        .is_none());
+    assert_eq!(read_shared_choice(home.path()), Some(true));
 }
