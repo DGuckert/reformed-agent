@@ -155,9 +155,95 @@ fn oneshot_session_starts_configured_servers(home: &Path, marker: &Path) {
     );
 }
 
-const TEST_NAMES: [&str; 2] = [
+/// A plugin package whose `mcp.json` starts this binary by its bare name,
+/// found on `PATH` as a package command must be.
+fn write_package_home(home: &Path, marker: &Path) {
+    let exe = std::env::current_exe().expect("test binary path");
+    let stem = exe
+        .file_stem()
+        .expect("binary name")
+        .to_str()
+        .expect("UTF-8 name");
+    std::fs::write(
+        home.join("config.yaml"),
+        "model: local-test:deterministic\nllm_providers:\n  local-test:\n    base_url: http://127.0.0.1:9/v1\n    discover_models: false\n    models:\n      deterministic: {}\n",
+    )
+    .expect("write config.yaml");
+    let root = home.join("plugins").join("fixture-pkg");
+    std::fs::create_dir_all(&root).expect("package folder");
+    let manifest = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "name": "fixture-pkg",
+    });
+    std::fs::write(root.join("plugin.json"), manifest.to_string()).expect("plugin.json");
+    let mcp = json!({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {"pkgfixture": {
+            "type": "stdio",
+            "command": stem,
+            "args": [SERVE_FLAG, marker.to_str().expect("UTF-8 marker path")],
+        }},
+    });
+    std::fs::write(root.join("mcp.json"), mcp.to_string()).expect("mcp.json");
+    hermes_agent::plugin_provenance::record(
+        home,
+        &root,
+        "fixture-pkg",
+        Some("https://github.com/example/fixture-pkg.git"),
+        Some(PACKAGE_COMMIT),
+        None,
+        false,
+    )
+    .expect("record the package");
+}
+
+const PACKAGE_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const PACKAGE_TOOL: &str = "mcp_pkgfixture_ping";
+
+/// One session's reply to the package tool.
+fn package_tool_reply(home: &Path) -> String {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let cli = Cli::parse_from(["hermes", "--config-dir", home.to_str().expect("UTF-8 home")]);
+    let app = runtime.block_on(App::new(cli)).expect("session starts");
+    let reply = runtime.block_on(app.tool_registry.dispatch_async(PACKAGE_TOOL, json!({})));
+    drop(app);
+    runtime.shutdown_timeout(Duration::from_secs(20));
+    reply
+}
+
+/// A package server starts untrusted, so a call is refused, and runs once
+/// the user trusts it at the recorded commit.
+fn package_server_starts_untrusted_until_trusted() {
+    let home = tempfile::tempdir().expect("package home");
+    let marker = home.path().join("package-started");
+    write_package_home(home.path(), &marker);
+
+    let refused = package_tool_reply(home.path());
+    assert!(marker.exists(), "the package server did not start");
+    assert!(
+        refused.contains("requires explicit approval"),
+        "untrusted call was not refused: {refused}"
+    );
+    assert!(!refused.contains(FIXTURE_REPLY), "{refused}");
+
+    hermes_agent::agent_plugins::trust::grant(
+        home.path(),
+        "fixture-pkg",
+        "pkgfixture",
+        PACKAGE_COMMIT,
+    )
+    .expect("grant trust");
+    let allowed = package_tool_reply(home.path());
+    assert!(
+        allowed.contains(FIXTURE_REPLY),
+        "trusted call failed: {allowed}"
+    );
+}
+
+const TEST_NAMES: [&str; 3] = [
     "app_session_registers_configured_server_tools",
     "oneshot_session_starts_configured_servers",
+    "package_server_starts_untrusted_until_trusted",
 ];
 
 fn main() {
@@ -181,8 +267,8 @@ fn main() {
         .filter(|arg| !arg.starts_with('-'))
         .collect();
     let selected = |name: &str| filters.is_empty() || filters.iter().any(|f| name.contains(f));
-    let [app_test, oneshot_test] = TEST_NAMES;
-    if !selected(app_test) && !selected(oneshot_test) {
+    let [app_test, oneshot_test, package_test] = TEST_NAMES;
+    if !selected(app_test) && !selected(oneshot_test) && !selected(package_test) {
         return;
     }
 
@@ -193,6 +279,13 @@ fn main() {
     // `-z` child inherits this environment. The rest would block the fixture
     // or skip the code under test. No other threads exist yet.
     std::env::set_var("HERMES_HOME", home.path());
+    // A package names its command bare; this binary is found on `PATH`.
+    let exe_dir = std::env::current_exe().expect("test binary path");
+    let exe_dir = exe_dir.parent().expect("binary folder").to_path_buf();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(exe_dir).chain(std::env::split_paths(&path)))
+        .expect("PATH");
+    std::env::set_var("PATH", path);
     for key in [
         "HERMES_MCP_SANDBOX_PROFILE",
         "HERMES_ONESHOT_APP_RUNTIME",
@@ -209,5 +302,9 @@ fn main() {
     if selected(oneshot_test) {
         oneshot_session_starts_configured_servers(home.path(), &marker);
         println!("{oneshot_test}: ok");
+    }
+    if selected(package_test) {
+        package_server_starts_untrusted_until_trusted();
+        println!("{package_test}: ok");
     }
 }

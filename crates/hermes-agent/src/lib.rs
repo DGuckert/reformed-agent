@@ -5,6 +5,7 @@
 //! model finishes naturally or the turn budget is exhausted.
 
 pub mod agent_loop;
+pub mod agent_plugins;
 pub mod api_bridge;
 pub mod auxiliary_builder;
 pub mod bedrock;

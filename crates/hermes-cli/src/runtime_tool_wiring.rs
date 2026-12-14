@@ -333,15 +333,27 @@ pub async fn connect_configured_mcp_servers(
     state_root: &Path,
     tool_registry: &Arc<ToolRegistry>,
 ) {
-    if config.mcp_servers.is_empty() {
-        return;
+    let mut servers = Vec::new();
+    if !config.mcp_servers.is_empty() {
+        let records = load_mcp_config_if_exists(&state_root.join("mcp_servers.json"))
+            .unwrap_or_else(|err| {
+                tracing::warn!("Ignoring MCP launch records: {err}");
+                None
+            });
+        servers = session_mcp_server_configs(&config.mcp_servers, records.as_ref());
     }
-    let records =
-        load_mcp_config_if_exists(&state_root.join("mcp_servers.json")).unwrap_or_else(|err| {
-            tracing::warn!("Ignoring MCP launch records: {err}");
-            None
-        });
-    let servers = session_mcp_server_configs(&config.mcp_servers, records.as_ref());
+    // Servers of enabled plugin packages; a config.yaml server of the same
+    // name wins.
+    let config_names: Vec<String> = config
+        .mcp_servers
+        .iter()
+        .map(|server| server.name.trim().to_string())
+        .collect();
+    let (packages, warnings) = crate::commands::enabled_package_servers(state_root, &config_names);
+    for warning in warnings {
+        tracing::warn!("{warning}");
+    }
+    servers.extend(packages);
     if servers.is_empty() {
         return;
     }

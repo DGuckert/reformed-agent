@@ -264,6 +264,23 @@ pub struct McpServerConfig {
     /// Optional runtime approval callback for untrusted MCP servers.
     #[serde(skip)]
     pub approval_gate: Option<crate::boundary::McpApprovalGate>,
+    /// Seconds to wait for a `tools/call` reply from this server, in place
+    /// of the global default; capped at the same maximum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u64>,
+    /// Runtime-only budget that refuses a call whose cost would pass the
+    /// server's spend limit.
+    #[serde(skip)]
+    pub spend_budget: Option<Arc<crate::boundary::SpendBudget>>,
+    /// Runtime-only: secret-named `env` keys a stdio server receives anyway,
+    /// because its configuration forwards them on purpose. Config files
+    /// cannot set it.
+    #[serde(skip)]
+    pub pass_env: Vec<String>,
+    /// Runtime-only working folder for a stdio server; a sandbox folder
+    /// (`HERMES_MCP_SANDBOX_CWD`, or the strict profile's) wins over it.
+    #[serde(skip)]
+    pub cwd: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for McpServerConfig {
@@ -295,6 +312,10 @@ impl std::fmt::Debug for McpServerConfig {
                 "auth_provider",
                 &self.auth_provider.as_ref().map(|_| "<McpAuthProvider>"),
             )
+            .field("timeout", &self.timeout)
+            .field("spend_budget", &self.spend_budget)
+            .field("pass_env", &self.pass_env)
+            .field("cwd", &self.cwd)
             .finish()
     }
 }
@@ -318,6 +339,14 @@ impl PartialEq for McpServerConfig {
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                 _ => false,
             }
+            && self.timeout == other.timeout
+            && self.pass_env == other.pass_env
+            && self.cwd == other.cwd
+            && match (&self.spend_budget, &other.spend_budget) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
     }
 }
 
@@ -339,6 +368,10 @@ impl McpServerConfig {
             suppress_interactive_oauth: false,
             untrusted: false,
             approval_gate: None,
+            timeout: None,
+            spend_budget: None,
+            pass_env: Vec::new(),
+            cwd: None,
         }
     }
 
@@ -359,6 +392,10 @@ impl McpServerConfig {
             suppress_interactive_oauth: false,
             untrusted: false,
             approval_gate: None,
+            timeout: None,
+            spend_budget: None,
+            pass_env: Vec::new(),
+            cwd: None,
         }
     }
 
@@ -592,6 +629,15 @@ struct McpToolDefinition {
 fn mcp_input_schema_to_json_schema(input_schema: Value) -> JsonSchema {
     let normalized = normalize_schema_definitions_refs(&input_schema);
     serde_json::from_value(normalized).unwrap_or_else(|_| JsonSchema::new("object"))
+}
+
+/// The `tools/call` deadline for a server: its own `timeout` when set and
+/// positive, else [`mcp_call_timeout_duration`]; never past the maximum.
+pub(crate) fn mcp_call_timeout_for(server_secs: Option<u64>) -> Duration {
+    match server_secs.filter(|secs| *secs > 0) {
+        Some(secs) => Duration::from_secs(secs.min(MAX_MCP_CALL_TIMEOUT_SECS)),
+        None => mcp_call_timeout_duration(),
+    }
 }
 
 pub(crate) fn mcp_call_timeout_duration() -> Duration {

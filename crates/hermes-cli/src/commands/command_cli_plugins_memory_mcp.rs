@@ -1,4 +1,5 @@
 include!("command_cli_plugins_memory_mcp/plugins.rs");
+include!("command_cli_plugins_memory_mcp/packages.rs");
 
 use hermes_agent::plugin_provenance::shown;
 
@@ -85,6 +86,7 @@ async fn handle_cli_plugins_with_registry(
                     hermes_core::AgentError::Io(format!("Failed to enable plugin: {}", e))
                 })?;
                 println!("Plugin '{}' enabled.", shown(&plugin_name));
+                print_enabled_package(&marker);
             } else {
                 println!(
                     "Plugin '{}' is already enabled (or not installed).",

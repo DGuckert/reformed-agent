@@ -588,18 +588,24 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
         CliCommand::Plugins(PluginsArgs {
             action,
             name,
+            server,
             git_ref,
             allow_untrusted_git_host,
             local,
         }) => {
-            hermes_cli::commands::handle_cli_plugins(
-                action,
-                name,
-                git_ref,
-                allow_untrusted_git_host,
-                local,
-            )
-            .await
+            if matches!(action.as_deref(), Some("trust" | "untrust")) {
+                let grant = action.as_deref() == Some("trust");
+                hermes_cli::commands::handle_cli_plugin_package_trust(grant, name, server)
+            } else {
+                hermes_cli::commands::handle_cli_plugins(
+                    action,
+                    name,
+                    git_ref,
+                    allow_untrusted_git_host,
+                    local,
+                )
+                .await
+            }
         }
         CliCommand::Memory(MemoryArgs {
             action,

@@ -223,6 +223,7 @@ fn registered_tool_schema_returns_an_independent_copy() {
         available: Arc::new(AtomicBool::new(true)),
         untrusted: false,
         approval_gate: None,
+        spend_budget: None,
     };
     let mut copy = handler.schema();
     assert_eq!(copy.name, "local_echo");

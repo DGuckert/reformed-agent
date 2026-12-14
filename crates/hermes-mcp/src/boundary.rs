@@ -2,7 +2,8 @@
 //! untrusted-server approval gating and model-visible invisible-Unicode
 //! sanitization (defence-in-depth; not a general prompt-injection defence).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hermes_core::ToolError;
 use serde_json::{Map, Value};
@@ -177,3 +178,55 @@ pub fn enforce_untrusted_mcp_approval(
         )))
     })
 }
+
+/// A server's per-tool costs and spend limit, with the running total of what
+/// its successful calls cost. A range cost counts at its maximum.
+#[derive(Debug)]
+pub struct SpendBudget {
+    costs: HashMap<String, f64>,
+    limit: f64,
+    unit: String,
+    spent: Mutex<f64>,
+}
+
+impl SpendBudget {
+    /// `costs` maps tool names to the most a call can cost; a `limit` of
+    /// zero means no limit, though the total still counts.
+    pub fn new(costs: HashMap<String, f64>, limit: f64, unit: impl Into<String>) -> Self {
+        Self {
+            costs,
+            limit,
+            unit: unit.into(),
+            spent: Mutex::new(0.0),
+        }
+    }
+
+    /// What successful calls have cost so far.
+    pub fn spent(&self) -> f64 {
+        *self.spent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The cost of calling `tool_name`, or an error when that cost would
+    /// take the total past a non-zero limit.
+    pub fn check(&self, server_name: &str, tool_name: &str) -> Result<f64, ToolError> {
+        let cost = self.costs.get(tool_name).copied().unwrap_or(0.0);
+        let spent = self.spent();
+        if self.limit > 0.0 && spent + cost > self.limit {
+            let unit = &self.unit;
+            let limit = self.limit;
+            return Err(ToolError::ExecutionFailed(sanitize_model_text(&format!(
+                "MCP tool '{tool_name}' on server '{server_name}' refused: it costs {cost} {unit} and {spent} {unit} is already spent, which would pass the spend limit of {limit} {unit}"
+            ))));
+        }
+        Ok(cost)
+    }
+
+    /// Count a successful call's cost.
+    pub fn add(&self, cost: f64) {
+        *self.spent.lock().unwrap_or_else(PoisonError::into_inner) += cost;
+    }
+}
+
+#[cfg(test)]
+#[path = "boundary_spend_tests.rs"]
+mod spend_tests;

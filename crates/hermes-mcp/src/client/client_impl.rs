@@ -197,7 +197,7 @@ impl McpClient {
             "arguments": arguments,
         });
 
-        let timeout = mcp_call_timeout_duration();
+        let timeout = mcp_call_timeout_for(self.config.timeout);
         let started = Instant::now();
         let result = if self.uses_modern_protocol() {
             self.send_modern_request("tools/call", params, timeout)
@@ -866,7 +866,9 @@ impl McpClient {
                 &self.config.args,
                 &self.config.env,
                 self.config.suppress_interactive_oauth,
-            );
+            )
+            .with_pass_env(&self.config.pass_env)
+            .with_cwd(self.config.cwd.clone());
             let transport = match self.config.stdio_mode.unwrap_or_default() {
                 McpStdioMode::LegacyFramed => transport,
                 McpStdioMode::StandardStdio | McpStdioMode::StandardLegacy => {
@@ -1363,6 +1365,7 @@ struct RegisteredMcpToolHandler {
     available: Arc<AtomicBool>,
     untrusted: bool,
     approval_gate: Option<crate::boundary::McpApprovalGate>,
+    spend_budget: Option<Arc<crate::boundary::SpendBudget>>,
 }
 
 #[async_trait::async_trait]
@@ -1394,6 +1397,12 @@ impl ToolHandler for RegisteredMcpToolHandler {
         )?;
 
         let mut client = self.client.lock().await;
+        // Checked under the client's lock, so calls to this server are
+        // counted one at a time.
+        let cost = match &self.spend_budget {
+            Some(budget) => budget.check(&self.server_name, &self.original_tool_name)?,
+            None => 0.0,
+        };
         let result = client
             .call_tool(&self.original_tool_name, params)
             .await
@@ -1403,6 +1412,9 @@ impl ToolHandler for RegisteredMcpToolHandler {
                     self.original_tool_name, err
                 )))
             })?;
+        if let Some(budget) = &self.spend_budget {
+            budget.add(cost);
+        }
         let sanitized = crate::boundary::sanitize_model_value(result);
         Ok(match sanitized {
             Value::String(text) => text,

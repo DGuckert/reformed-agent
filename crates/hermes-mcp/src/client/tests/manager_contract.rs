@@ -526,6 +526,7 @@ async fn registered_mcp_tool_handler_enforces_exact_names_schema_approval_and_ze
         available: Arc::new(AtomicBool::new(true)),
         untrusted: false,
         approval_gate: None,
+        spend_budget: None,
     };
     let err = hermes_core::ToolHandler::execute(&broken_handler, json!({}))
         .await

@@ -928,10 +928,12 @@ pub struct SkillsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct PluginsArgs {
-    /// Action: install/update/remove/list/enable/disable/inspect/record/verify
+    /// Action: install/update/remove/list/enable/disable/inspect/record/verify/trust/untrust
     pub action: Option<String>,
     /// Plugin name.
     pub name: Option<String>,
+    /// With `trust` or `untrust`: the package's MCP server.
+    pub server: Option<String>,
     /// Git branch, tag, or commit to checkout after clone (remote installs only).
     #[arg(long = "ref")]
     pub git_ref: Option<String>,

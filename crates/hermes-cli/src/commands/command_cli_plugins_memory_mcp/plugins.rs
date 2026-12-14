@@ -160,6 +160,7 @@ fn surface_rows(
         .iter()
         .flat_map(|(_, source, (entries, _))| scan_plugin_manifest_root(entries, *source, record))
         .collect();
+    rows.extend(package_surface_rows(record, listings));
     rows.sort_by(|a, b| {
         a.source.cmp(&b.source).then_with(|| {
             a.name

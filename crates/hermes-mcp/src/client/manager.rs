@@ -179,6 +179,7 @@ fn register_mcp_tools_in_registry(
             available: Arc::clone(&available),
             untrusted: config.untrusted,
             approval_gate: config.approval_gate.clone(),
+            spend_budget: config.spend_budget.clone(),
         });
         registry.register(
             &registered_name,

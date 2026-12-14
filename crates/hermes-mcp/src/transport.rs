@@ -400,9 +400,21 @@ fn program_for(command: &str, env: &HashMap<String, String>) -> std::io::Result<
     }
 }
 
+#[cfg(test)]
 fn sanitize_child_env(
     env: &HashMap<String, String>,
     profile: McpSandboxProfile,
+) -> HashMap<String, String> {
+    sanitize_child_env_passing(env, profile, &[])
+}
+
+/// The child environment after sanitising, keeping the secret-named keys in `pass`: values a
+/// server's configuration forwards on purpose. The strict profile's
+/// allow-list still applies to them.
+fn sanitize_child_env_passing(
+    env: &HashMap<String, String>,
+    profile: McpSandboxProfile,
+    pass: &[String],
 ) -> HashMap<String, String> {
     if matches!(profile, McpSandboxProfile::Relaxed) {
         return env.clone();
@@ -411,7 +423,7 @@ fn sanitize_child_env(
     let mut out = HashMap::new();
     for (k, v) in env {
         let key_upper = k.to_ascii_uppercase();
-        if is_sensitive_env_key(k) {
+        if is_sensitive_env_key(k) && !pass.contains(k) {
             continue;
         }
         if matches!(profile, McpSandboxProfile::Strict) {
@@ -572,6 +584,10 @@ pub struct StdioTransport {
     suppress_interactive_oauth: bool,
     /// Whether the transport has been started.
     started: bool,
+    /// Secret-named `env` keys forwarded on purpose.
+    pass_env: Vec<String>,
+    /// The server's own working folder.
+    cwd: Option<PathBuf>,
 }
 
 impl StdioTransport {
@@ -592,6 +608,8 @@ impl StdioTransport {
             pending_line: Vec::new(),
             suppress_interactive_oauth,
             started: false,
+            pass_env: Vec::new(),
+            cwd: None,
         }
     }
 
@@ -600,8 +618,32 @@ impl StdioTransport {
         self
     }
 
+    /// Keep these secret-named `env` keys, which the server's configuration
+    /// forwards on purpose.
+    pub(crate) fn with_pass_env(mut self, keys: &[String]) -> Self {
+        self.pass_env = keys.to_vec();
+        self
+    }
+
+    /// Start the server in `cwd`, unless the sandbox names a folder.
+    pub(crate) fn with_cwd(mut self, cwd: Option<PathBuf>) -> Self {
+        self.cwd = cwd;
+        self
+    }
+
+    /// The child's working folder: the sandbox's (`HERMES_MCP_SANDBOX_CWD`,
+    /// or the Hermes home under the strict profile) wins over the server's
+    /// own, as the operator's setting outranks a package's.
+    fn child_cwd(&self, sandbox: Option<PathBuf>) -> Option<PathBuf> {
+        sandbox.or_else(|| self.cwd.clone())
+    }
+
     fn effective_child_env(&self, profile: McpSandboxProfile) -> HashMap<String, String> {
-        let mut env = sanitize_child_env(&child_env_with_inherited(&self.env), profile);
+        let mut env = sanitize_child_env_passing(
+            &child_env_with_inherited(&self.env),
+            profile,
+            &self.pass_env,
+        );
         if self.suppress_interactive_oauth {
             env.insert(
                 "HERMES_MCP_BACKGROUND_DISCOVERY".to_string(),
@@ -659,7 +701,7 @@ impl McpTransport for StdioTransport {
             // reconnect) may never read stdin to see EOF.
             .kill_on_drop(true);
 
-        if let Some(cwd) = sandbox_cwd(sandbox_profile) {
+        if let Some(cwd) = self.child_cwd(sandbox_cwd(sandbox_profile)) {
             cmd.current_dir(cwd);
         }
 
@@ -1832,6 +1874,9 @@ impl McpTransport for HttpSseTransport {
 
 #[cfg(test)]
 pub(super) mod tests;
+
+#[cfg(test)]
+mod pass_env_tests;
 
 #[cfg(test)]
 mod framing_tests;
