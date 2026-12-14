@@ -370,7 +370,7 @@ async fn edits_to_skills_stay_in_this_home() {
     let (own_home, upstream, provider) = skill_homes();
     let before = fs::read(upstream.path().join("skills/ledger/SKILL.md")).unwrap();
     provider
-        .update_skill("ledger", "Edited ledger.")
+        .update_skill("ledger", "## Steps\n1. Edited ledger.")
         .await
         .unwrap();
     assert_eq!(
@@ -380,14 +380,14 @@ async fn edits_to_skills_stay_in_this_home() {
     let own_ledger = fs::read_to_string(own_home.path().join("skills/ledger/SKILL.md")).unwrap();
     assert!(own_ledger.contains("Edited ledger."), "{own_ledger}");
     provider
-        .update_skill("notes", "Edited notes.")
+        .update_skill("notes", "## Steps\n1. Edited notes.")
         .await
         .unwrap();
     let own_notes = fs::read_to_string(own_home.path().join("skills/notes/SKILL.md")).unwrap();
     assert!(own_notes.contains("Edited notes."), "{own_notes}");
     assert!(provider.update_skill("absent", "x").await.is_err());
     provider
-        .create_skill("fresh", "Fresh.", None)
+        .create_skill("fresh", "## Steps\n1. Fresh.", None)
         .await
         .unwrap();
     assert!(own_home.path().join("skills/fresh/SKILL.md").is_file());

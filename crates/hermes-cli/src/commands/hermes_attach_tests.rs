@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hermes_core::SkillProvider;
 use hermes_skills::{FileSkillStore, SkillManager};
 use hermes_tools::backends::attached_home::{with_attached_sessions, with_attached_skills};
-use hermes_tools::{SessionSearchBackend, SqliteSessionSearchBackend};
+use hermes_tools::SqliteSessionSearchBackend;
 use serde_json::Value;
 
 use super::{attach_notices, KNOWN_CONFIG_VERSION};
