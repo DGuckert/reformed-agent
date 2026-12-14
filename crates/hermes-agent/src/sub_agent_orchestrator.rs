@@ -306,10 +306,28 @@ impl SubAgentOrchestrator {
         sub_agent_id: String,
         mut live: live_control::LiveRun,
     ) -> String {
-        let started_at = Timestamp::now();
+        let mut lineage = self.started_lineage(&req, &sub_agent_id);
+        // Best-effort lineage persistence — failures must never break delegation.
+        self.persist_lineage(&lineage).await;
 
-        let mut lineage = SubAgentLineage {
-            sub_agent_id: sub_agent_id.clone(),
+        // Build and run the child.
+        let outcome = self.run_child(&req, &live).await;
+        let missed_steer = live.finish(&outcome);
+        let mut output = match outcome {
+            Ok(result) => record_result(&mut lineage, &req, &sub_agent_id, &result),
+            Err(e) => record_error(&mut lineage, &req, &sub_agent_id, &e),
+        };
+        self.persist_lineage(&lineage).await;
+        if let Some(text) = missed_steer {
+            output["missed_steer"] = json!(text);
+        }
+        output.to_string()
+    }
+
+    /// The lineage record of a run that starts now.
+    fn started_lineage(&self, req: &SubAgentRequest, sub_agent_id: &str) -> SubAgentLineage {
+        SubAgentLineage {
+            sub_agent_id: sub_agent_id.to_string(),
             parent_session_id: self.cfg.parent_session_id.clone(),
             task: req.task.clone(),
             context: req.context.clone(),
@@ -322,7 +340,7 @@ impl SubAgentOrchestrator {
             max_depth: req.max_depth,
             parent_budget_remaining_usd: req.parent_budget_remaining_usd,
             status: SubAgentStatus::Started,
-            started_at,
+            started_at: Timestamp::now(),
             ended_at: None,
             total_turns: 0,
             prompt_tokens: None,
@@ -331,83 +349,7 @@ impl SubAgentOrchestrator {
             error: None,
             result: None,
             delivered: Some(false),
-        };
-
-        // Best-effort lineage persistence — failures must never break delegation.
-        self.persist_lineage(&lineage).await;
-
-        // Build and run the child.
-        let outcome = self.run_child(&req, &live).await;
-        let missed_steer = live.finish(&outcome);
-
-        let mut output = match outcome {
-            Ok(result) => {
-                // Interrupted here only when its parent stopped it.
-                let (status, status_name) = if result.interrupted {
-                    (SubAgentStatus::Stopped, "stopped")
-                } else {
-                    (SubAgentStatus::Completed, "completed")
-                };
-                lineage.status = status;
-                lineage.total_turns = result.total_turns;
-                if let Some(usage) = result.usage.as_ref() {
-                    lineage.prompt_tokens = Some(usage.prompt_tokens);
-                    lineage.completion_tokens = Some(usage.completion_tokens);
-                    lineage.estimated_cost_usd = usage.estimated_cost;
-                }
-                lineage.ended_at = Some(Timestamp::now());
-                let final_text = extract_final_assistant_text(&result.messages);
-                lineage.result = Some(final_text.clone());
-                self.persist_lineage(&lineage).await;
-
-                json!({
-                    "sub_agent_id": sub_agent_id,
-                    "status": status_name,
-                    "background": req.background,
-                    "task": req.task,
-                    "total_turns": result.total_turns,
-                    "finished_naturally": result.finished_naturally,
-                    "result": final_text,
-                    "usage": result.usage.as_ref().map(|u| json!({
-                        "prompt_tokens": u.prompt_tokens,
-                        "completion_tokens": u.completion_tokens,
-                        "total_tokens": u.total_tokens,
-                        "estimated_cost": u.estimated_cost,
-                    })),
-                    "depth": req.child_depth,
-                    "max_depth": req.max_depth,
-                })
-            }
-            Err(e) => {
-                let status = match &e {
-                    SubAgentError::Timeout => SubAgentStatus::Timeout,
-                    SubAgentError::Cancelled => SubAgentStatus::Cancelled,
-                    SubAgentError::Agent(_) => SubAgentStatus::Failed,
-                };
-                lineage.status = status;
-                lineage.error = Some(e.to_string());
-                lineage.ended_at = Some(Timestamp::now());
-                self.persist_lineage(&lineage).await;
-
-                json!({
-                    "sub_agent_id": sub_agent_id,
-                    "background": req.background,
-                    "status": match status {
-                        SubAgentStatus::Timeout => "timeout",
-                        SubAgentStatus::Cancelled => "cancelled",
-                        _ => "failed",
-                    },
-                    "task": req.task,
-                    "error": e.to_string(),
-                    "depth": req.child_depth,
-                    "max_depth": req.max_depth,
-                })
-            }
-        };
-        if let Some(text) = missed_steer {
-            output["missed_steer"] = json!(text);
         }
-        output.to_string()
     }
 
     async fn run_child(
@@ -721,6 +663,80 @@ fn initial_messages(task: &str, context: Option<&str>) -> Vec<Message> {
         }
     }
     vec![Message::user(&content)]
+}
+
+/// Record a run that returned in `lineage`, and its tool result.
+fn record_result(
+    lineage: &mut SubAgentLineage,
+    req: &SubAgentRequest,
+    sub_agent_id: &str,
+    result: &hermes_core::AgentResult,
+) -> serde_json::Value {
+    // Interrupted here only when its parent stopped it.
+    let (status, status_name) = if result.interrupted {
+        (SubAgentStatus::Stopped, "stopped")
+    } else {
+        (SubAgentStatus::Completed, "completed")
+    };
+    lineage.status = status;
+    lineage.total_turns = result.total_turns;
+    if let Some(usage) = result.usage.as_ref() {
+        lineage.prompt_tokens = Some(usage.prompt_tokens);
+        lineage.completion_tokens = Some(usage.completion_tokens);
+        lineage.estimated_cost_usd = usage.estimated_cost;
+    }
+    lineage.ended_at = Some(Timestamp::now());
+    let final_text = extract_final_assistant_text(&result.messages);
+    lineage.result = Some(final_text.clone());
+
+    json!({
+        "sub_agent_id": sub_agent_id,
+        "status": status_name,
+        "background": req.background,
+        "task": req.task,
+        "total_turns": result.total_turns,
+        "finished_naturally": result.finished_naturally,
+        "result": final_text,
+        "usage": result.usage.as_ref().map(|u| json!({
+            "prompt_tokens": u.prompt_tokens,
+            "completion_tokens": u.completion_tokens,
+            "total_tokens": u.total_tokens,
+            "estimated_cost": u.estimated_cost,
+        })),
+        "depth": req.child_depth,
+        "max_depth": req.max_depth,
+    })
+}
+
+/// Record a run that failed in `lineage`, and its tool result.
+fn record_error(
+    lineage: &mut SubAgentLineage,
+    req: &SubAgentRequest,
+    sub_agent_id: &str,
+    e: &SubAgentError,
+) -> serde_json::Value {
+    let status = match e {
+        SubAgentError::Timeout => SubAgentStatus::Timeout,
+        SubAgentError::Cancelled => SubAgentStatus::Cancelled,
+        SubAgentError::Agent(_) => SubAgentStatus::Failed,
+    };
+    lineage.status = status;
+    lineage.error = Some(e.to_string());
+    lineage.ended_at = Some(Timestamp::now());
+
+    json!({
+        "sub_agent_id": sub_agent_id,
+        "background": req.background,
+        "status": match status {
+            SubAgentStatus::Timeout => "timeout",
+            SubAgentStatus::Cancelled => "cancelled",
+            _ => "failed",
+        },
+        "task": req.task,
+        "error": e.to_string(),
+        "depth": req.child_depth,
+        "max_depth": req.max_depth,
+    })
 }
 
 fn extract_final_assistant_text(messages: &[Message]) -> String {
