@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use hermes_core::git::{output_within_timeout, read_only_git, GitRead};
 
-mod html_strip;
 mod url_fetch;
 mod url_policy;
 
@@ -638,7 +637,7 @@ fn sanitize_html_to_text(body: &str) -> String {
 }
 
 fn sanitize_html_to_text_limited(body: &str, max_chars: usize) -> String {
-    let stripped = html_strip::strip_html_to_text(body);
+    let stripped = hermes_core::html_strip::strip_html_to_text(body);
     let normalized = cached_regex(&WHITESPACE_RE, r"\s+").replace_all(stripped.trim(), " ");
     normalized.chars().take(max_chars).collect::<String>()
 }

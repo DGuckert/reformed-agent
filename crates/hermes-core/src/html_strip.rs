@@ -1,5 +1,8 @@
 //! Single-pass O(n) HTML comment, raw-text (`<script>`/`<style>`), and tag stripper.
 
+const DQUOTE: u8 = 0x22;
+const SQUOTE: u8 = 0x27;
+
 fn is_html_ws(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'\x0c')
 }
@@ -52,6 +55,45 @@ enum AttrState {
     Quoted(u8),
 }
 
+fn attr_name_next(ch: u8) -> AttrState {
+    match ch {
+        b'=' => AttrState::BeforeValue,
+        b'/' => AttrState::BeforeName,
+        _ => AttrState::Name,
+    }
+}
+
+fn attr_before_value_next(ch: u8, ws: bool) -> AttrState {
+    if ch == DQUOTE || ch == SQUOTE {
+        return AttrState::Quoted(ch);
+    }
+    if ws {
+        AttrState::BeforeValue
+    } else {
+        AttrState::Unquoted
+    }
+}
+
+fn when_or(cond: bool, yes: AttrState, no: AttrState) -> AttrState {
+    if cond {
+        yes
+    } else {
+        no
+    }
+}
+
+fn next_attr_state(state: AttrState, ch: u8, ws: bool) -> AttrState {
+    let sep = ws || ch == b'/';
+    match state {
+        AttrState::Quoted(q) => when_or(ch == q, AttrState::BeforeName, state),
+        AttrState::TagName => when_or(sep, AttrState::BeforeName, state),
+        AttrState::BeforeName => when_or(sep, AttrState::BeforeName, AttrState::Name),
+        AttrState::Name => attr_name_next(ch),
+        AttrState::BeforeValue => attr_before_value_next(ch, ws),
+        AttrState::Unquoted => when_or(ws, AttrState::BeforeName, state),
+    }
+}
+
 /// Tag scan following the HTML tokenizer's tag and attribute states: only an
 /// `=` after an attribute name starts a value, and `=` or quotes inside an
 /// unquoted value or a name stay literal (`<p data-x=a='b>` ends at `>`).
@@ -60,28 +102,10 @@ fn skip_tag(bytes: &[u8], start: usize) -> (usize, bool) {
     // The `/` of an end tag belongs to `</`, not to the tag name.
     let name_start = start + 1 + usize::from(bytes.get(start + 1) == Some(&b'/'));
     for (j, &ch) in bytes.iter().enumerate().skip(name_start) {
-        let ws = is_html_ws(ch);
-        state = match state {
-            AttrState::Quoted(q) if ch == q => AttrState::BeforeName,
-            AttrState::Quoted(_) => state,
-            _ if ch == b'>' => return (j + 1, true),
-            AttrState::TagName | AttrState::BeforeName if ws || ch == b'/' => AttrState::BeforeName,
-            AttrState::TagName => state,
-            AttrState::BeforeName => AttrState::Name,
-            AttrState::Name => match ch {
-                b'=' => AttrState::BeforeValue,
-                b'/' => AttrState::BeforeName,
-                // Whitespace after a name keeps the next `=` assigning to it.
-                _ => state,
-            },
-            AttrState::BeforeValue => match ch {
-                b'"' | b'\'' => AttrState::Quoted(ch),
-                _ if ws => state,
-                _ => AttrState::Unquoted,
-            },
-            AttrState::Unquoted if ws => AttrState::BeforeName,
-            AttrState::Unquoted => state,
-        };
+        if !matches!(state, AttrState::Quoted(_)) && ch == b'>' {
+            return (j + 1, true);
+        }
+        state = next_attr_state(state, ch, is_html_ws(ch));
     }
     (bytes.len(), false)
 }
@@ -116,7 +140,9 @@ fn skip_raw_text(bytes: &[u8], from: usize, tag: &[u8]) -> usize {
         .map_or(bytes.len(), |j| skip_tag(bytes, j).0)
 }
 
-pub(super) fn strip_html_to_text(input: &str) -> String {
+/// Strips HTML comments, `<script>`/`<style>` raw-text blocks, and tags in a
+/// single O(n) pass, replacing each stripped markup token with a single space.
+pub fn strip_html_to_text(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     // Markup before `text_start` has been consumed; iterating over `<`
@@ -149,4 +175,63 @@ pub(super) fn strip_html_to_text(input: &str) -> String {
     }
     out.push_str(&input[text_start..]);
     out
+}
+
+/// Strips HTML markup via [`strip_html_to_text`] and collapses runs of
+/// whitespace to single spaces, trimming leading and trailing whitespace.
+pub fn strip_html_to_normalized_text(input: &str) -> String {
+    let stripped = strip_html_to_text(input);
+    let mut normalized = String::with_capacity(stripped.len());
+    for word in stripped.split_whitespace() {
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        normalized.push_str(word);
+    }
+    normalized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_tags_scripts_styles_and_collapses_whitespace() {
+        let html =
+            " \n<p>Read <b>the docs</b></p>\t<SCRIPT type='text/javascript'>ignore()</SCRIPT>\
+             <STYLE>.hidden { color: red; }</STYLE>\n <a href='/guide'>café guide</a>  ";
+        assert_eq!(
+            strip_html_to_normalized_text(html),
+            "Read the docs café guide"
+        );
+        assert_eq!(strip_html_to_normalized_text("<style>hidden</style>"), "");
+    }
+
+    #[test]
+    fn handles_comments_bogus_comments_and_attribute_quotes() {
+        assert_eq!(
+            strip_html_to_normalized_text("a<!-->b<!--->c<!-- mid -->d<!-- bang --!>e"),
+            "a b c d e"
+        );
+        assert_eq!(
+            strip_html_to_normalized_text("a<?xml version='1'?>b<!DOCTYPE html>c</1>d"),
+            "a b c d"
+        );
+        assert_eq!(
+            strip_html_to_normalized_text(
+                r#"<div title="a>b" data-x=a='b data-y = 'c>d'>ok</div>"#
+            ),
+            "ok"
+        );
+        assert_eq!(
+            strip_html_to_normalized_text("1 < 2 and 3 > 2"),
+            "1 < 2 and 3 > 2"
+        );
+        assert_eq!(strip_html_to_normalized_text("keep <!-- unclosed"), "keep");
+        assert_eq!(
+            strip_html_to_normalized_text("keep <script>unclosed"),
+            "keep"
+        );
+        assert_eq!(strip_html_to_normalized_text("keep <div unclosed"), "keep");
+    }
 }

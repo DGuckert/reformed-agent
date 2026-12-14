@@ -10,6 +10,7 @@ pub mod credits;
 pub mod errors;
 pub mod file_edit;
 pub mod git;
+pub mod html_strip;
 pub mod mcp;
 pub mod model_capabilities;
 pub mod nous_urls;

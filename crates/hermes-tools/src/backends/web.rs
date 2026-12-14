@@ -573,63 +573,9 @@ async fn read_extract_response(
     Ok(format!("{result:#}"))
 }
 
-/// Minimal HTML tag stripper for producing readable text from HTML.
+/// HTML tag stripper for producing readable text from HTML.
 fn strip_html_tags(html: &str) -> String {
-    let mut result = String::with_capacity(html.len());
-    let mut in_tag = false;
-    let mut in_script = false;
-    let mut in_style = false;
-    let mut last_was_space = false;
-
-    let lower = html.to_lowercase();
-    let chars: Vec<char> = html.chars().collect();
-    let lower_chars: Vec<char> = lower.chars().collect();
-
-    let mut i = 0;
-    while i < chars.len() {
-        if !in_tag && chars[i] == '<' {
-            in_tag = true;
-            let remaining: String = lower_chars[i..].iter().take(20).collect();
-            if remaining.starts_with("<script") {
-                in_script = true;
-            } else if remaining.starts_with("</script") {
-                in_script = false;
-            } else if remaining.starts_with("<style") {
-                in_style = true;
-            } else if remaining.starts_with("</style") {
-                in_style = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        if in_tag {
-            if chars[i] == '>' {
-                in_tag = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        if in_script || in_style {
-            i += 1;
-            continue;
-        }
-
-        let ch = chars[i];
-        if ch.is_whitespace() {
-            if !last_was_space && !result.is_empty() {
-                result.push(' ');
-                last_was_space = true;
-            }
-        } else {
-            result.push(ch);
-            last_was_space = false;
-        }
-        i += 1;
-    }
-
-    result.trim().to_string()
+    hermes_core::html_strip::strip_html_to_normalized_text(html)
 }
 
 // ---------------------------------------------------------------------------

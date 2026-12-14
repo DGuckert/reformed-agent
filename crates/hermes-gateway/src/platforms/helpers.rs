@@ -408,18 +408,18 @@ pub fn format_code_block(code: &str, lang: Option<&str>) -> String {
     }
 }
 
-/// Sanitize HTML by stripping tags, keeping only text content.
+/// Sanitize HTML by stripping tags, comments, and script/style blocks, keeping
+/// only text content with common HTML entities decoded.
 pub fn sanitize_html(text: &str) -> String {
-    let re = Regex::new(r"<[^>]+>").expect("valid regex");
-    let cleaned = re.replace_all(text, "");
-    // Decode common HTML entities
+    let cleaned = hermes_core::html_strip::strip_html_to_normalized_text(text);
+    // Decode common HTML entities (decode `&amp;` last to avoid double-unescaping).
     cleaned
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 /// Estimate reading time in seconds for the given text.
@@ -642,6 +642,10 @@ mod tests {
         assert_eq!(
             sanitize_html("<b>bold</b> &amp; <i>italic</i>"),
             "bold & italic"
+        );
+        assert_eq!(
+            sanitize_html("<script>alert(1)</script><!-- comment --><b>safe</b> &amp;lt;"),
+            "safe &lt;"
         );
     }
 
