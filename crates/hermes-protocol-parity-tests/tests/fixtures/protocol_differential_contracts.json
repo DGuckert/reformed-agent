@@ -39,7 +39,7 @@
       "kind": "mcp_initialize",
       "input": {},
       "expected": {
-        "protocolVersion": "2024-11-05",
+        "protocolVersion": "2025-11-25",
         "capabilities": {
           "tools": { "listChanged": true },
           "resources": {},
