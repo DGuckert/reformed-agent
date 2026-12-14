@@ -130,6 +130,17 @@ pub(super) fn enabled_servers_with(
                 )));
                 continue;
             }
+            if package
+                .data_root
+                .strip_prefix(hermes_home)
+                .is_ok_and(|rel| !no_symlink_ancestors(hermes_home, rel))
+            {
+                warnings.push(format!(
+                    "Plugin package '{key}' not loaded: {} leads outside the Hermes home",
+                    package.data_root.display()
+                ));
+                break;
+            }
             if let Err(error) = std::fs::create_dir_all(&package.data_root) {
                 warnings.push(format!(
                     "Plugin package '{key}' not loaded: cannot create {}: {error}",
@@ -220,6 +231,24 @@ pub fn references(transport: &Transport) -> Vec<(String, Vec<String>)> {
     }
 }
 
+/// True when no existing component from `anchor` through `anchor.join(rel)` is
+/// a symbolic link.
+fn no_symlink_ancestors(anchor: &Path, rel: &Path) -> bool {
+    let mut cursor = anchor.to_path_buf();
+    let mut parts = rel.components();
+    loop {
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+        let Some(part) = parts.next() else {
+            return true;
+        };
+        cursor.push(part);
+    }
+}
+
 /// Check a server's working folder once links are resolved: it must be in
 /// the plugin folder or its data folder. One in the data folder is created
 /// only after verifying no existing ancestor is a symlink.
@@ -228,18 +257,8 @@ fn ready_cwd(cwd: &Path, root: &Path, data: &Path) -> Result<(), String> {
     let outside =
         || format!("its working folder {shown} leads outside the plugin and its data folder");
     if let Ok(rel) = cwd.strip_prefix(data) {
-        let mut cursor = data.to_path_buf();
-        let mut parts = rel.components();
-        loop {
-            match std::fs::symlink_metadata(&cursor) {
-                Ok(meta) if meta.file_type().is_symlink() => return Err(outside()),
-                Ok(_) => {}
-                Err(_) => break,
-            }
-            let Some(part) = parts.next() else {
-                break;
-            };
-            cursor.push(part);
+        if !no_symlink_ancestors(data, rel) {
+            return Err(outside());
         }
         std::fs::create_dir_all(cwd)
             .map_err(|e| format!("cannot create its working folder {shown}: {e}"))?;

@@ -98,6 +98,29 @@ fn a_working_folder_linked_out_of_the_data_folder_skips_the_server() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_symlinked_plugin_data_root_is_refused_without_creating_external_dirs() {
+    let home = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let root = install(
+        home.path(),
+        "demo",
+        Some(json!({"srv": with_cwd("${PLUGIN_DATA}/work")})),
+    );
+    trusted(home.path(), &root, &["srv"]);
+    std::os::unix::fs::symlink(outside.path(), home.path().join("plugin-data")).unwrap();
+    let (servers, warnings) = enabled(home.path(), &[], false);
+    assert!(servers.is_empty());
+    assert!(!outside.path().join("demo").exists());
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("leads outside the Hermes home")),
+        "{warnings:?}"
+    );
+}
+
 #[test]
 fn references_name_each_variable_a_server_would_read() {
     let stdio = env_of(&[("A", "${SET}"), ("B", "x${SET}"), ("C", "literal")]);
