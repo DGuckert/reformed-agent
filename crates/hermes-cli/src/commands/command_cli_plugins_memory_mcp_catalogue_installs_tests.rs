@@ -344,6 +344,20 @@ async fn exercise_catalogue_installs(root: &Path, home: &Path) {
         assert!(!plugin_root.join(name).exists(), "{name}");
     }
     assert!(outside.join("pkg/plugin.json").is_file());
+
+    // `place_plugin` refuses an existing empty directory rather than replacing it.
+    let existing_empty = plugin_root.join("existing-empty");
+    fs::create_dir_all(&existing_empty).unwrap();
+    let stage_folder = tempfile::tempdir_in(home).unwrap();
+    let stage_dir = stage_folder.path().join("package");
+    fs::create_dir_all(&stage_dir).unwrap();
+    let staged = super::StagedPlugin {
+        folder: stage_folder,
+        dir: stage_dir,
+    };
+    let err = super::place_plugin(&staged, &existing_empty).unwrap_err();
+    assert!(err.to_string().contains("destination already exists"), "{err}");
+    assert!(existing_empty.is_dir());
     let leftovers: Vec<_> = fs::read_dir(home)
         .unwrap()
         .flatten()

@@ -608,8 +608,15 @@ async fn staged_commit(dir: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Move a staged plugin to `target`, which must not exist.
+/// Move a staged plugin to `target`, refusing if `target` already exists
+/// (including an empty directory or symlink).
 fn place_plugin(staged: &StagedPlugin, target: &Path) -> Result<(), AgentError> {
+    if std::fs::symlink_metadata(target).is_ok() {
+        return Err(AgentError::Io(format!(
+            "Failed to move the plugin into {}: destination already exists",
+            target.display()
+        )));
+    }
     std::fs::rename(&staged.dir, target).map_err(|e| {
         AgentError::Io(format!(
             "Failed to move the plugin into {}: {e}",
