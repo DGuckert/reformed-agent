@@ -340,7 +340,7 @@ async fn verify_nous_runtime_credentials_live(
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| "live_probe_failed: could not build the HTTP client".to_string())?;
-    let model = std::env::var("HERMES_MODEL")
+    let model = hermes_core::runtime_env::var("HERMES_MODEL")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

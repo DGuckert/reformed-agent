@@ -25,7 +25,7 @@ impl SkillsExecutionTier {
 }
 
 fn skills_execution_tier() -> SkillsExecutionTier {
-    std::env::var("HERMES_SKILLS_EXECUTION_TIER")
+    hermes_core::runtime_env::var("HERMES_SKILLS_EXECUTION_TIER")
         .ok()
         .as_deref()
         .and_then(SkillsExecutionTier::parse)
@@ -166,24 +166,24 @@ fn apply_repo_review_budget_profile(profile: RepoReviewBudgetProfile) {
             RepoReviewBudgetProfile::Relaxed => (3usize, 3usize, 3usize, 2usize, 0.15f64),
             RepoReviewBudgetProfile::Off => (12usize, 12usize, 12usize, 12usize, 0.01f64),
         };
-    std::env::set_var(
+    hermes_core::runtime_env::set(
         REPO_REVIEW_BUDGET_ENV_REPEAT_THRESHOLD,
         repeat_threshold.to_string(),
     );
-    std::env::set_var(
+    hermes_core::runtime_env::set(
         REPO_REVIEW_BUDGET_ENV_LOW_SIGNAL_THRESHOLD,
         low_signal_threshold.to_string(),
     );
-    std::env::set_var(REPO_REVIEW_BUDGET_ENV_KEEP_REPEAT, keep_repeat.to_string());
-    std::env::set_var(
+    hermes_core::runtime_env::set(REPO_REVIEW_BUDGET_ENV_KEEP_REPEAT, keep_repeat.to_string());
+    hermes_core::runtime_env::set(
         REPO_REVIEW_BUDGET_ENV_KEEP_LOW_SIGNAL,
         keep_low_signal.to_string(),
     );
-    std::env::set_var(
+    hermes_core::runtime_env::set(
         REPO_REVIEW_BUDGET_ENV_MIN_SIGNAL_SCORE,
         format!("{:.3}", min_signal_score),
     );
-    std::env::set_var(REPO_REVIEW_BUDGET_ENV_PROFILE, profile.as_str());
+    hermes_core::runtime_env::set(REPO_REVIEW_BUDGET_ENV_PROFILE, profile.as_str());
 }
 
 fn latest_json_report(report_dir: &Path, prefix: &str) -> Option<PathBuf> {

@@ -168,7 +168,7 @@ pub async fn handle_cli_chat(
     run_limits.apply(&mut config);
     if run_limits.max_turns.is_some() {
         // The loop reads this variable itself, so it would lift the flag's limit.
-        std::env::remove_var("HERMES_MAX_TURNS_UNLIMITED");
+        hermes_core::runtime_env::remove("HERMES_MAX_TURNS_UNLIMITED");
     }
 
     let query_mode = query.is_some();

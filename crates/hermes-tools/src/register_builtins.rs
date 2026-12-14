@@ -503,7 +503,7 @@ pub fn register_builtin_tools_with_data_dir(
     );
 
     // -- Memory --------------------------------------------------------------
-    let memory_workspace = std::env::var("TERMINAL_CWD")
+    let memory_workspace = hermes_core::runtime_env::var("TERMINAL_CWD")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .and_then(|p| {

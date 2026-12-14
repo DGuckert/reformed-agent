@@ -81,7 +81,7 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
                 std::process::exit(1);
             }
             match hermes_cli::profiles::profile_home(name) {
-                Ok(home) => std::env::set_var("HERMES_HOME", home),
+                Ok(home) => hermes_core::runtime_env::set("HERMES_HOME", home),
                 Err(error) => {
                     eprintln!("Error: {error}");
                     std::process::exit(1);
@@ -89,14 +89,15 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             }
         }
         if let Some(config_dir) = cli.config_dir.as_deref() {
-            std::env::set_var("HERMES_HOME", config_dir);
+            hermes_core::runtime_env::set("HERMES_HOME", config_dir);
         }
         hermes_config::normalize_hermes_home_env();
         // The flag's later readers get the folder the environment now names, so a
         // quoted `~/x` is one folder for the configuration and for the state.
-        if let (Some(config_dir), Ok(home)) =
-            (cli.config_dir.as_mut(), std::env::var("HERMES_HOME"))
-        {
+        if let (Some(config_dir), Ok(home)) = (
+            cli.config_dir.as_mut(),
+            hermes_core::runtime_env::var("HERMES_HOME"),
+        ) {
             *config_dir = home;
         }
     }
@@ -126,11 +127,11 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             std::process::exit(2);
         }
         if cli.ignore_user_config {
-            std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1");
+            hermes_core::runtime_env::set("HERMES_IGNORE_USER_CONFIG", "1");
         }
         if cli.ignore_rules {
-            std::env::set_var("HERMES_IGNORE_RULES", "1");
-            std::env::set_var("HERMES_AGENT_SKIP_CONTEXT_FILES", "1");
+            hermes_core::runtime_env::set("HERMES_IGNORE_RULES", "1");
+            hermes_core::runtime_env::set("HERMES_AGENT_SKIP_CONTEXT_FILES", "1");
         }
         let run_limits = cli.run_limits;
         run_limits.install();
@@ -1100,14 +1101,15 @@ fn init_tracing(verbose: bool, interactive_tui: bool) {
         "warn"
     };
     if interactive_tui
-        && std::env::var("HERMES_TUI_ALLOW_STDERR_LOGS")
+        && hermes_core::runtime_env::var("HERMES_TUI_ALLOW_STDERR_LOGS")
             .ok()
             .as_deref()
             != Some("1")
     {
-        std::env::set_var("RUST_LOG", default);
+        hermes_telemetry::init_telemetry_from_env_ignoring_rust_log("hermes-cli", default);
+    } else {
+        init_telemetry_from_env("hermes-cli", default);
     }
-    init_telemetry_from_env("hermes-cli", default);
 }
 
 fn run_import_agent_with(

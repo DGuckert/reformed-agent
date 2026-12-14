@@ -940,7 +940,7 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     let sub = args.first().map(|s| s.trim().to_ascii_lowercase());
 
     if matches!(sub.as_deref(), Some("pause")) {
-        std::env::set_var("HERMES_DELEGATION_PAUSED", "1");
+        hermes_core::runtime_env::set("HERMES_DELEGATION_PAUSED", "1");
         emit_command_output(
             app,
             "Delegation spawning paused for this runtime.\nSet with `/agents resume`.\nStatus: `/agents status`.",
@@ -948,7 +948,7 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
         return Ok(CommandResult::Handled);
     }
     if matches!(sub.as_deref(), Some("resume" | "unpause")) {
-        std::env::set_var("HERMES_DELEGATION_PAUSED", "0");
+        hermes_core::runtime_env::set("HERMES_DELEGATION_PAUSED", "0");
         emit_command_output(
             app,
             "Delegation spawning resumed for this runtime.\nStatus: `/agents status`.",
@@ -972,7 +972,7 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
         return Ok(CommandResult::Handled);
     }
 
-    let paused = std::env::var("HERMES_DELEGATION_PAUSED")
+    let paused = hermes_core::runtime_env::var("HERMES_DELEGATION_PAUSED")
         .ok()
         .map(|raw| env_truthy(&raw))
         .unwrap_or(false);

@@ -275,7 +275,7 @@ impl App {
     }
 
     fn quorum_voter_passes() -> usize {
-        if let Ok(raw) = std::env::var("HERMES_QUORUM_VOTER_PASSES") {
+        if let Ok(raw) = hermes_core::runtime_env::var("HERMES_QUORUM_VOTER_PASSES") {
             if Self::is_unbounded_token(&raw) {
                 return 16;
             }
@@ -727,62 +727,62 @@ impl App {
     }
 
     fn apply_explore_first_runtime_defaults(config: &GatewayConfig) {
-        if std::env::var("HERMES_SKILL_GUARD_MODE")
+        if hermes_core::runtime_env::var("HERMES_SKILL_GUARD_MODE")
             .ok()
             .map(|v| v.trim().is_empty())
             .unwrap_or(true)
         {
-            std::env::set_var("HERMES_SKILL_GUARD_MODE", "off");
+            hermes_core::runtime_env::set("HERMES_SKILL_GUARD_MODE", "off");
         }
-        if std::env::var("HERMES_GUARD_MODE")
+        if hermes_core::runtime_env::var("HERMES_GUARD_MODE")
             .ok()
             .map(|v| v.trim().is_empty())
             .unwrap_or(true)
         {
-            std::env::set_var("HERMES_GUARD_MODE", "off");
+            hermes_core::runtime_env::set("HERMES_GUARD_MODE", "off");
         }
-        if std::env::var("HERMES_TOOL_POLICY_PRESET")
+        if hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
             .ok()
             .map(|v| v.trim().is_empty())
             .unwrap_or(true)
         {
-            std::env::set_var("HERMES_TOOL_POLICY_PRESET", "dev");
+            hermes_core::runtime_env::set("HERMES_TOOL_POLICY_PRESET", "dev");
         }
-        if std::env::var("HERMES_TOOL_POLICY_MODE")
+        if hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE")
             .ok()
             .map(|v| v.trim().is_empty())
             .unwrap_or(true)
         {
-            std::env::set_var("HERMES_TOOL_POLICY_MODE", "audit");
+            hermes_core::runtime_env::set("HERMES_TOOL_POLICY_MODE", "audit");
         }
-        if std::env::var("HERMES_REPO_REVIEW_BUDGET_PROFILE")
+        if hermes_core::runtime_env::var("HERMES_REPO_REVIEW_BUDGET_PROFILE")
             .ok()
             .map(|v| v.trim().is_empty())
             .unwrap_or(true)
         {
-            std::env::set_var("HERMES_REPO_REVIEW_BUDGET_PROFILE", "off");
+            hermes_core::runtime_env::set("HERMES_REPO_REVIEW_BUDGET_PROFILE", "off");
         }
-        if std::env::var("HERMES_MAX_ITERATIONS")
+        if hermes_core::runtime_env::var("HERMES_MAX_ITERATIONS")
             .ok()
             .map(|v| v.trim().is_empty())
             .unwrap_or(true)
         {
-            std::env::set_var("HERMES_MAX_ITERATIONS", "250");
+            hermes_core::runtime_env::set("HERMES_MAX_ITERATIONS", "250");
         }
-        if std::env::var("HERMES_TOOL_CALL_MAX_CONCURRENCY")
+        if hermes_core::runtime_env::var("HERMES_TOOL_CALL_MAX_CONCURRENCY")
             .ok()
             .map(|v| v.trim().is_empty())
             .unwrap_or(true)
         {
-            std::env::set_var("HERMES_TOOL_CALL_MAX_CONCURRENCY", "12");
+            hermes_core::runtime_env::set("HERMES_TOOL_CALL_MAX_CONCURRENCY", "12");
         }
         if config.delegation.max_spawn_depth.is_none()
-            && std::env::var("HERMES_MAX_DELEGATE_DEPTH")
+            && hermes_core::runtime_env::var("HERMES_MAX_DELEGATE_DEPTH")
                 .ok()
                 .map(|v| v.trim().is_empty())
                 .unwrap_or(true)
         {
-            std::env::set_var("HERMES_MAX_DELEGATE_DEPTH", "4");
+            hermes_core::runtime_env::set("HERMES_MAX_DELEGATE_DEPTH", "4");
         }
     }
 }

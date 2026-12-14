@@ -395,7 +395,8 @@ pub fn is_link_target_write_denied(path: &Path) -> bool {
 /// itself takes its path from here, so it judges and writes one file. None
 /// for a `~user` path, which `is_write_denied` refuses.
 pub fn local_write_path(path: &Path) -> Option<PathBuf> {
-    let terminal_cwd = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty());
+    let terminal_cwd =
+        hermes_core::runtime_env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty());
     let path = match terminal_cwd {
         Some(cwd) if path.is_relative() && !path.to_string_lossy().starts_with('~') => {
             PathBuf::from(cwd).join(path)

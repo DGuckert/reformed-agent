@@ -118,9 +118,9 @@ pub fn run_cron(_args: CronArgs) -> Result<i32, String> {
         Ok(v) if !v.is_empty() => v,
         _ => format!("{}/.hermes/locks/upstream-sync.lock", home()?),
     };
-    // Cron has a minimal PATH; include common tool locations explicitly.
-    let path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var(
+    // Cron has a minimal PATH; include common tool locations explicitly for child commands.
+    let path = hermes_core::runtime_env::var("PATH").unwrap_or_default();
+    let _cron_path = hermes_core::runtime_env::ScopedOverride::set(
         "PATH",
         format!("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{path}"),
     );

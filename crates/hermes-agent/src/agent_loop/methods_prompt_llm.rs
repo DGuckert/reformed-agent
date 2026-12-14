@@ -240,7 +240,7 @@ impl AgentLoop {
             if let Some(block) = user_block {
                 builder = builder.with_block(&block);
             }
-            let workspace_root = std::env::var("TERMINAL_CWD")
+            let workspace_root = hermes_core::runtime_env::var("TERMINAL_CWD")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(std::path::PathBuf::from);

@@ -129,7 +129,7 @@ pub fn hermes_subprocess_env_with_passthrough(
 ) -> BTreeMap<String, String> {
     let mut env = hermes_subprocess_env(false);
     let mut keys = passthrough.clone();
-    if let Ok(raw) = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR) {
+    if let Ok(raw) = crate::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR) {
         keys.extend(parse_subprocess_env_passthrough(&raw));
     }
     for key in keys {

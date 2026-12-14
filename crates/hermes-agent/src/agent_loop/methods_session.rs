@@ -334,7 +334,7 @@ impl AgentLoop {
         if !config.code_index_enabled {
             return None;
         }
-        let workspace_root = std::env::var("TERMINAL_CWD")
+        let workspace_root = hermes_core::runtime_env::var("TERMINAL_CWD")
             .ok()
             .map(PathBuf::from)
             .or_else(|| std::env::current_dir().ok())

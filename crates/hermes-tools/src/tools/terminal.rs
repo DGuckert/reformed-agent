@@ -31,7 +31,7 @@ fn non_local_terminal_cwd_from_env() -> Option<String> {
         .ok()
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty() && value != "local")?;
-    std::env::var("TERMINAL_CWD")
+    hermes_core::runtime_env::var("TERMINAL_CWD")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| {

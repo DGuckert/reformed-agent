@@ -31,7 +31,7 @@ pub(super) async fn handle_diff_command(
         }
     };
     let text = tokio::task::spawn_blocking(move || {
-        let cwd = diff_cwd(std::env::var_os("TERMINAL_CWD"))?;
+        let cwd = diff_cwd(hermes_core::runtime_env::var_os("TERMINAL_CWD"))?;
         let diff = collect_working_diff(&cwd, &request)?;
         Ok::<_, String>(render_working_diff(&request, &diff))
     })

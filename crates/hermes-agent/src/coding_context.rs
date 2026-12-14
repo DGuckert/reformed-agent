@@ -343,7 +343,7 @@ fn is_interactive_coding_platform(platform: &str) -> bool {
 
 fn resolve_cwd(cwd: Option<&Path>) -> PathBuf {
     cwd.map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("TERMINAL_CWD").map(PathBuf::from))
+        .or_else(|| hermes_core::runtime_env::var_os("TERMINAL_CWD").map(PathBuf::from))
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."))
 }

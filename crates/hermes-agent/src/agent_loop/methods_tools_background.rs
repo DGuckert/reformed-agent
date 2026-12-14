@@ -110,7 +110,11 @@ impl AgentLoop {
         }
         let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
         if self.tool_registry.get(canonical).is_some() {
-            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tracing::info!(
+                "Resolved v1.0 tool name '{}' → '{}'",
+                tc.function.name,
+                canonical
+            );
             tc.function.name = canonical.to_string();
             return true;
         }
@@ -1070,7 +1074,7 @@ impl AgentLoop {
     }
 
     fn resolve_max_delegate_depth(&self) -> u32 {
-        std::env::var("HERMES_MAX_DELEGATE_DEPTH")
+        hermes_core::runtime_env::var("HERMES_MAX_DELEGATE_DEPTH")
             .ok()
             .and_then(|v| parse_delegate_depth(&v))
             .unwrap_or_else(|| normalize_delegate_depth(self.config.max_delegate_depth))

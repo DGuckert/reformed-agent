@@ -104,7 +104,7 @@ pub(super) fn handle_init_command(
 ) -> Result<CommandResult, AgentError> {
     handle_init_with_cwd(
         app,
-        super::diff_command::diff_cwd(std::env::var_os("TERMINAL_CWD")),
+        super::diff_command::diff_cwd(hermes_core::runtime_env::var_os("TERMINAL_CWD")),
         args,
     );
     Ok(CommandResult::Handled)

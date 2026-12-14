@@ -90,7 +90,7 @@ fn build_retry_config(config: &GatewayConfig) -> RetryConfig {
         retry_cfg.fallback_model = retry_cfg.fallback_models.first().cloned();
     }
 
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODELS") {
+    if let Ok(raw) = hermes_core::runtime_env::var("HERMES_FALLBACK_MODELS") {
         let parsed: Vec<String> = raw
             .split(',')
             .map(str::trim)
@@ -104,7 +104,7 @@ fn build_retry_config(config: &GatewayConfig) -> RetryConfig {
         }
     }
 
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODEL") {
+    if let Ok(raw) = hermes_core::runtime_env::var("HERMES_FALLBACK_MODEL") {
         let value = raw.trim();
         if !value.is_empty() {
             retry_cfg.fallback_model = Some(value.to_string());
@@ -354,7 +354,7 @@ pub fn resolve_cli_chat_provider_model_with(
     if let Some(model) = model_override {
         current_model = model.to_string();
     } else if provider_override.is_none() {
-        if let Ok(model_env) = std::env::var("HERMES_INFERENCE_MODEL") {
+        if let Ok(model_env) = hermes_core::runtime_env::var("HERMES_INFERENCE_MODEL") {
             let model_env = model_env.trim();
             if !model_env.is_empty() {
                 current_model = model_env.to_string();
@@ -379,13 +379,13 @@ pub fn apply_cli_chat_runtime_env(provider_model: &str) {
     if provider_model.is_empty() {
         return;
     }
-    std::env::set_var("HERMES_MODEL", provider_model);
-    std::env::set_var("HERMES_INFERENCE_MODEL", provider_model);
+    hermes_core::runtime_env::set("HERMES_MODEL", provider_model);
+    hermes_core::runtime_env::set("HERMES_INFERENCE_MODEL", provider_model);
     if let Some((provider, _)) = provider_model.split_once(':') {
         let provider = provider.trim();
         if !provider.is_empty() {
-            std::env::set_var("HERMES_INFERENCE_PROVIDER", provider);
-            std::env::set_var("HERMES_TUI_PROVIDER", provider);
+            hermes_core::runtime_env::set("HERMES_INFERENCE_PROVIDER", provider);
+            hermes_core::runtime_env::set("HERMES_TUI_PROVIDER", provider);
         }
     }
 }
@@ -436,7 +436,7 @@ pub fn runtime_reformulation_prompt_preview_chars() -> usize {
 }
 
 pub fn runtime_tool_profile_mode() -> String {
-    std::env::var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE")
+    hermes_core::runtime_env::var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE")
         .ok()
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty())
@@ -444,7 +444,7 @@ pub fn runtime_tool_profile_mode() -> String {
 }
 
 pub fn runtime_contextlattice_topic_path() -> String {
-    std::env::var("CONTEXTLATTICE_TOPIC_PATH")
+    hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())

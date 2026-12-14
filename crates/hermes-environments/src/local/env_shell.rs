@@ -205,7 +205,9 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
         if path.is_absolute() {
             return Ok(path);
         }
-        if let Some(cwd) = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty()) {
+        if let Some(cwd) =
+            hermes_core::runtime_env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty())
+        {
             return Ok(PathBuf::from(cwd).join(path));
         }
         return Ok(path);
@@ -248,16 +250,16 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
     Ok(PathBuf::from(input))
 }
 
-use hermes_core::subprocess_env::{
-    is_forceable_subprocess_env_key, normalize_env_passthrough_name,
-    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, SUBPROCESS_ENV_FORCE_PREFIX,
-    SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
-};
 #[cfg(unix)]
 use hermes_core::subprocess_env::{
     is_always_strip_env_key, normalize_subprocess_path, OP_SESSION_ENV_PREFIX,
     SUBPROCESS_ALWAYS_STRIP_KEYS, SUBPROCESS_ENV_BLOCKLIST_EXACT,
     SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
+};
+use hermes_core::subprocess_env::{
+    is_forceable_subprocess_env_key, normalize_env_passthrough_name,
+    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, SUBPROCESS_ENV_FORCE_PREFIX,
+    SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
 };
 
 fn should_strip_subprocess_env(key: &str) -> bool {
@@ -271,7 +273,7 @@ fn is_forceable_subprocess_env(target: &str) -> bool {
 }
 
 fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
-    let mut values = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
+    let mut values = hermes_core::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
         .ok()
         .map(|raw| parse_subprocess_env_passthrough(&raw))
         .unwrap_or_default();
@@ -397,7 +399,7 @@ fn terminal_config_from_env() -> (Vec<String>, bool, TerminalHomeMode, Vec<Strin
         .ok()
         .and_then(|v| TerminalHomeMode::from_env_name(&v))
         .unwrap_or_default();
-    let env_passthrough = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
+    let env_passthrough = hermes_core::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
         .ok()
         .map(|v| parse_subprocess_env_passthrough(&v).into_iter().collect())
         .unwrap_or_default();

@@ -190,14 +190,14 @@ fn sync_runtime_model_env(config: &GatewayConfig, provider_model: &str) {
         return;
     }
     let (provider, _) = resolve_provider_and_model(config, model);
-    std::env::set_var("HERMES_MODEL", model);
-    std::env::set_var("HERMES_INFERENCE_MODEL", model);
-    std::env::set_var("HERMES_INFERENCE_PROVIDER", provider.as_str());
-    std::env::set_var("HERMES_TUI_PROVIDER", provider.as_str());
+    hermes_core::runtime_env::set("HERMES_MODEL", model);
+    hermes_core::runtime_env::set("HERMES_INFERENCE_MODEL", model);
+    hermes_core::runtime_env::set("HERMES_INFERENCE_PROVIDER", provider.as_str());
+    hermes_core::runtime_env::set("HERMES_TUI_PROVIDER", provider.as_str());
 }
 
 fn default_mouse_enabled() -> bool {
-    match std::env::var("HERMES_TUI_MOUSE") {
+    match hermes_core::runtime_env::var("HERMES_TUI_MOUSE") {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "off" | "no"
@@ -277,7 +277,7 @@ fn persist_pet_settings(settings: &PetSettings) -> Result<(), AgentError> {
 }
 
 fn default_rtk_raw_mode() -> bool {
-    match std::env::var("HERMES_RTK_RAW") {
+    match hermes_core::runtime_env::var("HERMES_RTK_RAW") {
         Ok(value) => matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "1" | "true" | "on" | "yes"

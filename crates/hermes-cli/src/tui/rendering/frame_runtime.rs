@@ -47,11 +47,11 @@ fn transcript_wrap_width(viewport_width: u16) -> u16 {
 }
 
 fn stream_lane_budget(processing: bool, chunk_count: usize) -> (usize, Duration) {
-    let profile = std::env::var("HERMES_PERF_AUTOPILOT_PROFILE")
+    let profile = hermes_core::runtime_env::var("HERMES_PERF_AUTOPILOT_PROFILE")
         .ok()
         .map(|v| v.to_ascii_lowercase())
         .unwrap_or_else(|| "balanced".to_string());
-    let mode = std::env::var("HERMES_PERF_AUTOPILOT_MODE")
+    let mode = hermes_core::runtime_env::var("HERMES_PERF_AUTOPILOT_MODE")
         .ok()
         .map(|v| v.to_ascii_lowercase())
         .unwrap_or_else(|| "advisory".to_string());

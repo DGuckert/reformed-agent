@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+
 use super::tests::{register_test_tool, EnvGuard, MockLlmProvider};
 use super::*;
 
@@ -24,22 +26,30 @@ fn env_var_guard_restores_previous_state() {
 
     let _lock = crate::test_env_lock();
     const KEY: &str = "HERMES_CRON_COVERAGE_GEN_GUARD_KEY";
+    hermes_core::runtime_env::clear_override(KEY);
     std::env::remove_var(KEY);
     {
         let _guard = EnvVarGuard::set(KEY, Path::new("coverage-gen-value"));
         assert_eq!(
-            std::env::var_os(KEY),
+            hermes_core::runtime_env::var_os(KEY),
             Some(OsString::from("coverage-gen-value"))
         );
     }
-    assert_eq!(std::env::var_os(KEY), None);
+    assert_eq!(hermes_core::runtime_env::var_os(KEY), None);
 
     std::env::set_var(KEY, "original");
     {
         let _guard = EnvVarGuard::set(KEY, Path::new("temporary"));
-        assert_eq!(std::env::var_os(KEY), Some(OsString::from("temporary")));
+        assert_eq!(
+            hermes_core::runtime_env::var_os(KEY),
+            Some(OsString::from("temporary"))
+        );
     }
-    assert_eq!(std::env::var_os(KEY), Some(OsString::from("original")));
+    assert_eq!(
+        hermes_core::runtime_env::var_os(KEY),
+        Some(OsString::from("original"))
+    );
+    hermes_core::runtime_env::clear_override(KEY);
     std::env::remove_var(KEY);
 }
 

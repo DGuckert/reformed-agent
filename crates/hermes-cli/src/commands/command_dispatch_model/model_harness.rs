@@ -210,10 +210,10 @@ fn handle_model_backend_command(app: &mut App, args: &[&str]) -> Result<CommandR
                 return Ok(CommandResult::Handled);
             };
             for (key, value) in row.env_overrides {
-                std::env::set_var(key, value);
+                hermes_core::runtime_env::set(key, value);
             }
-            std::env::set_var("HERMES_LOCAL_BACKEND_PROFILE", row.profile);
-            std::env::set_var("HERMES_LOCAL_BACKEND_PROVIDER", row.provider);
+            hermes_core::runtime_env::set("HERMES_LOCAL_BACKEND_PROFILE", row.profile);
+            hermes_core::runtime_env::set("HERMES_LOCAL_BACKEND_PROVIDER", row.provider);
             let persisted = persist_backend_profile_env(row.provider, row.profile, row.env_overrides)?;
             let (current_provider, _) = model_current_provider_and_id(&app.current_model);
             if current_provider == row.provider {

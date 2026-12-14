@@ -693,7 +693,7 @@ fn parse_failover_chain(raw: &str) -> Result<Vec<String>, AgentError> {
 }
 
 fn read_failover_chain_from_env() -> Vec<String> {
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODELS") {
+    if let Ok(raw) = hermes_core::runtime_env::var("HERMES_FALLBACK_MODELS") {
         let parsed: Vec<String> = raw
             .split(',')
             .map(str::trim)
@@ -704,7 +704,7 @@ fn read_failover_chain_from_env() -> Vec<String> {
             return parsed;
         }
     }
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODEL") {
+    if let Ok(raw) = hermes_core::runtime_env::var("HERMES_FALLBACK_MODEL") {
         let value = raw.trim();
         if !value.is_empty() {
             return vec![value.to_string()];
@@ -740,8 +740,8 @@ fn handle_model_failover_command(
             );
         }
         "clear" | "reset" => {
-            std::env::remove_var("HERMES_FALLBACK_MODEL");
-            std::env::remove_var("HERMES_FALLBACK_MODELS");
+            hermes_core::runtime_env::remove("HERMES_FALLBACK_MODEL");
+            hermes_core::runtime_env::remove("HERMES_FALLBACK_MODELS");
             let current = app.current_model.clone();
             app.switch_model(&current);
             emit_command_output(app, "Cleared retry failover chain.");
@@ -761,9 +761,9 @@ fn handle_model_failover_command(
                     "Failover chain cannot be empty.".to_string(),
                 ));
             }
-            std::env::set_var("HERMES_FALLBACK_MODELS", chain.join(","));
+            hermes_core::runtime_env::set("HERMES_FALLBACK_MODELS", chain.join(","));
             if let Some(first) = chain.first() {
-                std::env::set_var("HERMES_FALLBACK_MODEL", first);
+                hermes_core::runtime_env::set("HERMES_FALLBACK_MODEL", first);
             }
             let current = app.current_model.clone();
             app.switch_model(&current);

@@ -212,7 +212,7 @@ impl CompactionGovernanceMode {
 }
 
 fn compaction_governance_mode_runtime() -> CompactionGovernanceMode {
-    std::env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
+    hermes_core::runtime_env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
         .ok()
         .as_deref()
         .and_then(CompactionGovernanceMode::parse)
@@ -602,7 +602,7 @@ fn default_max_turns() -> u32 {
 }
 
 fn unlimited_turns_enabled() -> bool {
-    std::env::var("HERMES_MAX_TURNS_UNLIMITED")
+    hermes_core::runtime_env::var("HERMES_MAX_TURNS_UNLIMITED")
         .ok()
         .map(|raw| {
             matches!(
@@ -651,7 +651,7 @@ fn parse_delegate_depth(value: &str) -> Option<u32> {
 }
 
 fn delegation_spawning_paused() -> bool {
-    std::env::var("HERMES_DELEGATION_PAUSED")
+    hermes_core::runtime_env::var("HERMES_DELEGATION_PAUSED")
         .ok()
         .map(|raw| {
             matches!(

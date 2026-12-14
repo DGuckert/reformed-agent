@@ -1,5 +1,5 @@
 fn replay_enabled_runtime() -> bool {
-    std::env::var("HERMES_REPLAY_ENABLED")
+    hermes_core::runtime_env::var("HERMES_REPLAY_ENABLED")
         .ok()
         .is_some_and(|v| {
             matches!(
@@ -442,7 +442,7 @@ fn handle_raw_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
                     Some("off") => false,
                     _ => !replay_enabled_runtime(),
                 };
-                std::env::set_var("HERMES_REPLAY_ENABLED", if next { "1" } else { "0" });
+                hermes_core::runtime_env::set("HERMES_REPLAY_ENABLED", if next { "1" } else { "0" });
                 emit_command_output(
                     app,
                     format!(
@@ -502,7 +502,7 @@ fn handle_raw_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
                 _ => !state.enabled,
             };
             app.tool_registry.set_raw_mode(next);
-            std::env::set_var("HERMES_RTK_RAW", if next { "1" } else { "0" });
+            hermes_core::runtime_env::set("HERMES_RTK_RAW", if next { "1" } else { "0" });
             emit_command_output(
                 app,
                 format!(

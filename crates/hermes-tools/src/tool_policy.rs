@@ -129,7 +129,7 @@ impl ToolPolicyEngine {
     }
 
     pub fn from_env() -> Self {
-        let preset = std::env::var("HERMES_TOOL_POLICY_PRESET")
+        let preset = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
             .ok()
             .as_deref()
             .and_then(ToolPolicyPreset::parse)
@@ -141,7 +141,7 @@ impl ToolPolicyEngine {
                 policy.apply_layer(from_file);
             }
         }
-        if let Ok(mode) = std::env::var("HERMES_TOOL_POLICY_MODE") {
+        if let Ok(mode) = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE") {
             policy.mode = ToolPolicyMode::parse(&mode);
         }
         if let Ok(value) = std::env::var("HERMES_TOOL_POLICY_ALLOWLIST") {
@@ -158,7 +158,7 @@ impl ToolPolicyEngine {
                 policy.max_param_bytes = max;
             }
         }
-        if let Ok(value) = std::env::var("HERMES_EXECUTION_SANDBOX_PROFILE") {
+        if let Ok(value) = hermes_core::runtime_env::var("HERMES_EXECUTION_SANDBOX_PROFILE") {
             if let Some(profile) = ExecutionSandboxProfile::parse(&value) {
                 policy.sandbox_profile = profile;
             }

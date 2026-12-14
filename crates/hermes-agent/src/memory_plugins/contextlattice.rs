@@ -122,7 +122,7 @@ impl ContextLatticeConfig {
             project: std::env::var("CONTEXTLATTICE_PROJECT")
                 .or_else(|_| std::env::var("HERMES_CONTEXTLATTICE_PROJECT"))
                 .unwrap_or(project_default),
-            topic_path: std::env::var("CONTEXTLATTICE_TOPIC_PATH")
+            topic_path: hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH")
                 .unwrap_or_else(|_| "runbooks/hermes".to_string()),
             agent_id: std::env::var("CONTEXTLATTICE_AGENT_ID")
                 .or_else(|_| std::env::var("MEMMCP_AGENT_ID"))

@@ -32,11 +32,11 @@ fn build_elite_doctor_diagnostics(cli: &Cli) -> serde_json::Value {
 
     let policy_counters_path = default_tool_policy_counters_path();
     let policy_counters = load_tool_policy_counters(&policy_counters_path).unwrap_or_default();
-    let policy_mode = std::env::var("HERMES_TOOL_POLICY_MODE")
+    let policy_mode = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "enforce".to_string());
-    let policy_preset = std::env::var("HERMES_TOOL_POLICY_PRESET")
+    let policy_preset = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "relaxed".to_string());

@@ -9,7 +9,7 @@ fn objective_eval_score(state: &str) -> f64 {
 }
 
 fn claim_verifier_enabled_runtime() -> bool {
-    if let Ok(raw) = std::env::var("HERMES_CLAIM_VERIFIER_ENABLED") {
+    if let Ok(raw) = hermes_core::runtime_env::var("HERMES_CLAIM_VERIFIER_ENABLED") {
         return !matches!(
             raw.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "off" | "no"
@@ -375,4 +375,3 @@ fn detect_contextlattice_connect_intent(messages: &[Message]) -> bool {
     .iter()
     .any(|needle| lower.contains(needle))
 }
-

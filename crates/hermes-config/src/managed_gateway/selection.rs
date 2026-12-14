@@ -16,7 +16,7 @@ pub fn is_truthy_str(value: &str) -> bool {
 /// Mirror of Python's `env_var_enabled(name)` — true iff the named env var
 /// is set to a truthy value. Defaults to `false` when unset/empty.
 pub fn env_var_enabled(name: &str) -> bool {
-    std::env::var(name)
+    hermes_core::runtime_env::var(name)
         .ok()
         .map(|v| is_truthy_str(&v))
         .unwrap_or(false)

@@ -21,7 +21,7 @@ fn expand_home_path(raw: &str) -> PathBuf {
 }
 
 fn env_var_nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
+    hermes_core::runtime_env::var(name)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -69,8 +69,7 @@ fn set_env_if_missing(name: &str, value: String) {
     if value.trim().is_empty() || env_var_nonempty(name).is_some() {
         return;
     }
-    // SAFETY: configuration loading runs during CLI/gateway startup.
-    unsafe { std::env::set_var(name, value) };
+    hermes_core::runtime_env::set(name, value);
 }
 
 fn bridge_terminal_config_to_env(terminal: &TerminalConfig) {
@@ -432,13 +431,13 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
     apply_web_env_overrides(&mut config.web);
     apply_display_env_overrides(&mut config.display);
 
-    if let Ok(v) = std::env::var("HERMES_MODEL") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_MODEL") {
         config.model = Some(v);
     }
     if let Ok(v) = std::env::var("HERMES_PERSONALITY") {
         config.personality = Some(v);
     }
-    if let Ok(v) = std::env::var("HERMES_HOME") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_HOME") {
         config.home_dir = Some(v);
     }
     if let Ok(v) = std::env::var("HERMES_MAX_TURNS") {

@@ -3007,6 +3007,7 @@ dependencies = [
  "clap",
  "fancy-regex",
  "hermes-config",
+ "hermes-core",
  "hermes-py",
  "jiff",
  "regex",

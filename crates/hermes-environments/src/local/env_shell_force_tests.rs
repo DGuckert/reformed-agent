@@ -2,11 +2,11 @@ use super::{
     is_forceable_subprocess_env, scrub_subprocess_env, should_strip_subprocess_env, LocalBackend,
     TokioCommand,
 };
-use hermes_core::TerminalBackend;
 use hermes_core::subprocess_env::{
     parse_subprocess_env_passthrough, SUBPROCESS_ENV_FORCE_TARGETS_VAR,
     SUBPROCESS_ENV_PASSTHROUGH_VAR,
 };
+use hermes_core::TerminalBackend;
 
 #[test]
 fn forceable_guard_blocks_onepassword_tier1_and_control_vars_while_keeping_tier2() {
@@ -31,7 +31,9 @@ fn forceable_guard_blocks_onepassword_tier1_and_control_vars_while_keeping_tier2
     }
     assert!(should_strip_subprocess_env("OP_SESSION_my"));
     assert!(should_strip_subprocess_env("OP_CONNECT_TOKEN"));
-    assert!(should_strip_subprocess_env(SUBPROCESS_ENV_FORCE_TARGETS_VAR));
+    assert!(should_strip_subprocess_env(
+        SUBPROCESS_ENV_FORCE_TARGETS_VAR
+    ));
     assert!(!should_strip_subprocess_env("OP_SESSIONX"));
     assert!(is_forceable_subprocess_env("OPENAI_API_KEY"));
 
@@ -153,7 +155,10 @@ fn unix_shell_cleanup_unsets_tier1_and_kanban_despite_exemptions_while_keeping_t
             "missing unconditional unset for Tier-1 key {key}"
         );
     }
-    for exempt_var in [SUBPROCESS_ENV_PASSTHROUGH_VAR, SUBPROCESS_ENV_FORCE_TARGETS_VAR] {
+    for exempt_var in [
+        SUBPROCESS_ENV_PASSTHROUGH_VAR,
+        SUBPROCESS_ENV_FORCE_TARGETS_VAR,
+    ] {
         let script = format!(
             "export OP_SESSION_work=s1 OP_CONNECT_TOKEN=s2 GH_TOKEN=s3 \
              HERMES_KANBAN_TASK=t1 HERMES_KANBAN_WORKER_SCOPE=main/K-1 \

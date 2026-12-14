@@ -389,7 +389,7 @@ impl SubconsciousProfile {
 }
 
 fn subconscious_profile_env() -> SubconsciousProfile {
-    std::env::var("HERMES_SUBCONSCIOUS_PROFILE")
+    hermes_core::runtime_env::var("HERMES_SUBCONSCIOUS_PROFILE")
         .ok()
         .and_then(|v| SubconsciousProfile::parse(&v))
         .unwrap_or(SubconsciousProfile::Balanced)
@@ -631,7 +631,7 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                     "Subconscious profiles:\n- strict: only low-risk non-approval tasks auto-dispatch\n- balanced: low/medium dispatch, high-risk blocked\n- dev: permit all pending tasks\nSet with `/subconscious profile <name>`.",
                 ),
                 "clear" => {
-                    std::env::remove_var("HERMES_SUBCONSCIOUS_PROFILE");
+                    hermes_core::runtime_env::remove("HERMES_SUBCONSCIOUS_PROFILE");
                     emit_command_output(
                         app,
                         "Cleared subconscious profile override (default=balanced).",
@@ -645,7 +645,7 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                         );
                         return Ok(CommandResult::Handled);
                     };
-                    std::env::set_var("HERMES_SUBCONSCIOUS_PROFILE", next.as_str());
+                    hermes_core::runtime_env::set("HERMES_SUBCONSCIOUS_PROFILE", next.as_str());
                     emit_command_output(app, format!("Subconscious profile set to {}.", next.as_str()));
                 }
             }
@@ -975,7 +975,7 @@ fn background_child_command(
     // Ensure detached children do not survive runtime/session teardown.
     cmd.kill_on_drop(true);
 
-    if let Ok(home) = std::env::var("HERMES_HOME") {
+    if let Ok(home) = hermes_core::runtime_env::var("HERMES_HOME") {
         cmd.env("HERMES_HOME", home);
     }
     apply_kanban_binding_env(&mut cmd, kanban);

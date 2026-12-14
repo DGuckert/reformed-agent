@@ -435,7 +435,7 @@ impl AgentLoop {
     }
 
     fn runtime_skills_tier() -> &'static str {
-        match std::env::var("HERMES_SKILLS_EXECUTION_TIER")
+        match hermes_core::runtime_env::var("HERMES_SKILLS_EXECUTION_TIER")
             .ok()
             .unwrap_or_else(|| "balanced".to_string())
             .trim()
@@ -690,7 +690,11 @@ impl AgentLoop {
             .config
             .workspace_dir
             .clone()
-            .or_else(|| std::env::var("TERMINAL_CWD").ok().map(std::path::PathBuf::from))
+            .or_else(|| {
+                hermes_core::runtime_env::var("TERMINAL_CWD")
+                    .ok()
+                    .map(std::path::PathBuf::from)
+            })
             .unwrap_or_else(|| {
                 std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
             });

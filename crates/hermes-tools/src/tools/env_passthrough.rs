@@ -56,9 +56,9 @@ fn config_passthrough() -> BTreeSet<String> {
 
 fn sync_process_env_from_set(values: &BTreeSet<String>) {
     if values.is_empty() {
-        std::env::remove_var(SUBPROCESS_ENV_PASSTHROUGH_VAR);
+        hermes_core::runtime_env::remove(SUBPROCESS_ENV_PASSTHROUGH_VAR);
     } else {
-        std::env::set_var(
+        hermes_core::runtime_env::set(
             SUBPROCESS_ENV_PASSTHROUGH_VAR,
             values.iter().cloned().collect::<Vec<_>>().join(" "),
         );
@@ -163,6 +163,7 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         *CONFIG_PASSTHROUGH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        hermes_core::runtime_env::clear_override(SUBPROCESS_ENV_PASSTHROUGH_VAR);
         std::env::remove_var(SUBPROCESS_ENV_PASSTHROUGH_VAR);
     }
 
@@ -177,13 +178,13 @@ mod tests {
         assert!(is_env_passthrough("BAR_SECRET"));
         assert!(!is_env_passthrough(""));
         assert_eq!(
-            std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR).unwrap(),
+            hermes_core::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR).unwrap(),
             "BAR_SECRET TENOR_API_KEY"
         );
 
         clear_env_passthrough();
         assert!(!is_env_passthrough("TENOR_API_KEY"));
-        assert!(std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR).is_err());
+        assert!(hermes_core::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR).is_err());
     }
 
     #[test]
@@ -208,7 +209,7 @@ mod tests {
         assert!(all.contains("MY_CUSTOM_KEY"));
         assert!(all.contains("SKILL_KEY"));
         assert_eq!(
-            std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR).unwrap(),
+            hermes_core::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR).unwrap(),
             "ANOTHER_TOKEN MY_CUSTOM_KEY SKILL_KEY"
         );
 

@@ -110,7 +110,9 @@ fn the_runtime_threads_exit_code_or_panic_reaches_the_caller() {
         format!("{:?}", ExitCode::from(7))
     );
     let panic = std::panic::catch_unwind(|| {
-        join_main(std::thread::spawn(|| std::panic::panic_any("runtime failed")))
+        join_main(std::thread::spawn(|| {
+            std::panic::panic_any("runtime failed")
+        }))
     })
     .expect_err("the panic stops the caller");
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"runtime failed"));

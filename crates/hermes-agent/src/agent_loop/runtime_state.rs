@@ -434,7 +434,7 @@ struct ReplayState {
 
 impl ReplayRecorder {
     fn for_session(config: &AgentConfig, session_id: &str) -> Self {
-        let enabled = std::env::var("HERMES_REPLAY_ENABLED")
+        let enabled = hermes_core::runtime_env::var("HERMES_REPLAY_ENABLED")
             .map(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),
@@ -626,7 +626,7 @@ fn governor_enabled() -> bool {
 }
 
 fn governor_tool_concurrency_base() -> usize {
-    std::env::var("HERMES_TOOL_CALL_MAX_CONCURRENCY")
+    hermes_core::runtime_env::var("HERMES_TOOL_CALL_MAX_CONCURRENCY")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|v| *v > 0)

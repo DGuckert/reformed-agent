@@ -112,8 +112,7 @@ pub fn set_user_config_value(
 
     if let Some(env_key) = env_key {
         save_env_key_value(&env_path, &env_key, value)?;
-        // SAFETY: config writes run on the foreground CLI path.
-        unsafe { std::env::set_var(&env_key, value) };
+        hermes_core::runtime_env::set(&env_key, value);
         result.env_path = Some(env_path);
         result.env_key = Some(env_key);
     }
@@ -261,7 +260,8 @@ fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
 /// Always check the file being edited. An ignored layer or recovered settings
 /// cannot establish that it is safe to replace the on-disk document.
 fn editable_config(path: &Path, text: &str) -> Result<serde_yaml::Value, ConfigError> {
-    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)? else {
+    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)?
+    else {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     };
     let emitted = serde_yaml::to_string(&map).map_err(yaml_to_config_error)?;

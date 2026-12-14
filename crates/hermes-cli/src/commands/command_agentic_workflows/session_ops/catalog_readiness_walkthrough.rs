@@ -110,7 +110,7 @@ impl BootProfile {
 }
 
 fn boot_profile_env() -> BootProfile {
-    std::env::var("HERMES_BOOT_PROFILE")
+    hermes_core::runtime_env::var("HERMES_BOOT_PROFILE")
         .ok()
         .and_then(|v| BootProfile::parse(&v))
         .unwrap_or(BootProfile::Standard)
@@ -361,7 +361,7 @@ async fn handle_boot_command(app: &mut App, args: &[&str]) -> Result<CommandResu
                 "Boot profiles:\n- dev: warnings are advisory; only FAIL blocks overall\n- standard: current balanced pass/warn/fail behavior\n- prod: warnings and fails both block overall PASS",
             ),
             "clear" => {
-                std::env::remove_var("HERMES_BOOT_PROFILE");
+                hermes_core::runtime_env::remove("HERMES_BOOT_PROFILE");
                 emit_command_output(app, "Cleared boot profile override (default=standard).");
             }
             other => {
@@ -372,7 +372,7 @@ async fn handle_boot_command(app: &mut App, args: &[&str]) -> Result<CommandResu
                     );
                     return Ok(CommandResult::Handled);
                 };
-                std::env::set_var("HERMES_BOOT_PROFILE", profile.as_str());
+                hermes_core::runtime_env::set("HERMES_BOOT_PROFILE", profile.as_str());
                 emit_command_output(app, format!("Boot profile set to {}.", profile.as_str()));
             }
         }

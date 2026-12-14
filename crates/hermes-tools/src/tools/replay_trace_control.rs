@@ -324,7 +324,7 @@ fn status_payload(root: &Path, params: &Value) -> Result<Value, ToolError> {
 }
 
 fn replay_enabled_runtime() -> bool {
-    std::env::var("HERMES_REPLAY_ENABLED")
+    hermes_core::runtime_env::var("HERMES_REPLAY_ENABLED")
         .ok()
         .is_some_and(|value| {
             matches!(
@@ -335,7 +335,7 @@ fn replay_enabled_runtime() -> bool {
 }
 
 fn set_replay_enabled(enabled: bool) {
-    unsafe { std::env::set_var("HERMES_REPLAY_ENABLED", if enabled { "1" } else { "0" }) };
+    hermes_core::runtime_env::set("HERMES_REPLAY_ENABLED", if enabled { "1" } else { "0" });
 }
 
 fn default_replay_dir() -> PathBuf {

@@ -943,7 +943,7 @@ fn handle_mouse_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
         match parse_toggle_arg(args.get(1).copied(), app.mouse_enabled()) {
             Ok(next) => {
                 app.set_mouse_enabled(next);
-                std::env::set_var("HERMES_TUI_MOUSE", if next { "1" } else { "0" });
+                hermes_core::runtime_env::set("HERMES_TUI_MOUSE", if next { "1" } else { "0" });
                 emit_command_output(
                     app,
                     format!("Mouse interactions: {}", if next { "ON" } else { "OFF" }),
@@ -968,7 +968,7 @@ fn handle_mouse_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     match parse_toggle_arg(args.first().copied(), app.mouse_enabled()) {
         Ok(next) => {
             app.set_mouse_enabled(next);
-            std::env::set_var("HERMES_TUI_MOUSE", if next { "1" } else { "0" });
+            hermes_core::runtime_env::set("HERMES_TUI_MOUSE", if next { "1" } else { "0" });
             emit_command_output(
                 app,
                 format!("Mouse interactions: {}", if next { "ON" } else { "OFF" }),

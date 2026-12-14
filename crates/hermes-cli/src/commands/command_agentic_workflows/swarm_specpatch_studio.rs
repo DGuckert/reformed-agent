@@ -81,7 +81,7 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 parse_swarm_mode(args.get(1).copied())
             };
             if let Some(passes) = pass_override {
-                std::env::set_var("HERMES_QUORUM_VOTER_PASSES", passes.to_string());
+                hermes_core::runtime_env::set("HERMES_QUORUM_VOTER_PASSES", passes.to_string());
             }
             let policy = load_quorum_policy()?;
             if !policy.enabled {

@@ -129,10 +129,16 @@ fn die(message: &str) -> i32 {
     1
 }
 
+fn sync_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    hermes_core::runtime_env::apply_to_command(&mut cmd, &["PATH"]);
+    cmd
+}
+
 /// Run a program with inherited output; a failure, or a program that cannot
 /// start (exit 127, as the shell reports it), is its exit code.
 fn status_of(program: &str, args: &[&str]) -> Step<()> {
-    match Command::new(program).args(args).status() {
+    match sync_command(program).args(args).status() {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(exit_code(status)),
         Err(e) => {
@@ -149,7 +155,7 @@ fn git(args: &[&str]) -> Step<()> {
 
 /// `git ... >/dev/null 2>&1`, for its status only.
 fn git_quiet(args: &[&str]) -> bool {
-    Command::new("git")
+    sync_command("git")
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -159,7 +165,7 @@ fn git_quiet(args: &[&str]) -> bool {
 
 /// `$(git ...)`: stdout without its trailing newlines, stderr inherited.
 fn git_capture(args: &[&str]) -> (bool, String) {
-    match Command::new("git")
+    match sync_command("git")
         .args(args)
         .stderr(Stdio::inherit())
         .output()
@@ -177,7 +183,7 @@ fn git_capture(args: &[&str]) -> (bool, String) {
 
 /// `VAR="$(git ...)"` under `set -e`.
 fn git_value(args: &[&str]) -> Step<String> {
-    match Command::new("git")
+    match sync_command("git")
         .args(args)
         .stderr(Stdio::inherit())
         .output()
@@ -202,7 +208,7 @@ fn strip_newlines(text: &str) -> String {
 fn bash_capture(command: &str) -> (bool, String) {
     let run = || -> std::io::Result<(ExitStatus, Vec<u8>)> {
         let (mut reader, writer) = std::io::pipe()?;
-        let mut cmd = Command::new(crate::script_helpers::bash());
+        let mut cmd = sync_command(&crate::script_helpers::bash());
         cmd.arg("-lc")
             .arg(command)
             .stdout(writer.try_clone()?)
@@ -716,7 +722,7 @@ impl Drop for TempFile {
 }
 
 fn gh_quiet(args: &[&str]) -> bool {
-    Command::new("gh")
+    sync_command("gh")
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1333,7 +1339,7 @@ Commits pending from upstream at sync start:
         if c.pr_draft {
             args.push("--draft");
         }
-        let created = Command::new("gh")
+        let created = sync_command("gh")
             .args(&args)
             .stderr(Stdio::inherit())
             .output()

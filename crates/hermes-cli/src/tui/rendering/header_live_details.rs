@@ -100,7 +100,7 @@ fn render_live_details(
                     .bg(colors.background),
             ),
             Span::styled(
-                std::env::var("HERMES_PLAN_CAPABILITY_ROUTER")
+                hermes_core::runtime_env::var("HERMES_PLAN_CAPABILITY_ROUTER")
                     .unwrap_or_else(|_| "off".to_string()),
                 Style::default()
                     .fg(colors.status_bar_text)
@@ -113,7 +113,7 @@ fn render_live_details(
                     .bg(colors.background),
             ),
             Span::styled(
-                std::env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
+                hermes_core::runtime_env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
                     .unwrap_or_else(|_| "advisory".to_string()),
                 Style::default()
                     .fg(colors.status_bar_text)
@@ -130,11 +130,11 @@ fn render_live_details(
             Span::styled(
                 format!(
                     "preset={} mode={} skills={}",
-                    std::env::var("HERMES_TOOL_POLICY_PRESET")
+                    hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
                         .unwrap_or_else(|_| "balanced".to_string()),
-                    std::env::var("HERMES_TOOL_POLICY_MODE")
+                    hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE")
                         .unwrap_or_else(|_| "enforce".to_string()),
-                    std::env::var("HERMES_SKILLS_EXECUTION_TIER")
+                    hermes_core::runtime_env::var("HERMES_SKILLS_EXECUTION_TIER")
                         .unwrap_or_else(|_| "balanced".to_string()),
                 ),
                 Style::default()
@@ -335,4 +335,3 @@ fn render_live_details(
     frame.render_widget(Clear, area);
     frame.render_widget(paragraph, area);
 }
-

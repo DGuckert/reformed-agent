@@ -18,7 +18,7 @@ fn handle_claims_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
         }
         "on" | "enable" | "true" | "1" => {
             let policy = set_claim_verifier_enabled(true)?;
-            std::env::set_var("HERMES_CLAIM_VERIFIER_ENABLED", "1");
+            hermes_core::runtime_env::set("HERMES_CLAIM_VERIFIER_ENABLED", "1");
             emit_command_output(
                 app,
                 format!(
@@ -29,7 +29,7 @@ fn handle_claims_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
         }
         "off" | "disable" | "false" | "0" => {
             let policy = set_claim_verifier_enabled(false)?;
-            std::env::set_var("HERMES_CLAIM_VERIFIER_ENABLED", "0");
+            hermes_core::runtime_env::set("HERMES_CLAIM_VERIFIER_ENABLED", "0");
             emit_command_output(
                 app,
                 format!(
@@ -97,7 +97,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         }
         "on" | "enable" | "true" | "1" => {
             let policy = set_quorum_policy(true, None, None)?;
-            std::env::set_var("HERMES_QUORUM_ENABLED", "1");
+            hermes_core::runtime_env::set("HERMES_QUORUM_ENABLED", "1");
             install_quorum_system_hint(app, policy.voters, &policy.models);
             app.quorum_armed_once = false;
             emit_command_output(
@@ -111,7 +111,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         }
         "off" | "disable" | "false" | "0" => {
             let policy = set_quorum_policy(false, None, None)?;
-            std::env::set_var("HERMES_QUORUM_ENABLED", "0");
+            hermes_core::runtime_env::set("HERMES_QUORUM_ENABLED", "0");
             clear_quorum_system_hints(app);
             app.quorum_armed_once = false;
             emit_command_output(
@@ -252,7 +252,8 @@ fn parse_swarm_mode(input: Option<&str>) -> SwarmExecutionMode {
 }
 
 fn read_swarm_pass_cap() -> usize {
-    let raw = std::env::var("HERMES_QUORUM_VOTER_PASSES").unwrap_or_else(|_| "6".to_string());
+    let raw = hermes_core::runtime_env::var("HERMES_QUORUM_VOTER_PASSES")
+        .unwrap_or_else(|_| "6".to_string());
     let normalized = raw.trim().to_ascii_lowercase();
     if matches!(normalized.as_str(), "0" | "off" | "unlimited" | "infinite") {
         return 64;

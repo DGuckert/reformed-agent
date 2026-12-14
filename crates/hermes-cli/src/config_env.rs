@@ -134,7 +134,7 @@ fn set_if_absent_owned<K: Into<String>>(key: K, value: String) -> usize {
     if value.is_empty() || std::env::var_os(&key).is_some() {
         return 0;
     }
-    std::env::set_var(key, value);
+    hermes_core::runtime_env::set(key, value);
     1
 }
 

@@ -97,19 +97,19 @@ fn merged_compression_policy() -> (
 }
 
 fn apply_compression_policy_env(policy: &CompressionRenderPolicy) {
-    std::env::set_var(
+    hermes_core::runtime_env::set(
         "HERMES_TUI_MAX_ASSISTANT_RENDER_LINES",
         policy.max_assistant_render_lines.to_string(),
     );
-    std::env::set_var(
+    hermes_core::runtime_env::set(
         "HERMES_TUI_MAX_TOOL_OUTPUT_LINES",
         policy.max_tool_output_lines.to_string(),
     );
-    std::env::set_var(
+    hermes_core::runtime_env::set(
         "HERMES_TUI_MAX_TOOL_OUTPUT_LINE_CHARS",
         policy.max_tool_output_line_chars.to_string(),
     );
-    std::env::set_var(
+    hermes_core::runtime_env::set(
         "HERMES_TUI_MAX_TOOL_OUTPUT_TOTAL_CHARS",
         policy.max_tool_output_total_chars.to_string(),
     );

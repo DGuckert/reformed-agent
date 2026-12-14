@@ -415,7 +415,10 @@ pub(crate) fn default_cwd_for(home: &Path) -> PathBuf {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
             });
-    let candidates = [configured, std::env::var("TERMINAL_CWD").ok()];
+    let candidates = [
+        configured,
+        hermes_core::runtime_env::var("TERMINAL_CWD").ok(),
+    ];
     for raw in candidates.into_iter().flatten() {
         let raw = raw.trim();
         if matches!(raw, "" | "." | "auto" | "cwd") {

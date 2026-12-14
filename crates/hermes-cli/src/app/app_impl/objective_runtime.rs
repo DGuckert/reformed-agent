@@ -43,7 +43,7 @@ impl App {
         if current == next {
             return false;
         }
-        std::env::set_var(key, next);
+        hermes_core::runtime_env::set(key, next);
         true
     }
 

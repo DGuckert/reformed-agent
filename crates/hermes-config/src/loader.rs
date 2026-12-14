@@ -1453,9 +1453,8 @@ fn load_dotenv_file(path: &Path, override_existing: bool) {
 
     for (key, value) in dotenv_assignments(&contents) {
         let value = strip_quotes(value.trim());
-        if override_existing || std::env::var(key).is_err() {
-            // SAFETY: called during startup/config loading.
-            unsafe { std::env::set_var(key, value) };
+        if override_existing || hermes_core::runtime_env::var(key).is_err() {
+            hermes_core::runtime_env::set(key, value);
         }
     }
 }
@@ -1564,7 +1563,7 @@ pub fn strip_quotes(s: &str) -> &str {
 }
 
 fn env_truthy(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
+    hermes_core::runtime_env::var(name).ok().is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"
@@ -2103,8 +2102,7 @@ fn set_env_override(name: &str, value: String) {
     if value.trim().is_empty() {
         return;
     }
-    // SAFETY: configuration loading runs during CLI/gateway startup.
-    unsafe { std::env::set_var(name, value) };
+    hermes_core::runtime_env::set(name, value);
 }
 
 // ---------------------------------------------------------------------------

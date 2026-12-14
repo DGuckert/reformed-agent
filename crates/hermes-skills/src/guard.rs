@@ -160,9 +160,9 @@ enum SkillGuardMode {
 
 impl SkillGuardMode {
     fn from_env() -> Self {
-        let raw = std::env::var("HERMES_SKILL_GUARD_MODE")
+        let raw = hermes_core::runtime_env::var("HERMES_SKILL_GUARD_MODE")
             .ok()
-            .or_else(|| std::env::var("HERMES_GUARD_MODE").ok())
+            .or_else(|| hermes_core::runtime_env::var("HERMES_GUARD_MODE").ok())
             .unwrap_or_else(|| "strict".to_string());
         Self::parse(&raw)
     }

@@ -615,7 +615,7 @@ fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
         &home_dir().ok_or_else(|| "home directory is unavailable".to_string())?,
     );
     let hermes_home = canonicalize_or_normalize(
-        &std::env::var("HERMES_HOME")
+        &hermes_core::runtime_env::var("HERMES_HOME")
             .ok()
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".hermes")),

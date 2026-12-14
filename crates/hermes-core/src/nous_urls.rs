@@ -21,7 +21,7 @@ const LOOPBACK_PORTAL_HOSTS: [&str; 2] = ["localhost", "127.0.0.1"];
 /// `url` without trailing slashes when it is HTTPS and names a Nous inference host or the host of
 /// the operator's `NOUS_INFERENCE_BASE_URL`; otherwise `None`, with a warning.
 pub fn trusted_nous_inference_url(url: &str) -> Option<String> {
-    let operator_override = std::env::var("NOUS_INFERENCE_BASE_URL").ok();
+    let operator_override = crate::runtime_env::var("NOUS_INFERENCE_BASE_URL").ok();
     inference_url_allowed(url, operator_override.as_deref())
 }
 

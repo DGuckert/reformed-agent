@@ -45,7 +45,7 @@ fn resolve_policy_profile(input: &str) -> Option<PolicyProfile> {
 }
 
 fn current_policy_profile_name() -> &'static str {
-    let preset = std::env::var("HERMES_TOOL_POLICY_PRESET")
+    let preset = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
         .ok()
         .unwrap_or_else(|| "off".to_string())
         .trim()
@@ -58,10 +58,10 @@ fn current_policy_profile_name() -> &'static str {
 }
 
 fn apply_policy_profile(app: &mut App, profile: PolicyProfile) {
-    std::env::set_var("HERMES_TOOL_POLICY_PRESET", profile.preset);
-    std::env::set_var("HERMES_TOOL_POLICY_MODE", profile.mode);
-    std::env::set_var("HERMES_EXECUTION_SANDBOX_PROFILE", profile.sandbox);
-    std::env::set_var("HERMES_SKILLS_EXECUTION_TIER", profile.skills_tier);
+    hermes_core::runtime_env::set("HERMES_TOOL_POLICY_PRESET", profile.preset);
+    hermes_core::runtime_env::set("HERMES_TOOL_POLICY_MODE", profile.mode);
+    hermes_core::runtime_env::set("HERMES_EXECUTION_SANDBOX_PROFILE", profile.sandbox);
+    hermes_core::runtime_env::set("HERMES_SKILLS_EXECUTION_TIER", profile.skills_tier);
     app.tool_registry.set_policy(ToolPolicyEngine::from_env());
 }
 
@@ -73,11 +73,11 @@ fn handle_policy_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
             format!(
                 "Policy profile: {}\nPreset: {}\nMode: {}\nSandbox: {}\nSkills tier: {}\nCounters: allow={} deny={} audit_only={} simulate={} would_block={}\n\nUse `/policy list` or `/policy strict|standard|dev`.",
                 current_policy_profile_name(),
-                std::env::var("HERMES_TOOL_POLICY_PRESET").unwrap_or_else(|_| "balanced".into()),
-                std::env::var("HERMES_TOOL_POLICY_MODE").unwrap_or_else(|_| "enforce".into()),
-                std::env::var("HERMES_EXECUTION_SANDBOX_PROFILE")
+                hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET").unwrap_or_else(|_| "balanced".into()),
+                hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE").unwrap_or_else(|_| "enforce".into()),
+                hermes_core::runtime_env::var("HERMES_EXECUTION_SANDBOX_PROFILE")
                     .unwrap_or_else(|_| "balanced".into()),
-                std::env::var("HERMES_SKILLS_EXECUTION_TIER")
+                hermes_core::runtime_env::var("HERMES_SKILLS_EXECUTION_TIER")
                     .unwrap_or_else(|_| "balanced".into()),
                 counters.allow,
                 counters.deny,
@@ -550,7 +550,7 @@ fn handle_runtime_ui_mode_command(
                 if requested.trim().is_empty() {
                     "Usage: `/skin list` or `/skin <name>`".to_string()
                 } else if let Some(canonical) = canonical_skin_name(requested) {
-                    std::env::set_var("HERMES_THEME", canonical);
+                    hermes_core::runtime_env::set("HERMES_THEME", canonical);
                     app.request_theme_change(canonical);
                     format!(
                         "Skin switched to `{}`.\nApplied in this TUI session and exported as HERMES_THEME for child processes.",

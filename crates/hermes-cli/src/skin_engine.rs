@@ -70,7 +70,7 @@ pub fn canonical_skin_name(name: &str) -> Option<&'static str> {
 }
 
 pub fn active_skin_name() -> &'static str {
-    std::env::var("HERMES_THEME")
+    hermes_core::runtime_env::var("HERMES_THEME")
         .ok()
         .as_deref()
         .and_then(canonical_skin_name)

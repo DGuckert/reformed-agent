@@ -65,7 +65,7 @@ fn apply_route_autotune_env_overrides(cli: &Cli) -> Vec<String> {
             continue;
         }
         if let Some(value) = parsed.get(*key) {
-            std::env::set_var(key, value);
+            hermes_core::runtime_env::set(key, value);
             applied.push((*key).to_string());
         }
     }

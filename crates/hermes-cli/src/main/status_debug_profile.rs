@@ -40,11 +40,11 @@ fn run_status(cli: Cli) -> Result<(), AgentError> {
     let config_dir = hermes_config::hermes_home();
     println!("\nConfig dir: {}", config_dir.display());
 
-    let policy_mode = std::env::var("HERMES_TOOL_POLICY_MODE")
+    let policy_mode = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "enforce".to_string());
-    let policy_preset = std::env::var("HERMES_TOOL_POLICY_PRESET")
+    let policy_preset = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "relaxed".to_string());
@@ -435,7 +435,8 @@ async fn run_dashboard(
     }
 
     let cfg_path = hermes_state_root(&cli).join("config.yaml");
-    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
+        .map_err(|e| AgentError::Config(e.to_string()))?;
     let api = disk
         .platforms
         .entry("api_server".to_string())
@@ -448,7 +449,8 @@ async fn run_dashboard(
     api.extra
         .insert("port".to_string(), serde_json::Value::Number(port.into()));
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
+    edit.save(&disk)
+        .map_err(|e| AgentError::Config(e.to_string()))?;
 
     let display_host = if host_trimmed == "0.0.0.0" {
         "127.0.0.1"
@@ -1678,8 +1680,9 @@ async fn run_profile(
                 ))
             })?;
             let value = load_profile_yaml(&path)?;
-            let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_dir.join("config.yaml"))
-                .map_err(|e| AgentError::Config(e.to_string()))?;
+            let (mut disk, edit) =
+                hermes_config::UserConfigEdit::open(&config_dir.join("config.yaml"))
+                    .map_err(|e| AgentError::Config(e.to_string()))?;
             if let Some(map) = value.as_mapping() {
                 if let Some(v) = map
                     .get(serde_yaml::Value::String("model".to_string()))

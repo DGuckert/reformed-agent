@@ -163,7 +163,7 @@ pub fn select_home_at_start() -> Result<Option<String>, String> {
     normalize_hermes_home_env();
     if let Some(home) = explicit_home() {
         if HOME_VARS[..2].iter().all(|var| env_var_path(var).is_none()) {
-            std::env::set_var("HERMES_HOME", home);
+            hermes_core::runtime_env::set("HERMES_HOME", home);
         }
         return Ok(None);
     }
@@ -175,7 +175,7 @@ pub fn select_home_at_start() -> Result<Option<String>, String> {
         return Ok(upstream_home_notice(&own));
     }
     refuse_upstream_link(&earlier, "")?;
-    std::env::set_var("HERMES_HOME", &earlier);
+    hermes_core::runtime_env::set("HERMES_HOME", &earlier);
     let move_aside = if own.exists() {
         format!(", after moving the existing {} aside", own.display())
     } else {
@@ -208,7 +208,7 @@ fn refuse_upstream_link(home: &Path, hint: &str) -> Result<(), String> {
 }
 
 fn env_var_path(var: &str) -> Option<PathBuf> {
-    std::env::var(var)
+    hermes_core::runtime_env::var(var)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -254,7 +254,7 @@ fn expand_env_vars(input: &str) -> String {
             }
         };
         match (!name.is_empty())
-            .then(|| std::env::var(name).ok())
+            .then(|| hermes_core::runtime_env::var(name).ok())
             .flatten()
         {
             Some(value) => output.push_str(&value),
@@ -276,7 +276,7 @@ fn expand_env_vars(input: &str) -> String {
 /// a literal `~` against the working directory whilst [`hermes_home`] expands it.
 pub fn normalize_hermes_home_env() {
     for var in HOME_VARS {
-        let Ok(raw) = std::env::var(var) else {
+        let Ok(raw) = hermes_core::runtime_env::var(var) else {
             continue;
         };
         let trimmed = raw.trim();
@@ -285,7 +285,7 @@ pub fn normalize_hermes_home_env() {
         }
         let expanded = expand_home_spelling(trimmed);
         if expanded.as_os_str() != raw.as_str() {
-            std::env::set_var(var, expanded);
+            hermes_core::runtime_env::set(var, expanded);
         }
     }
 }

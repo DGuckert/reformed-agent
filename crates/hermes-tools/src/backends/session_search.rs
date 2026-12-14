@@ -907,7 +907,7 @@ impl SqliteSessionSearchBackend {
     fn summary_client_from_env() -> Option<SessionSummaryClient> {
         let model = std::env::var("HERMES_SESSION_SEARCH_SUMMARY_MODEL")
             .ok()
-            .or_else(|| std::env::var("HERMES_MODEL").ok())
+            .or_else(|| hermes_core::runtime_env::var("HERMES_MODEL").ok())
             .unwrap_or_else(|| "gpt-4o-mini".to_string());
         let model = model
             .split(':')

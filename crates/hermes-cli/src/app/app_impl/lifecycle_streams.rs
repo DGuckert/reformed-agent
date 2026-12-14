@@ -183,14 +183,14 @@ impl App {
             return;
         }
         let target_topic = format!("runbooks/objective/{}", objective_id);
-        let current_topic = std::env::var("CONTEXTLATTICE_TOPIC_PATH")
+        let current_topic = hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
         let should_override =
             should_override_contextlattice_topic(current_topic.as_deref(), &target_topic);
         if should_override {
-            std::env::set_var("CONTEXTLATTICE_TOPIC_PATH", &target_topic);
+            hermes_core::runtime_env::set("CONTEXTLATTICE_TOPIC_PATH", &target_topic);
             Self::emit_lifecycle_event(
                 &self.stream_handle_shared,
                 format!(

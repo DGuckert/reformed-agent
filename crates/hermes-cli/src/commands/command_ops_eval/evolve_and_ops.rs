@@ -304,7 +304,7 @@ fn handle_ops_budget_command(app: &mut App, args: &[&str]) -> Result<CommandResu
                 REPO_REVIEW_BUDGET_ENV_MIN_SIGNAL_SCORE,
                 REPO_REVIEW_BUDGET_ENV_PROFILE,
             ] {
-                std::env::remove_var(key);
+                hermes_core::runtime_env::remove(key);
             }
             emit_command_output(app, "Cleared repo-review budget runtime overrides.");
         }
@@ -339,7 +339,7 @@ fn handle_ops_tool_profile_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
-    let mode = std::env::var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE")
+    let mode = hermes_core::runtime_env::var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "off".to_string());
@@ -365,7 +365,7 @@ fn handle_ops_tool_profile_command(
         return Ok(CommandResult::Handled);
     }
     if args[0].eq_ignore_ascii_case("clear") {
-        std::env::remove_var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE");
+        hermes_core::runtime_env::remove("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE");
         emit_command_output(
             app,
             "Cleared repo-review tool profile override (default=balanced).",
@@ -380,7 +380,7 @@ fn handle_ops_tool_profile_command(
         );
         return Ok(CommandResult::Handled);
     }
-    std::env::set_var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE", next.as_str());
+    hermes_core::runtime_env::set("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE", next.as_str());
     emit_command_output(
         app,
         format!("repo_review_tool_profile mode set to `{}`", next),
@@ -572,7 +572,7 @@ fn handle_ops_skills_tier_command(
         );
         return Ok(CommandResult::Handled);
     };
-    std::env::set_var("HERMES_SKILLS_EXECUTION_TIER", next.as_str());
+    hermes_core::runtime_env::set("HERMES_SKILLS_EXECUTION_TIER", next.as_str());
     emit_command_output(
         app,
         format!(
@@ -775,11 +775,11 @@ async fn handle_ops_autopilot_with_root(
         .copied()
         .unwrap_or("status")
         .to_ascii_lowercase();
-    let mode = std::env::var("HERMES_PERF_AUTOPILOT_MODE")
+    let mode = hermes_core::runtime_env::var("HERMES_PERF_AUTOPILOT_MODE")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "advisory".to_string());
-    let profile = std::env::var("HERMES_PERF_AUTOPILOT_PROFILE")
+    let profile = hermes_core::runtime_env::var("HERMES_PERF_AUTOPILOT_PROFILE")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "off".to_string());
@@ -865,7 +865,7 @@ async fn handle_ops_autopilot_with_root(
                     .iter()
                     .any(|allowed| *allowed == k)
                 {
-                    std::env::set_var(&k, &v);
+                    hermes_core::runtime_env::set(&k, &v);
                     applied.push((k, v));
                 }
             }
@@ -893,7 +893,7 @@ async fn handle_ops_autopilot_with_root(
                 ),
                 Some("balanced" | "throughput" | "quality" | "reliability" | "safety") => {
                     let value = next.unwrap_or_else(|| "off".to_string());
-                    std::env::set_var("HERMES_PERF_AUTOPILOT_PROFILE", &value);
+                    hermes_core::runtime_env::set("HERMES_PERF_AUTOPILOT_PROFILE", &value);
                     emit_command_output(app, format!("autopilot profile set to '{}'", value));
                 }
                 Some(other) => {
@@ -918,7 +918,7 @@ async fn handle_ops_autopilot_with_root(
                 ),
                 Some("off" | "advisory" | "enforce") => {
                     let value = next.unwrap_or_else(|| "advisory".to_string());
-                    std::env::set_var("HERMES_PERF_AUTOPILOT_MODE", &value);
+                    hermes_core::runtime_env::set("HERMES_PERF_AUTOPILOT_MODE", &value);
                     emit_command_output(app, format!("autopilot mode set to '{}'", value));
                 }
                 Some(other) => {
@@ -931,9 +931,9 @@ async fn handle_ops_autopilot_with_root(
             Ok(CommandResult::Handled)
         }
         "clear" => {
-            std::env::remove_var("HERMES_PERF_AUTOPILOT_MODE");
-            std::env::remove_var("HERMES_PERF_AUTOPILOT_PROFILE");
-            std::env::remove_var("HERMES_PERF_AUTOPILOT_STATUS");
+            hermes_core::runtime_env::remove("HERMES_PERF_AUTOPILOT_MODE");
+            hermes_core::runtime_env::remove("HERMES_PERF_AUTOPILOT_PROFILE");
+            hermes_core::runtime_env::remove("HERMES_PERF_AUTOPILOT_STATUS");
             emit_command_output(
                 app,
                 "Cleared autopilot runtime overrides (mode/profile/status).",
@@ -977,10 +977,14 @@ async fn handle_ops_cockpit_command(
         out,
         "policy: profile={} mode={} preset={} sandbox={} skills_tier={}",
         current_policy_profile_name(),
-        std::env::var("HERMES_TOOL_POLICY_MODE").unwrap_or_else(|_| "enforce".into()),
-        std::env::var("HERMES_TOOL_POLICY_PRESET").unwrap_or_else(|_| "relaxed".into()),
-        std::env::var("HERMES_EXECUTION_SANDBOX_PROFILE").unwrap_or_else(|_| "balanced".into()),
-        std::env::var("HERMES_SKILLS_EXECUTION_TIER").unwrap_or_else(|_| "balanced".into())
+        hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE")
+            .unwrap_or_else(|_| "enforce".into()),
+        hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
+            .unwrap_or_else(|_| "relaxed".into()),
+        hermes_core::runtime_env::var("HERMES_EXECUTION_SANDBOX_PROFILE")
+            .unwrap_or_else(|_| "balanced".into()),
+        hermes_core::runtime_env::var("HERMES_SKILLS_EXECUTION_TIER")
+            .unwrap_or_else(|_| "balanced".into())
     );
     let _ = writeln!(
         out,
@@ -1030,11 +1034,11 @@ async fn handle_ops_cockpit_command(
 async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     if args.is_empty() || args[0].eq_ignore_ascii_case("status") {
         let yolo = !app.config.approval.require_approval;
-        let policy_mode = std::env::var("HERMES_TOOL_POLICY_MODE")
+        let policy_mode = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "enforce".to_string());
-        let policy_preset = std::env::var("HERMES_TOOL_POLICY_PRESET")
+        let policy_preset = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "off".to_string());
@@ -1047,19 +1051,20 @@ async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResul
             parse_dashboard_status_line(&raw)
         };
         let gate_status = format_ops_gate_status(discover_repo_root_for_about().as_deref());
-        let autopilot_mode = std::env::var("HERMES_PERF_AUTOPILOT_MODE")
+        let autopilot_mode = hermes_core::runtime_env::var("HERMES_PERF_AUTOPILOT_MODE")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "advisory".to_string());
-        let autopilot_profile = std::env::var("HERMES_PERF_AUTOPILOT_PROFILE")
+        let autopilot_profile = hermes_core::runtime_env::var("HERMES_PERF_AUTOPILOT_PROFILE")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "off".to_string());
         let repo_review_budget = RepoReviewBudgetRuntime::from_env();
-        let tool_profile_mode = std::env::var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "off".to_string());
+        let tool_profile_mode =
+            hermes_core::runtime_env::var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "off".to_string());
 
         let out = format!(
             "Operator Control Plane\n\

@@ -255,7 +255,7 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
         return Some((creds.base_url, creds.api_key));
     }
     let auth_state = crate::auth::read_provider_auth_state("nous").ok().flatten();
-    let token = std::env::var("NOUS_API_KEY")
+    let token = hermes_core::runtime_env::var("NOUS_API_KEY")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| {
@@ -279,7 +279,7 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
             })
         })?;
 
-    let base_url = std::env::var("NOUS_INFERENCE_BASE_URL")
+    let base_url = hermes_core::runtime_env::var("NOUS_INFERENCE_BASE_URL")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| {

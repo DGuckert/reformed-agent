@@ -491,7 +491,7 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
             let skin = crate::skin_engine::canonical_skin_name(item.value.as_str())
                 .unwrap_or(crate::skin_engine::DEFAULT_SKIN)
                 .to_string();
-            std::env::set_var("HERMES_THEME", &skin);
+            hermes_core::runtime_env::set("HERMES_THEME", &skin);
             app.request_theme_change(&skin);
             app.push_ui_assistant(format!("Switched skin to `{}`.", skin));
             state.close_modal();

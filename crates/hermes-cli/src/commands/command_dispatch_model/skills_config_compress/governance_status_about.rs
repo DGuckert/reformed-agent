@@ -25,7 +25,7 @@ impl CompactionGovernanceMode {
 }
 
 fn compaction_governance_mode() -> CompactionGovernanceMode {
-    std::env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
+    hermes_core::runtime_env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
         .ok()
         .as_deref()
         .and_then(CompactionGovernanceMode::parse)
@@ -75,7 +75,10 @@ fn handle_autocompact_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 );
                 return Ok(CommandResult::Handled);
             };
-            std::env::set_var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE", mode.as_str());
+            hermes_core::runtime_env::set(
+                "HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE",
+                mode.as_str(),
+            );
             emit_command_output(
                 app,
                 format!("Compaction governance mode set to `{}`.", mode.as_str()),
@@ -359,11 +362,11 @@ fn handle_about_command(app: &mut App) -> Result<CommandResult, AgentError> {
     }
 
     let raw_mode = app.tool_registry.raw_mode_state();
-    let policy_mode = std::env::var("HERMES_TOOL_POLICY_MODE")
+    let policy_mode = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "enforce".to_string());
-    let policy_preset = std::env::var("HERMES_TOOL_POLICY_PRESET")
+    let policy_preset = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "off".to_string());

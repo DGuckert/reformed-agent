@@ -1410,7 +1410,7 @@ fn handle_browser_launch_with(
         .unwrap_or(DEFAULT_BROWSER_CDP_PORT);
     let endpoint = format!("http://127.0.0.1:{port}");
     if launch(port, system) {
-        std::env::set_var("CHROME_CDP_URL", &endpoint);
+        hermes_core::runtime_env::set("CHROME_CDP_URL", &endpoint);
         persist_browser_cdp_url(Some(&endpoint))?;
         emit_command_output(
             app,
@@ -1456,7 +1456,7 @@ async fn handle_browser_command_with(
         .to_ascii_lowercase();
     match action.as_str() {
         "status" | "show" => {
-            let endpoint = std::env::var("CHROME_CDP_URL")
+            let endpoint = hermes_core::runtime_env::var("CHROME_CDP_URL")
                 .unwrap_or_else(|_| DEFAULT_BROWSER_CDP_URL.to_string());
             match browser_probe(&endpoint).await {
                 Ok(summary) => emit_command_output(app, summary),
@@ -1472,7 +1472,7 @@ async fn handle_browser_command_with(
         }
         "connect" => {
             let endpoint = args.get(1).copied().unwrap_or(DEFAULT_BROWSER_CDP_URL);
-            std::env::set_var("CHROME_CDP_URL", endpoint);
+            hermes_core::runtime_env::set("CHROME_CDP_URL", endpoint);
             persist_browser_cdp_url(Some(endpoint))?;
             match browser_probe(endpoint).await {
                 Ok(summary) => emit_command_output(
@@ -1493,11 +1493,9 @@ async fn handle_browser_command_with(
             }
             Ok(CommandResult::Handled)
         }
-        "launch" | "start" => {
-            handle_browser_launch_with(app, args, system, launch, manual_command)
-        }
+        "launch" | "start" => handle_browser_launch_with(app, args, system, launch, manual_command),
         "disconnect" => {
-            std::env::remove_var("CHROME_CDP_URL");
+            hermes_core::runtime_env::remove("CHROME_CDP_URL");
             persist_browser_cdp_url(None)?;
             emit_command_output(
                 app,

@@ -11,7 +11,7 @@ pub mod context_policy;
 
 /// Project selected for agent and Kanban checkpoints, independent of plugin memory.
 pub fn contextlattice_checkpoint_project() -> String {
-    std::env::var("HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT")
+    hermes_core::runtime_env::var("HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT")
         .unwrap_or_else(|_| "reformed-agent".to_string())
 }
 pub mod file_identity;

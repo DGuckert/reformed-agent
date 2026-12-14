@@ -128,9 +128,30 @@ impl std::error::Error for LangfuseConfigError {}
 /// `HERMES_LANGFUSE_*`/`LANGFUSE_*` credentials. Langfuse maps to its native
 /// OTLP/HTTP traces endpoint (`/api/public/otel/v1/traces`) and uses Basic auth.
 pub fn init_telemetry_from_env(service_name: impl Into<String>, default_level: impl AsRef<str>) {
-    let level = tracing_subscriber::EnvFilter::try_from_default_env()
-        .map(|f| f.to_string())
-        .unwrap_or_else(|_| default_level.as_ref().to_string());
+    init_telemetry_from_env_inner(service_name, default_level, false);
+}
+
+/// Same as [`init_telemetry_from_env`] but ignores any process `RUST_LOG`
+/// value and enforces `level` directly without mutating the OS environment.
+pub fn init_telemetry_from_env_ignoring_rust_log(
+    service_name: impl Into<String>,
+    level: impl AsRef<str>,
+) {
+    init_telemetry_from_env_inner(service_name, level, true);
+}
+
+fn init_telemetry_from_env_inner(
+    service_name: impl Into<String>,
+    default_level: impl AsRef<str>,
+    ignore_rust_log: bool,
+) {
+    let level = if ignore_rust_log {
+        default_level.as_ref().to_string()
+    } else {
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .map(|f| f.to_string())
+            .unwrap_or_else(|_| default_level.as_ref().to_string())
+    };
     let trace_export = trace_export_from_env();
     let cfg = TelemetryConfig {
         level,
@@ -141,12 +162,20 @@ pub fn init_telemetry_from_env(service_name: impl Into<String>, default_level: i
         otlp_sample_rate: trace_export.sample_rate,
         resource_attributes: trace_export.resource_attributes,
     };
-    init_telemetry(&cfg);
+    init_telemetry_inner(&cfg, ignore_rust_log);
 }
 
 pub fn init_telemetry(config: &TelemetryConfig) {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(config.level.clone()));
+    init_telemetry_inner(config, false);
+}
+
+fn init_telemetry_inner(config: &TelemetryConfig, ignore_rust_log: bool) {
+    let filter = if ignore_rust_log {
+        tracing_subscriber::EnvFilter::new(config.level.clone())
+    } else {
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(config.level.clone()))
+    };
 
     #[cfg(feature = "otlp")]
     let reg = {
