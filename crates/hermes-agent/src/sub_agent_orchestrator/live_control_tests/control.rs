@@ -345,7 +345,7 @@ async fn assert_stopped_and_free(fx: &Fixture, id: &str) {
     let lineage = tokio::time::timeout(HANG, async {
         loop {
             let record: SubAgentLineage =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
             if record.delivered == Some(true) {
                 return record;
             }
