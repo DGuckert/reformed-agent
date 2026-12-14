@@ -928,36 +928,60 @@ fn scan_double_quoted(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out:
     }
 }
 
+fn skip_comment(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+    stop_at: Option<char>,
+) -> bool {
+    for inner in chars.by_ref() {
+        if inner == '\n' {
+            out.push('\n');
+            return false;
+        }
+        if stop_at == Some('`') && inner == '`' {
+            return true;
+        }
+    }
+    false
+}
+
 fn strip_quoted_into(
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
     out: &mut String,
     stop_at: Option<char>,
 ) {
     let mut paren_depth: usize = usize::from(stop_at == Some(')'));
+    let mut at_word_start = true;
     while let Some(ch) = chars.next() {
         match ch {
+            '#' if at_word_start => {
+                if skip_comment(chars, out, stop_at) {
+                    return;
+                }
+                at_word_start = true;
+            }
             '\\' => {
                 out.push(ch);
                 if let Some(next) = chars.next() {
                     out.push(next);
                 }
+                at_word_start = false;
             }
             '\'' => {
-                for inner in chars.by_ref() {
-                    if inner == '\'' {
-                        break;
-                    }
-                }
+                let _ = chars.by_ref().find(|&inner| inner == '\'');
                 out.push(' ');
+                at_word_start = false;
             }
             '"' => {
                 out.push(' ');
                 scan_double_quoted(chars, out);
                 out.push(' ');
+                at_word_start = false;
             }
             '(' if paren_depth > 0 => {
                 paren_depth += 1;
                 out.push(ch);
+                at_word_start = true;
             }
             ')' if paren_depth > 0 => {
                 paren_depth -= 1;
@@ -965,9 +989,13 @@ fn strip_quoted_into(
                     return;
                 }
                 out.push(ch);
+                at_word_start = false;
             }
             c if stop_at == Some(c) && paren_depth == 0 => return,
-            _ => out.push(ch),
+            _ => {
+                out.push(ch);
+                at_word_start = ch.is_whitespace() || matches!(ch, ';' | '&' | '|' | '(');
+            }
         }
     }
 }
@@ -1010,7 +1038,7 @@ fn hardline_text_reason(
     if HARDLINE_REDIRECT_BLOCK_DEVICE.is_match(&normalized) {
         return Some("shell redirection to a block device");
     }
-    if is_fork_bomb(&normalized) {
+    if is_fork_bomb(command) {
         return Some("fork bomb");
     }
     if HARDLINE_KILL_ALL.is_match(&normalized) {
