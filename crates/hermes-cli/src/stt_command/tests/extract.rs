@@ -1,7 +1,6 @@
 //! What `extract` takes from a runtime archive, in both formats.
 
 use super::*;
-use std::io::Write as _;
 
 /// One archive entry: a file, a folder, or a link to elsewhere.
 pub(crate) enum Entry {

@@ -52,7 +52,9 @@ pub struct Model {
 }
 
 pub const RELEASE_TAG: &str = "b5907";
+#[cfg(test)]
 const RELEASE: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/";
+#[cfg(test)]
 const MODELS: &str =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/";
 
