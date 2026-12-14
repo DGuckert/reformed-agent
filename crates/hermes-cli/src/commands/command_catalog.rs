@@ -32,6 +32,10 @@ fn mask_secret_value(secret: &str) -> String {
 // Slash commands
 // ---------------------------------------------------------------------------
 
+/// Help line for `/reload` and its subcommands.
+const RELOAD_HELP: &str =
+    "Reload .env and config (bare), MCP servers (`mcp`) or the skills list (`skills`)";
+
 /// All supported slash commands and their descriptions.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/start", "Acknowledge platform start pings without a reply"),
@@ -155,10 +159,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Rust-native ephemeral file cleanup (`status|dry-run|quick|deep|track|forget`)",
     ),
     ("/mcp", "List configured MCP servers"),
-    (
-        "/reload",
-        "Reload .env and config (bare), MCP servers (`mcp`) or the skills list (`skills`)",
-    ),
+    ("/reload", RELOAD_HELP),
     ("/cron", "Show cron scheduler status"),
     (
         "/blueprint",

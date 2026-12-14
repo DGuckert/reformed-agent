@@ -786,28 +786,22 @@ async fn gateway_reload_skills_replies_and_injects_one_shot_note() {
 
     let seen = seen_messages.lock().expect("seen lock");
     assert_eq!(seen.len(), 2);
-    let first_note_count = seen[0]
+    let note_counts: Vec<usize> = seen
         .iter()
-        .filter(|message| {
-            message.role == MessageRole::System
-                && message
-                    .content
-                    .as_deref()
-                    .is_some_and(|text| text.contains("/reload skills"))
+        .map(|messages| {
+            messages
+                .iter()
+                .filter(|message| {
+                    message.role == MessageRole::System
+                        && message
+                            .content
+                            .as_deref()
+                            .is_some_and(|text| text.contains("/reload skills"))
+                })
+                .count()
         })
-        .count();
-    let second_note_count = seen[1]
-        .iter()
-        .filter(|message| {
-            message.role == MessageRole::System
-                && message
-                    .content
-                    .as_deref()
-                    .is_some_and(|text| text.contains("/reload skills"))
-        })
-        .count();
-    assert_eq!(first_note_count, 1);
-    assert_eq!(second_note_count, 0);
+        .collect();
+    assert_eq!(note_counts, [1, 0]);
 }
 
 #[async_trait]
