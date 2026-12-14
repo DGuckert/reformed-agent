@@ -837,6 +837,20 @@ impl AgentLoop {
                         continue;
                     }
                 };
+                let turn = crate::sub_agent_orchestrator::live_control::ParentTurn {
+                    tool_schemas,
+                    max_depth: max_delegate_depth,
+                    budget_remaining_usd: parent_budget_remaining_usd,
+                };
+                if let Some(control) = orch.live_control(&parsed, turn) {
+                    let output = tracing::Instrument::instrument(control, orch_span.clone()).await;
+                    otel_genai::record_tool_outcome(&orch_span, output.is_err());
+                    orchestrated.push(match output {
+                        Ok(text) => ToolResult::ok(&tc.id, text),
+                        Err(error) => ToolResult::err(&tc.id, error),
+                    });
+                    continue;
+                }
                 let task = parsed
                     .get("task")
                     .and_then(|v| v.as_str())

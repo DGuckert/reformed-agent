@@ -104,6 +104,10 @@ impl AgentLoop {
         if self.delegate_depth > 0 {
             schemas.retain(|schema| !schema.name.starts_with("kanban_"));
         }
+        crate::sub_agent_orchestrator::live_control::fit_delegate_schema(
+            &mut schemas,
+            self.sub_agent_orchestrator.is_some(),
+        );
         schemas
     }
 

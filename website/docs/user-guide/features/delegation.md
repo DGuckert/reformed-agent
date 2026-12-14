@@ -199,6 +199,25 @@ The TUI ships a `/agents` overlay (alias `/tasks`) that turns recursive `delegat
 
 The classic CLI just prints `/agents` as a text summary; the TUI is where the overlay shines. See [TUI — Slash commands](/docs/user-guide/tui#slash-commands).
 
+## Steering, Stopping and Continuing Subagents
+
+The agent can control its own children through `delegate_task`'s `action` parameter. `spawn` (the default) starts a child as before; `list`, `steer` and `stop` return at once:
+
+```python
+delegate_task(task="Survey the logging setup", background=True)  # returns a sub_agent_id
+delegate_task(action="list")  # ids, tasks and status of running children
+delegate_task(action="steer", subagent_id="subagent-…", message="Skip the vendored code")
+delegate_task(action="stop", subagent_id="subagent-…")
+delegate_task(action="continue", subagent_id="subagent-…", message="Now draft the fix")
+```
+
+- **`list`** shows the running children of this conversation only.
+- **`steer`** queues text for one running child without stopping it. The child sees it as a message from its parent after its current tool calls finish, never mid-call. Text the child had no later turn to receive comes back as `missed_steer` in its result. Steering a finished child is an error.
+- **`stop`** ends one running child at its next turn boundary. Its partial answer still returns as its result, with status `stopped`. It never stops the parent or any other child.
+- **`continue`** gives a finished child (completed or stopped) a follow-up. It resumes its own conversation and returns like a spawn, in the background when `background=True`. It keeps the model route, tools, depth limit and spend cap it ran with, narrowed to what the parent offers now: never wider, and what it spent before counts against its cap. A running child cannot be continued (steer it instead), nor can one that left no conversation: one that timed out, failed or was cancelled with its parent.
+
+A conversation can control only the children it spawned; any other id is refused as unknown. These parameters are offered only where a child can still be running when the agent next calls the tool: the interactive CLI and TUI. One-shot queries, gateway sessions, ACP and delegated children do not see them.
+
 ## Depth Limit and Nested Orchestration
 
 By default, delegation is **flat**: a parent (depth 0) spawns children (depth 1), and those children cannot delegate further. This prevents runaway recursive delegation.
