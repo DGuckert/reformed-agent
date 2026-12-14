@@ -137,7 +137,7 @@ async fn an_interrupt_abandons_the_summary_request_at_once() {
 }
 
 const NOT_ARCHIVED: &str =
-    "The compacted turns were not archived; context_recall cannot return them.";
+    "Could not archive turns for lossless context; compaction aborted and original messages were preserved.";
 
 #[test]
 fn each_failed_archive_write_is_reported_once() {
@@ -163,8 +163,14 @@ fn each_failed_archive_write_is_reported_once() {
                 ctx.add_message(Message::assistant(format!("answer {k}.{i}")));
             }
             let before = ctx.total_chars();
+            let msgs_before = ctx.get_messages().to_vec();
             agent.compress_with_status(&mut ctx, "Compacting.", true, before);
-            assert_eq!(ctx.compressed_transcripts().len(), k + 1);
+            if fails {
+                assert_eq!(ctx.compressed_transcripts().len(), 0);
+                assert_eq!(ctx.get_messages(), msgs_before.as_slice());
+            } else {
+                assert_eq!(ctx.compressed_transcripts().len(), k + 1);
+            }
             assert_eq!(
                 count_lines(&lines, NOT_ARCHIVED),
                 if fails { k + 1 } else { 0 },

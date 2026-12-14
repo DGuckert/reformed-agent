@@ -368,7 +368,7 @@ impl AgentLoop {
         if ctx.take_lossless_unarchived() {
             self.emit_status(
                 "lifecycle",
-                "The compacted turns were not archived; context_recall cannot return them.",
+                "Could not archive turns for lossless context; compaction aborted and original messages were preserved.",
             );
         }
         let after_chars = ctx.total_chars();

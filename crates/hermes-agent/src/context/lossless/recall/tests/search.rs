@@ -133,7 +133,7 @@ fn a_refused_archive_counts_against_the_bytes_left_and_a_large_one_is_skipped() 
 }
 
 #[test]
-fn a_ref_over_20_mb_is_refused_unread() {
+fn a_ref_over_20_mb_is_recalled_and_paged_by_streaming() {
     let (_home, dir) = archive_home();
     let at_cap = put_body(&dir, SESSION, STAMP, &sized(SCAN_MAX_BYTES as usize));
     assert_eq!(recalled(&dir, json!({"ref": at_cap}))["total"], 1);
@@ -143,12 +143,11 @@ fn a_ref_over_20_mb_is_refused_unread() {
         "20261214T020304Z",
         &sized(SCAN_MAX_BYTES as usize + 1),
     );
-    for arguments in [json!({"ref": over}), json!({"ref": over, "from": 0})] {
-        assert_eq!(
-            refusal(&dir, arguments),
-            "Tool execution failed: the archive is larger than 20000000 bytes"
-        );
-    }
+    let page = recalled(&dir, json!({"ref": over}));
+    assert_eq!(page["total"], 1);
+    let raw = recalled(&dir, json!({"ref": over, "from": 0}));
+    assert!(raw["raw"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(raw["next_from"].as_u64().is_some());
 }
 
 #[test]

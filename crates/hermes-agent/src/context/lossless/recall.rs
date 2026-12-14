@@ -7,6 +7,7 @@
 //! returns is history, not instructions.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use hermes_core::{JsonSchema, Message, ToolError, ToolResult, ToolSchema};
@@ -209,17 +210,50 @@ fn load(
     Ok(Some((messages, body)))
 }
 
-/// Archive `reference` of `session_id`, refused when larger than
-/// [`SCAN_MAX_BYTES`].
-fn load_whole(
+/// Stream archive `reference` of `session_id` line by line without loading
+/// the whole file into memory, verifying its content hash on completion.
+fn stream_archive(
     reference: &str,
     session_id: &str,
     dir: &Path,
-) -> Result<(Vec<Message>, String), ToolError> {
-    let mut budget = SCAN_MAX_BYTES;
-    load(reference, session_id, dir, &mut budget)?.ok_or_else(|| {
-        ToolError::ExecutionFailed(format!("the archive is larger than {SCAN_MAX_BYTES} bytes"))
-    })
+    mut on_line: impl FnMut(usize, &str) -> Result<(), ToolError>,
+) -> Result<usize, ToolError> {
+    let refused =
+        || ToolError::InvalidParams("ref is not a context archive of this session".into());
+    let unreadable = |e: &dyn std::fmt::Display| {
+        ToolError::ExecutionFailed(format!("could not read the archive: {e}"))
+    };
+    let hash = archive_hash(reference).ok_or_else(refused)?;
+    let path = dir.join(format!("{}{reference}", session_prefix(session_id)));
+    if !path.to_str().is_some_and(is_archive) {
+        return Err(refused());
+    }
+    let file = fs::File::open(&path).map_err(|e| unreadable(&e))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buf = String::new();
+    let mut idx = 0usize;
+    loop {
+        buf.clear();
+        let n = reader.read_line(&mut buf).map_err(|e| unreadable(&e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(buf.as_bytes());
+        let line = buf.trim_end_matches(['\r', '\n']);
+        on_line(idx, line)?;
+        idx += 1;
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if digest != hash {
+        return Err(refused());
+    }
+    Ok(idx)
 }
 
 /// Up to [`MESSAGE_MAX_CHARS`] characters of message `i`'s JSON line in
@@ -232,10 +266,17 @@ fn raw(
     session_id: &str,
     dir: &Path,
 ) -> Result<String, ToolError> {
-    let (_, body) = load_whole(reference, session_id, dir)?;
-    let line = body
-        .lines()
-        .nth(i)
+    let mut target: Option<String> = None;
+    stream_archive(reference, session_id, dir, |idx, line| {
+        let _: Message = serde_json::from_str(line).map_err(|e| {
+            ToolError::ExecutionFailed(format!("the archive has an unreadable line: {e}"))
+        })?;
+        if idx == i {
+            target = Some(line.to_string());
+        }
+        Ok(())
+    })?;
+    let line = target
         .ok_or_else(|| ToolError::InvalidParams(format!("offset {i} is past the last message")))?;
     let line_chars = line.chars().count();
     if from >= line_chars {
@@ -351,10 +392,18 @@ fn expand(
     session_id: &str,
     dir: &Path,
 ) -> Result<String, ToolError> {
-    let (messages, _) = load_whole(reference, session_id, dir)?;
-    let total = messages.len();
+    let page_limit = limit.clamp(1, LIMIT_MAX);
+    let mut page = Vec::new();
+    let total = stream_archive(reference, session_id, dir, |idx, line| {
+        let message: Message = serde_json::from_str(line).map_err(|e| {
+            ToolError::ExecutionFailed(format!("the archive has an unreadable line: {e}"))
+        })?;
+        if idx >= offset && page.len() < page_limit {
+            page.push(message);
+        }
+        Ok(())
+    })?;
     let start = offset.min(total);
-    let page = &messages[start..total.min(start + limit.clamp(1, LIMIT_MAX))];
     let mut kept = page.len();
     let mut cap = MESSAGE_MAX_CHARS;
     loop {

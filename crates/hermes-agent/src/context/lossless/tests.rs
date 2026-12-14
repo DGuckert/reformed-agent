@@ -367,7 +367,7 @@ fn the_ref_is_a_bare_file_name_without_the_session() {
     let dir = archive_dir(&home);
     let session = "team/alpha:1 \u{e9}..\\x";
     let (messages, _) = cases().swap_remove(2);
-    let (out, _) = compress(&ContextCompressor::new(2), &messages, session, &dir);
+    let (out, _) = compress(&ContextCompressor::new(2), &messages, session, &dir).unwrap();
 
     let (_, reference) = summary_and_ref(&out);
     assert!(!reference.is_empty());
@@ -389,29 +389,30 @@ fn the_ref_is_a_bare_file_name_without_the_session() {
 }
 
 #[test]
-fn a_failed_archive_write_leaves_compaction_as_it_was() {
+fn a_failed_archive_write_aborts_lossless_compaction_and_preserves_history() {
     let home = tempfile::tempdir().unwrap();
     // A file where the `cache` folder should be: the archive folder cannot be made.
     std::fs::write(home.path().join("cache"), "not a folder").unwrap();
     let dir = archive_dir(&home);
     for (messages, recent) in cases() {
         let compressor = ContextCompressor::new(recent);
-        assert_eq!(
-            compress(&compressor, &messages, "s", &dir),
-            (compressor.compress(&messages), None)
-        );
+        let would_compact = compressor.plan(&messages).is_some();
+        let result = compress(&compressor, &messages, "s", &dir);
+        if would_compact {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap(), (messages.clone(), None));
+        }
 
-        let mut on = ContextManager::with_compressor(1_000_000, compressor.clone());
+        let mut on = ContextManager::with_compressor(1_000_000, compressor);
         on.set_lossless_context("s", dir.clone());
-        let mut off = ContextManager::with_compressor(1_000_000, compressor);
         for message in &messages {
             on.add_message(message.clone());
-            off.add_message(message.clone());
         }
         on.compress_now();
-        off.compress_now();
-        assert_eq!(on.get_messages(), off.get_messages());
-        assert_eq!(on.compressed_transcripts(), off.compressed_transcripts());
+        assert_eq!(on.get_messages(), messages.as_slice());
+        assert!(on.compressed_transcripts().is_empty());
+        assert_eq!(on.take_lossless_unarchived(), would_compact);
     }
     assert!(home.path().join("cache").is_file());
 }
@@ -422,7 +423,7 @@ fn nothing_to_summarise_writes_no_archive() {
     let dir = archive_dir(&home);
     let messages = vec![Message::system("System prompt"), Message::user("Hi")];
     assert_eq!(
-        compress(&ContextCompressor::new(4), &messages, "s", &dir),
+        compress(&ContextCompressor::new(4), &messages, "s", &dir).unwrap(),
         (messages.clone(), None)
     );
     assert!(!dir.exists());

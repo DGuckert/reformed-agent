@@ -605,7 +605,17 @@ impl ContextManager {
         let head = self.protected_head.min(self.messages.len());
         let (tail, pending) = match &self.lossless {
             Some((session_id, dir)) => {
-                lossless::compress(&self.compressor, &self.messages[head..], session_id, dir)
+                match lossless::compress(&self.compressor, &self.messages[head..], session_id, dir)
+                {
+                    Ok(res) => {
+                        self.lossless_unarchived = false;
+                        res
+                    }
+                    Err(_) => {
+                        self.lossless_unarchived = true;
+                        return;
+                    }
+                }
             }
             None => (self.compressor.compress(&self.messages[head..]), None),
         };
@@ -614,9 +624,6 @@ impl ContextManager {
             compressed.extend(tail);
             let replaced = std::mem::replace(&mut self.messages, compressed);
             self.compressed_transcripts.push(replaced);
-            // A lossless compaction leaves no summary pending only when its
-            // archive write failed.
-            self.lossless_unarchived = self.lossless.is_some() && pending.is_none();
             self.lossless_pending = pending.map(|p| lossless::Pending {
                 at: head + p.at,
                 ..p
