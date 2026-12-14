@@ -345,6 +345,7 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         "git log --format=%H",
         "clang-format -i main.c",
         "printf 'format: %s' ok",
+        "echo 'not a fork bomb'",
     ] {
         assert_eq!(
             check_approval(allowed),
@@ -356,6 +357,7 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
     for denied in [
         ":(){ :|:& };:",
         ":() { : | : & }; :",
+        ":(){\n  :|:\n};:",
         "mkfs.ext4 /dev/sda1",
     ] {
         assert_eq!(
@@ -367,9 +369,15 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
 
     for confirm in [
         "format C:",
+        "format /Q C:",
+        "format /FS:NTFS D:",
+        r#"format "C:""#,
         "format.com D: /q",
         "format /dev/sdb",
         "sudo format /dev/sdb",
+        "env format C:",
+        "/usr/bin/format /dev/sdb",
+        "echo ok\nformat C:",
         "diskpart",
         "echo ok && format C:",
         "mkfs.ext4 /tmp/disk.img",

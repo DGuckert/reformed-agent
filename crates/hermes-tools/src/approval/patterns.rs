@@ -31,7 +31,7 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)\bkillall\s+(?:-[A-Za-z]*9|-[A-Za-z]*KILL|-[A-Za-z]*SIGKILL|-s\s+(?:9|KILL)|-r\b)").unwrap(),
         // Disk operations
         Regex::new(
-            r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:format(?:\.com|\.exe)?\s+(?:[A-Za-z]:|/dev/)|mkfs(?:\.[A-Za-z0-9_+-]+)?\b|diskpart\b)",
+            r#"(?i)(?:^|[;&|\n]\s*)(?:(?:sudo|env)\s+)*(?:(?:/[\w./-]+/|[A-Za-z]:\\[\w.\\-]+\\)?format(?:\.com|\.exe)?(?:\s+/[A-Za-z0-9:_-]+)*\s+["']?(?:[A-Za-z]:|/dev/)|(?:/[\w./-]+/)?mkfs(?:\.[A-Za-z0-9_+-]+)?\b|(?:[A-Za-z]:\\[\w.\\-]+\\)?diskpart(?:\.exe)?\b)"#,
         )
         .unwrap(),
         Regex::new(r"(?is)\bdd\s+.*(?:if=/dev/|of=)").unwrap(),
