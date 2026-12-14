@@ -137,7 +137,8 @@ fn write_deny_protects_the_selected_home_and_the_profile_folder() {
         // Windows always has a profile folder; elsewhere HOME may be its only source.
         match account_kept {
             Some(kept) => assert!(kept, "{home:?} {profile:?}"),
-            None => assert!(!cfg!(windows), "no profile folder"),
+            None if cfg!(windows) => panic!("no profile folder"),
+            None => {}
         }
     }
 }
