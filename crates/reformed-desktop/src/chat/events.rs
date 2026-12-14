@@ -2,10 +2,12 @@
 
 use super::types::{
     ChatEffect, ChatMessage, GatewayEvent, GatewayEventKind, MessageStatus, Role, SessionLifecycle,
-    SubmitError, SubmitReceipt, SubmitRejected, SubmitState, ToolCall, ToolOutcome,
-    MAX_COMPLETED_ADMISSIONS, MAX_TOOL_CALLS,
+    SubmitError, SubmitReceipt, SubmitRejected, SubmitState, ToolOutcome, MAX_COMPLETED_ADMISSIONS,
 };
 use super::ChatState;
+
+mod restore;
+mod tools;
 
 impl ChatState {
     /// Initiates a prompt submission, enforcing Invariant D independently of UI state.
@@ -309,42 +311,8 @@ impl ChatState {
                 tool_id,
                 name,
                 result,
-            } => {
-                let outcome = match result {
-                    Ok(summary) => ToolOutcome::Done(tool_text(&summary, 400)),
-                    Err(error) => ToolOutcome::Failed(tool_text(&error, 400)),
-                };
-                self.record_tool(admission_id, tool_id, &name, "", outcome);
-            }
+            } => self.record_tool(admission_id, tool_id, &name, "", tools::outcome(result)),
             GatewayEventKind::Other => {}
-        }
-    }
-
-    /// Lists call `tool_id` under the admission's reply, else the active one, or settles it
-    /// there. A start for a listed call changes nothing; no call is added past the limit.
-    fn record_tool(
-        &mut self,
-        admission: Option<String>,
-        tool_id: String,
-        name: &str,
-        context: &str,
-        outcome: ToolOutcome,
-    ) {
-        let Some(reply) = admission.or_else(|| self.active_assistant_id.clone()) else {
-            return;
-        };
-        let tool_id = tool_text(&tool_id, 128);
-        let tools = &mut self.ensure_assistant_message(&reply).tools;
-        match tools.iter().position(|call| call.id == tool_id) {
-            Some(listed) if outcome != ToolOutcome::Running => tools[listed].outcome = outcome,
-            Some(_) => {}
-            None if tools.len() < MAX_TOOL_CALLS => tools.push(ToolCall {
-                id: tool_id,
-                name: tool_text(name, 64),
-                context: tool_text(context, 200),
-                outcome,
-            }),
-            None => {}
         }
     }
 
@@ -531,37 +499,6 @@ impl ChatState {
         self.transcript.back_mut().expect("message was just pushed")
     }
 
-    pub(crate) fn warn_unsaved_reply(&mut self, visible: bool) {
-        self.last_error = Some(if visible {
-            "The turn finished but the reply was not saved. Copy it before closing this window."
-        } else {
-            "The turn finished but its reply could not be recovered. A tool may already have run."
-        }.into());
-    }
-
-    pub(crate) fn restore_message(&mut self, role: Role, content: String) {
-        let id = self.alloc_id("saved");
-        self.push_message(ChatMessage {
-            id,
-            role,
-            content: bound_text(&content, self.max_message_bytes),
-            status: MessageStatus::Complete,
-            tools: Vec::new(),
-        });
-    }
-
-    pub(crate) fn resume_running_turn(
-        &mut self,
-        admission: &str,
-        prefix: Option<&str>,
-        clipped: bool,
-    ) {
-        self.promote_pending_submission(Some(admission));
-        if let Some(text) = prefix.filter(|text| !text.is_empty()) {
-            self.append_assistant(admission.to_owned(), text, clipped);
-        }
-    }
-
     fn append_assistant(&mut self, id: String, text: &str, clipped: bool) {
         // Once a character does not fit, later text cannot fill the spare
         // bytes without making a gap in the displayed prefix.
@@ -575,31 +512,6 @@ impl ChatState {
             }
         }
         self.active_assistant_id = Some(id);
-    }
-
-    pub(crate) fn restore_interruption(
-        &mut self,
-        op_id: String,
-        admission_id: Option<String>,
-        prompt: String,
-        reason: &str,
-    ) {
-        let Some((session_id, epoch)) = self.known_session.clone() else {
-            return;
-        };
-        if !prompt.is_empty() {
-            // Do not treat a restored prompt as a new composer confirmation.
-            push_bounded(&mut self.confirmed_ops, op_id.clone());
-            self.restore_message(Role::User, prompt.clone());
-        }
-        self.submit = SubmitState::Uncertain {
-            op_id,
-            session_id,
-            epoch,
-            prompt,
-            admission_id,
-            reason: reason.to_owned(),
-        };
     }
 
     pub(super) fn push_message(&mut self, message: ChatMessage) {
@@ -623,9 +535,4 @@ fn push_bounded(queue: &mut std::collections::VecDeque<String>, value: String) {
 pub(super) fn bound_text(text: &str, max_bytes: usize) -> String {
     let end = text.floor_char_boundary(max_bytes.min(text.len()));
     text[..end].to_owned()
-}
-
-/// Tool text as stored: control characters dropped, then at most `max` characters kept.
-fn tool_text(text: &str, max: usize) -> String {
-    text.chars().filter(|c| !c.is_control()).take(max).collect()
 }

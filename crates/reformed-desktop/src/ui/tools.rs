@@ -7,16 +7,14 @@ use crate::chat::{ChatMessage, MessageStatus, ToolOutcome, MAX_TOOL_CALLS};
 /// Shows 'Tool calls' with its counts, opening to each call and its result in arrival order.
 pub(super) fn list(ui: &mut Ui, msg: &ChatMessage) {
     let streaming = msg.status == MessageStatus::Streaming;
-    let running = msg
-        .tools
-        .iter()
-        .filter(|call| call.outcome == ToolOutcome::Running)
-        .count();
-    let failed = msg
-        .tools
-        .iter()
-        .filter(|call| matches!(call.outcome, ToolOutcome::Failed(_)))
-        .count();
+    let (mut running, mut failed) = (0, 0);
+    for call in &msg.tools {
+        match call.outcome {
+            ToolOutcome::Running => running += 1,
+            ToolOutcome::Failed(_) => failed += 1,
+            ToolOutcome::Done(_) => {}
+        }
+    }
     let mut header = if msg.tools.len() >= MAX_TOOL_CALLS {
         format!("Tool calls: first {MAX_TOOL_CALLS}")
     } else {
