@@ -446,10 +446,15 @@ fn create_new_under_root(
         .then_some(out_canon)
         .ok_or_else(denied)?;
     let path = dir.join(filename);
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: never follow a reparse point at the leaf.
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = opts.open(&path)?;
     Ok((file, path))
 }
 
