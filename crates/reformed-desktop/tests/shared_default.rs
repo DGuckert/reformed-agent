@@ -159,7 +159,10 @@ fn wait_for_label(harness: &mut Harness<'_, DesktopApp>, text: &str) {
     }
 }
 
-fn shared_window(config: Result<Config, String>, home: &Path) -> Harness<'static, DesktopApp> {
+fn shared_window(
+    config: Option<Result<Config, String>>,
+    home: &Path,
+) -> Harness<'static, DesktopApp> {
     let home = home.to_owned();
     let config = std::cell::RefCell::new(Some(config));
     Harness::builder()
@@ -173,7 +176,7 @@ fn shared_window(config: Result<Config, String>, home: &Path) -> Harness<'static
 #[test]
 fn the_window_attaches_to_the_shared_gateway_once_it_answers() {
     let home = tempfile::tempdir().unwrap();
-    let mut window = shared_window(Ok(config("ensure-ready", home.path())), home.path());
+    let mut window = shared_window(Some(Ok(config("ensure-ready", home.path()))), home.path());
     window.step();
     wait_for_label(&mut window, SHARED_NOTE);
 }
@@ -181,7 +184,7 @@ fn the_window_attaches_to_the_shared_gateway_once_it_answers() {
 #[test]
 fn the_window_runs_a_private_engine_when_the_gateway_will_not_start() {
     let home = tempfile::tempdir().unwrap();
-    let mut window = shared_window(Ok(config("ensure-refused", home.path())), home.path());
+    let mut window = shared_window(Some(Ok(config("ensure-refused", home.path()))), home.path());
     wait_for_label(
         &mut window,
         "Turns stop when this window closes: the shared gateway did not start (runtime_exited: no pipe).",
@@ -192,6 +195,6 @@ fn the_window_runs_a_private_engine_when_the_gateway_will_not_start() {
 #[test]
 fn the_window_says_why_when_there_is_no_engine() {
     let home = tempfile::tempdir().unwrap();
-    let mut window = shared_window(Err("no engine here".into()), home.path());
+    let mut window = shared_window(Some(Err("no engine here".into())), home.path());
     wait_for_label(&mut window, "no engine here");
 }

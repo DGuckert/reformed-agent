@@ -284,8 +284,20 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
         GatewayMode::Private,
         GatewayMode::Shared,
     ] {
-        let _smoke = DesktopApp::build_for_mode(&ctx, None, home.path(), mode, true);
+        // A one-frame smoke test starts no engine in any mode.
+        let mut smoke = DesktopApp::build_for_mode(&ctx, None, home.path(), mode, true);
+        assert!(smoke.state_mut().engine_status.is_none(), "{mode:?}");
     }
+    // Attaching needs no engine; the shared and private starts are tested with a stand-in.
+    let mut live =
+        DesktopApp::build_for_mode(&ctx, None, home.path(), GatewayMode::AttachOnly, false);
+    assert!(live.state_mut().engine_status.is_some());
+    assert_eq!(GatewayMode::from_flags(false, false), GatewayMode::Shared);
+    assert_eq!(
+        GatewayMode::from_flags(true, false),
+        GatewayMode::AttachOnly
+    );
+    assert_eq!(GatewayMode::from_flags(false, true), GatewayMode::Private);
 
     // A missing local gateway is retryable on supported platforms.
     let local_err = LocalSocketProvider::new(home.path().to_path_buf())

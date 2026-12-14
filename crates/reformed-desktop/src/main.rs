@@ -23,11 +23,7 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let mode = match (cli.attach_gateway, cli.private_engine) {
-        (true, _) => GatewayMode::AttachOnly,
-        (_, true) => GatewayMode::Private,
-        _ => GatewayMode::Shared,
-    };
+    let mode = GatewayMode::from_flags(cli.attach_gateway, cli.private_engine);
     // The agent's own selection, before the lock below can create the default
     // home; the app's gateways inherit the result.
     match hermes_config::select_home_at_start() {

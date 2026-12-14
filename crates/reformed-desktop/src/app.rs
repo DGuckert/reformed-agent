@@ -31,6 +31,17 @@ pub enum GatewayMode {
     Private,
 }
 
+impl GatewayMode {
+    /// The mode `--attach-gateway` and `--private-engine` ask for; the two conflict.
+    pub fn from_flags(attach_gateway: bool, private_engine: bool) -> Self {
+        match (attach_gateway, private_engine) {
+            (true, _) => GatewayMode::AttachOnly,
+            (_, true) => GatewayMode::Private,
+            _ => GatewayMode::Shared,
+        }
+    }
+}
+
 /// The engine `ensure` was run with and its answer, from the start-up thread.
 type StartOutcome = (Result<(), String>, crate::engine::Config);
 
@@ -269,21 +280,26 @@ impl DesktopApp {
                     Arc::new(crate::engine::LocalSocketProvider::new(home.to_path_buf()));
                 Self::build_attached(ctx, fonts, home, provider, exit_after_first_frame)
             }
-            GatewayMode::Shared if exit_after_first_frame => Self::build(ctx, fonts, home, true),
             GatewayMode::Shared => {
-                Self::build_shared_from(ctx, fonts, home, crate::engine::Config::discover(home))
+                let config =
+                    (!exit_after_first_frame).then(|| crate::engine::Config::discover(home));
+                Self::build_shared_from(ctx, fonts, home, config)
             }
         }
     }
 
     /// Starts the profile's shared gateway off-paint with the engine in `config`, then attaches
     /// to it; if it cannot start, runs that engine privately and says turns stop on close.
+    /// `None` is the one-frame smoke test, which starts nothing.
     pub fn build_shared_from(
         ctx: &egui::Context,
         fonts: Option<egui::FontDefinitions>,
         home: &Path,
-        config: Result<crate::engine::Config, String>,
+        config: Option<Result<crate::engine::Config, String>>,
     ) -> Self {
+        let Some(config) = config else {
+            return Self::build_from(ctx, fonts, None, true);
+        };
         let mut app = Self::build_from(ctx, fonts, None, false)
             .with_onboarding(crate::onboarding::detect_initial_onboarding(home));
         let config = match config {
@@ -308,7 +324,6 @@ impl DesktopApp {
         else {
             return;
         };
-        self.pending_start = None;
         let wake = self.wake.clone().expect("build_from sets the wake");
         let (bridge, note) = match outcome {
             Ok(()) => {
