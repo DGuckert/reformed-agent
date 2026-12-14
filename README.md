@@ -105,7 +105,7 @@ gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 
 ### Container image
 
-Releases after v0.23.1 also publish a Linux image (`amd64`, `arm64`) holding the release's
+From v0.24.0, releases also publish a Linux image (`amd64`, `arm64`) holding the release's
 own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
 `<version>` is the release without its `v`; `latest` names the highest stable release.
 The image runs as user 10000 and keeps its profile in `/data`; for a bind mount, add
@@ -169,7 +169,7 @@ The desktop creates its profile folder if it is missing.
 
 To let a turn continue, start a shared gateway for an existing profile and
 open the desktop with `--attach-gateway`. On Windows, use matching builds of
-both executables. The v0.23.0 and v0.23.1 installers predate Windows attachment.
+both executables from [v0.24.0](./docs/releases/v0.24.0.md) or later. Earlier installers cannot attach.
 
 ```powershell
 $install = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
