@@ -457,10 +457,11 @@ fn post_session(st: &VikingState, path: &str, body: &Value) -> Result<(), String
         st.endpoint,
         urlencoding::encode(&st.session_id)
     );
+    let headers = viking_headers(st)?;
     let resp = st
         .client
         .post(&url)
-        .headers(viking_headers(st))
+        .headers(headers)
         .json(body)
         .send()
         .map_err(|e| format!("OpenViking {path} sync failed: {e}"))?;

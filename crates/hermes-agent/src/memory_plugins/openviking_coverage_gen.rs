@@ -150,7 +150,7 @@ fn turn_count(plugin: &OpenVikingMemoryPlugin) -> u32 {
 #[test]
 fn multipart_headers_have_tenant_headers_but_no_content_type() {
     let st = make_state("http://x", "s");
-    let h = viking_multipart_headers(&st);
+    let h = viking_multipart_headers(&st).expect("valid multipart headers");
     assert!(h.get("content-type").is_none());
     assert_eq!(
         h.get("x-openviking-account").and_then(|v| v.to_str().ok()),
@@ -167,7 +167,7 @@ fn multipart_headers_have_tenant_headers_but_no_content_type() {
 
     let mut no_key = make_state("http://x", "s");
     no_key.api_key = String::new();
-    let h = viking_multipart_headers(&no_key);
+    let h = viking_multipart_headers(&no_key).expect("valid multipart headers without key");
     assert!(h.get("authorization").is_none());
     assert!(h.get("x-api-key").is_none());
 }

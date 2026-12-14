@@ -33,7 +33,7 @@ impl OpenVikingRecallItem {
 
 impl OpenVikingPrefetch {
     fn run(self) -> Result<String, ()> {
-        let h = viking_headers(&self.st);
+        let h = viking_headers(&self.st).map_err(|_| ())?;
         let deadline = Instant::now() + self.recall.timeout;
         let search = if self.session_id.trim().is_empty() {
             self.post_recall(&h, deadline, "find")

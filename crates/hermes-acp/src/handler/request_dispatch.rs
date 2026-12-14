@@ -31,9 +31,9 @@ impl AcpHandler for HermesAcpHandler {
                     },
                     auth_methods: Some(build_auth_methods_for_provider(auth_provider.as_deref())),
                 };
-                AcpResponse::success(
-                    request.id,
-                    serde_json::to_value(&resp).unwrap_or(serde_json::Value::Null),
+                serde_json::to_value(&resp).map_or_else(
+                    |err| AcpResponse::error(request.id.clone(), -32603, err.to_string()),
+                    |value| AcpResponse::success(request.id.clone(), value),
                 )
             }
 

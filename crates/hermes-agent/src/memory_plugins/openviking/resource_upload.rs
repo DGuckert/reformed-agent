@@ -134,10 +134,11 @@ fn upload_temp_file(st: &VikingState, file_path: &Path) -> Result<String, String
     let part = Part::bytes(bytes).file_name(file_name);
     let form = Form::new().part("file", part);
     let url = format!("{}/api/v1/resources/temp_upload", st.endpoint);
+    let headers = viking_multipart_headers(st)?;
     let resp = st
         .client
         .post(&url)
-        .headers(viking_multipart_headers(st))
+        .headers(headers)
         .multipart(form)
         .send()
         .map_err(|e| format!("OpenViking temp_upload failed: {e}"))?;

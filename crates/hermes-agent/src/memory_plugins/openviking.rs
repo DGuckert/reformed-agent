@@ -168,66 +168,62 @@ pub struct OpenVikingMemoryPlugin {
     inflight_writers: Arc<Mutex<HashMap<String, Vec<JoinHandle<()>>>>>,
 }
 
-fn insert_header_if_valid(
+fn insert_header(
     headers: &mut reqwest::header::HeaderMap,
     name: reqwest::header::HeaderName,
     value: &str,
-) {
-    match reqwest::header::HeaderValue::from_str(value) {
-        Ok(parsed) => {
-            headers.insert(name, parsed);
-        }
-        Err(err) => {
-            tracing::warn!(
-                header = %name,
-                error = %err,
-                "ignoring invalid OpenViking header value"
-            );
-        }
-    }
+) -> Result<(), String> {
+    let parsed = reqwest::header::HeaderValue::from_str(value)
+        .map_err(|err| format!("invalid OpenViking header '{name}': {err}"))?;
+    headers.insert(name, parsed);
+    Ok(())
 }
 
-fn viking_headers(st: &VikingState) -> reqwest::header::HeaderMap {
+fn viking_headers(st: &VikingState) -> Result<reqwest::header::HeaderMap, String> {
     let mut h = reqwest::header::HeaderMap::new();
     h.insert(
         reqwest::header::CONTENT_TYPE,
         reqwest::header::HeaderValue::from_static("application/json"),
     );
-    append_viking_tenant_headers(&mut h, st);
-    h
+    append_viking_tenant_headers(&mut h, st)?;
+    Ok(h)
 }
 
-fn viking_multipart_headers(st: &VikingState) -> reqwest::header::HeaderMap {
+fn viking_multipart_headers(st: &VikingState) -> Result<reqwest::header::HeaderMap, String> {
     let mut h = reqwest::header::HeaderMap::new();
-    append_viking_tenant_headers(&mut h, st);
-    h
+    append_viking_tenant_headers(&mut h, st)?;
+    Ok(h)
 }
 
-fn append_viking_tenant_headers(h: &mut reqwest::header::HeaderMap, st: &VikingState) {
-    insert_header_if_valid(
+fn append_viking_tenant_headers(
+    h: &mut reqwest::header::HeaderMap,
+    st: &VikingState,
+) -> Result<(), String> {
+    insert_header(
         h,
         reqwest::header::HeaderName::from_static("x-openviking-account"),
         &st.account,
-    );
-    insert_header_if_valid(
+    )?;
+    insert_header(
         h,
         reqwest::header::HeaderName::from_static("x-openviking-user"),
         &st.user,
-    );
-    insert_header_if_valid(
+    )?;
+    insert_header(
         h,
         reqwest::header::HeaderName::from_static("x-openviking-agent"),
         &st.agent,
-    );
+    )?;
     if !st.api_key.is_empty() {
-        insert_header_if_valid(
+        insert_header(
             h,
             reqwest::header::HeaderName::from_static("x-api-key"),
             &st.api_key,
-        );
+        )?;
         let bearer = format!("Bearer {}", st.api_key);
-        insert_header_if_valid(h, reqwest::header::AUTHORIZATION, &bearer);
+        insert_header(h, reqwest::header::AUTHORIZATION, &bearer)?;
     }
+    Ok(())
 }
 
 fn viking_uri_segment(raw: &str) -> String {
@@ -404,7 +400,9 @@ fn commit_openviking_session(st: &VikingState) -> bool {
     if st.session_id.trim().is_empty() {
         return false;
     }
-    let h = viking_headers(st);
+    let Ok(h) = viking_headers(st) else {
+        return false;
+    };
     let url = format!(
         "{}/api/v1/sessions/{}/commit",
         st.endpoint,
@@ -529,23 +527,28 @@ impl OpenVikingMemoryPlugin {
                 turn_count: 0,
             };
             let health_url = format!("{}/health", st.endpoint);
-            let h = viking_headers(&st);
-            if st
-                .client
-                .get(&health_url)
-                .headers(h)
-                .send()
-                .map(|r| r.status().is_success())
-                .unwrap_or(false)
-            {
-                *self.state.lock().unwrap() = Some(st);
-                tracing::info!(
-                    "OpenViking memory plugin initialized ({api_key_type} credential mode)"
-                );
+            if let Ok(h) = viking_headers(&st) {
+                if st
+                    .client
+                    .get(&health_url)
+                    .headers(h)
+                    .send()
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false)
+                {
+                    *self.state.lock().unwrap() = Some(st);
+                    tracing::info!(
+                        "OpenViking memory plugin initialized ({api_key_type} credential mode)"
+                    );
+                } else {
+                    tracing::warn!(
+                        "OpenViking health check failed for {}; OpenViking memory disabled for this session",
+                        st.endpoint
+                    );
+                }
             } else {
                 tracing::warn!(
-                    "OpenViking health check failed for {}; OpenViking memory disabled for this session",
-                    st.endpoint
+                    "OpenViking configuration contains invalid header characters; OpenViking memory disabled for this session"
                 );
             }
         }
@@ -799,7 +802,9 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             Some(s) => s,
             None => return,
         };
-        let h = viking_headers(&st);
+        let Ok(h) = viking_headers(&st) else {
+            return;
+        };
         let url = format!("{}/api/v1/content/write", st.endpoint);
         let body = content_write_body(&st, memory_subdir_for_target(target), content);
         self.spawn_session_writer(st.session_id.clone(), move || {
@@ -823,7 +828,10 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             Some(s) => s,
             None => return json!({"error": "OpenViking not initialized"}).to_string(),
         };
-        let h = viking_headers(&st);
+        let h = match viking_headers(&st) {
+            Ok(h) => h,
+            Err(err) => return json!({"error": err}).to_string(),
+        };
         match tool_name {
             "viking_search" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
