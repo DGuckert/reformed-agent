@@ -68,7 +68,7 @@ fn streaming_snapshot() -> ChatSnapshot {
 }
 
 #[test]
-fn model_and_effort_pills_stay_interactive_while_streaming_without_clearing_draft() {
+fn model_and_effort_selectors_stay_interactive_while_streaming_without_clearing_draft() {
     let mut state = AppState::default();
     state.chat = Some(streaming_snapshot());
     state.composer = "next prompt draft".into();
@@ -78,9 +78,9 @@ fn model_and_effort_pills_stay_interactive_while_streaming_without_clearing_draf
         .build_ui_state(ui::show, state);
     harness.run();
 
-    // Streaming badge is visible, pills are interactive even while streaming.
+    // Streaming badge is visible, selectors are interactive even while streaming.
     assert!(harness.query_by_label("Applies next turn").is_some());
-    harness.get_by_label("Model: openai:gpt-5.4").click();
+    harness.get_by_label("Model").click();
     harness.run();
     harness.get_by_label("anthropic:claude-opus-4-6").click();
     harness.run();
@@ -95,7 +95,7 @@ fn model_and_effort_pills_stay_interactive_while_streaming_without_clearing_draf
     assert_eq!(harness.state().composer, "next prompt draft");
 
     // Model picker also supports resetting back to gateway Default (`model: null`).
-    harness.get_by_label("Model: openai:gpt-5.4").click();
+    harness.get_by_label("Model").click();
     harness.run();
     harness.get_by_label("Default").click();
     harness.run();
@@ -106,8 +106,8 @@ fn model_and_effort_pills_stay_interactive_while_streaming_without_clearing_draf
         )]
     );
 
-    // Effort pill stays interactive too and supports selecting an effort or clearing to Auto.
-    harness.get_by_label("Effort: low").click();
+    // Effort selector stays interactive too and supports selecting an effort or clearing to Auto.
+    harness.get_by_label("Effort").click();
     harness.run();
     harness.get_by_label("high").click();
     harness.run();
@@ -118,7 +118,7 @@ fn model_and_effort_pills_stay_interactive_while_streaming_without_clearing_draf
         )]
     );
 
-    harness.get_by_label("Effort: low").click();
+    harness.get_by_label("Effort").click();
     harness.run();
     harness.get_by_label("Auto").click();
     harness.run();
@@ -132,7 +132,7 @@ fn model_and_effort_pills_stay_interactive_while_streaming_without_clearing_draf
 }
 
 #[test]
-fn pills_render_saving_and_error_states_and_disable_when_disconnected() {
+fn selectors_render_saving_and_error_states_and_disable_when_disconnected() {
     let mut snap = streaming_snapshot();
     snap.lifecycle = SessionLifecycle::Disconnected;
     snap.defaults.updating = true;
@@ -146,9 +146,17 @@ fn pills_render_saving_and_error_states_and_disable_when_disconnected() {
     harness.run();
 
     assert!(harness.query_by_label("Saving...").is_some());
-    assert!(harness
-        .query_by_label("Settings error: revision conflict")
-        .is_some());
+    // One note at a time: the error shows once saving ends.
+    assert!(harness.query_by_label("Settings error").is_none());
+    harness
+        .state_mut()
+        .chat
+        .as_mut()
+        .expect("a chat")
+        .defaults
+        .updating = false;
+    harness.run();
+    assert!(harness.query_by_label("Settings error").is_some());
     assert!(harness.state().actions.is_empty());
 }
 

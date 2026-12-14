@@ -63,7 +63,8 @@ Older gateways may show a single list without these controls.
 ## Stop a reply
 
 Whilst the reply to your message is streaming, select **Stop** beside
-**Send** or press Esc. The reply so far stays in the chat with a **Stopped**
+**Send** or press Esc. If a list or menu is open, Esc closes it
+instead. The reply so far stays in the chat with a **Stopped**
 note, your draft is kept and you can send the next message straight away.
 
 Stop ends the turn the chat is running. If another window is using the same
