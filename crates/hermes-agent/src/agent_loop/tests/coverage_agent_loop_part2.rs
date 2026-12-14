@@ -444,6 +444,8 @@ mod coverage_agent_loop_part2 {
                         &[make_schema("skill_manage")],
                         false,
                         None,
+                        None,
+                        usize::MAX,
                         &mut errs,
                     )
                     .await;
