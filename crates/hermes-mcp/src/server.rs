@@ -393,13 +393,26 @@ impl McpServer {
     /// Handle one JSON-RPC message and build its response, or `None` for a
     /// notification, which gets no reply.
     async fn answer(&self, message: Value) -> Option<Value> {
-        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = message
+        let Some(obj) = message.as_object() else {
+            return Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": {"code": -32600, "message": "Invalid Request"},
+                "id": Value::Null,
+            }));
+        };
+        let Some(method) = obj.get("method").and_then(Value::as_str) else {
+            return Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": {"code": -32600, "message": "Invalid Request: missing method"},
+                "id": obj.get("id").cloned().unwrap_or(Value::Null),
+            }));
+        };
+        let params = obj
             .get("params")
             .cloned()
             .unwrap_or(Value::Object(serde_json::Map::new()));
         let result = self.handle_request(method, params).await;
-        let id = message.get("id").cloned()?;
+        let id = obj.get("id").cloned()?;
         Some(match result {
             Ok(value) => serde_json::json!({
                 "jsonrpc": "2.0",
@@ -1282,5 +1295,34 @@ mod tests {
         ] {
             assert_eq!(super::rpc_error_from_mcp(&err).0, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_batch_members_return_invalid_request_and_id_notification_replies() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!([
+                    1,
+                    {"jsonrpc": "2.0"},
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    {"jsonrpc": "2.0", "method": "ping", "id": 1}
+                ]),
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized", "id": 2}),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 2);
+        let batch = replies[0].as_array().expect("batch reply");
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0]["error"]["code"], -32600);
+        assert_eq!(batch[0]["id"], Value::Null);
+        assert_eq!(batch[1]["error"]["code"], -32600);
+        assert_eq!(batch[1]["id"], Value::Null);
+        assert_eq!(batch[2]["id"], 1);
+        assert_eq!(batch[2]["result"], json!({}));
+        assert_eq!(replies[1]["id"], 2);
+        assert_eq!(replies[1]["result"], json!({}));
     }
 }
