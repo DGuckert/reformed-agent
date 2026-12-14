@@ -159,6 +159,7 @@ fn check_default(
         ));
     }
     let hosting = &files.config.gateway;
+    plan.multiplex_profiles = hosting.multiplex_profiles;
     if hosting.standalone {
         plan.notices.push(
             "default: gateway.standalone is ignored on the default profile, whose gateway is \
