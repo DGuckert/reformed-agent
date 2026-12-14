@@ -406,6 +406,12 @@ fn create_new_under_root(
     Ok((std::fs::File::from(file_fd), output_dir.join(filename)))
 }
 
+/// Non-Unix fallback (Windows): checks `symlink_metadata` along every relative
+/// component before `create_dir_all`, verifies canonical containment inside
+/// `root`, and opens with `create_new(true)`. Under the local same-user
+/// `HERMES_HOME` trust model on Windows, symlink creation requires Developer
+/// Mode or elevated privilege, so static reparse/symlink rejection plus
+/// canonical containment protects against pre-existing link escapes.
 #[cfg(not(unix))]
 fn create_new_under_root(
     root: &Path,

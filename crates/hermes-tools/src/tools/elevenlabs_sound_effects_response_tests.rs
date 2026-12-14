@@ -124,10 +124,12 @@ async fn a_streamed_body_is_refused_before_the_chunk_over_the_cap() {
 #[tokio::test]
 async fn saved_files_never_replace_an_existing_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("sfx.mp3");
-    write_new(&path, MP3).await.unwrap();
+    let (file, path) = create_new_under_root(dir.path(), dir.path(), "sfx.mp3").unwrap();
+    let mut file = tokio::fs::File::from_std(file);
+    file.write_all(MP3).await.unwrap();
+    file.flush().await.unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), MP3);
-    let error = write_new(&path, WAV).await.unwrap_err();
+    let error = create_new_under_root(dir.path(), dir.path(), "sfx.mp3").unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&path).unwrap(), MP3);
 }
