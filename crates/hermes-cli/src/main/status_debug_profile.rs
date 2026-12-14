@@ -435,8 +435,7 @@ async fn run_dashboard(
     }
 
     let cfg_path = hermes_state_root(&cli).join("config.yaml");
-    let mut disk =
-        load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
     let api = disk
         .platforms
         .entry("api_server".to_string())
@@ -449,7 +448,7 @@ async fn run_dashboard(
     api.extra
         .insert("port".to_string(), serde_json::Value::Number(port.into()));
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-    save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     let display_host = if host_trimmed == "0.0.0.0" {
         "127.0.0.1"
@@ -1679,7 +1678,7 @@ async fn run_profile(
                 ))
             })?;
             let value = load_profile_yaml(&path)?;
-            let mut disk = load_user_config_file(&config_dir.join("config.yaml"))
+            let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_dir.join("config.yaml"))
                 .map_err(|e| AgentError::Config(e.to_string()))?;
             if let Some(map) = value.as_mapping() {
                 if let Some(v) = map
@@ -1701,7 +1700,7 @@ async fn run_profile(
                     disk.max_turns = v.min(u32::MAX as u64) as u32;
                 }
             }
-            save_config_yaml(&config_dir.join("config.yaml"), &disk)
+            edit.save(&disk)
                 .map_err(|e| AgentError::Config(e.to_string()))?;
             write_active_profile_name(&profiles_dir, &resolved)?;
             println!(

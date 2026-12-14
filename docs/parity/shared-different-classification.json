@@ -11,6 +11,34 @@
     {
       "classification": "policy_only",
       "owner": "sheawinkler",
+      "path": ".github/ISSUE_TEMPLATE",
+      "rationale": "Issue forms for this repository's tracker; repository process, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "sheawinkler",
+      "path": ".github/ISSUE_TEMPLATE/bug_report.yml",
+      "rationale": "Issue forms for this repository's tracker; repository process, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "sheawinkler",
+      "path": ".github/ISSUE_TEMPLATE/config.yml",
+      "rationale": "Issue forms for this repository's tracker; repository process, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "sheawinkler",
+      "path": ".github/ISSUE_TEMPLATE/feature_request.yml",
+      "rationale": "Issue forms for this repository's tracker; repository process, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "sheawinkler",
       "path": ".github/dependabot.yml",
       "rationale": "Dependabot scheduling for this repository's action pins (a release cooldown); repository automation, not runtime behaviour.",
       "ticket": 25

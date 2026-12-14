@@ -532,6 +532,7 @@ fn a_config_file_naming_a_backend_that_cannot_load_stops_loading() {
         ("config.yaml", "terminal:\n  backend: apptainer\n", "apptainer"),
         ("config.yaml", "terminal:\n  env_type: vercel_sandbox\n", "vercel_sandbox"),
         ("config.yaml", "terminal:\n  backend: docker\n  timeout: soon\n", "docker"),
+        ("config.yaml", "terminal:\n  backend: docker\nx: 1\nx: 2\n", "docker"),
         ("cli-config.yaml", "terminal:\n  backend: vercel_sandbox\n", "vercel_sandbox"),
         ("gateway.json", r#"{"terminal": {"backend": "vercel_sandbox"}}"#, "vercel_sandbox"),
     ] {

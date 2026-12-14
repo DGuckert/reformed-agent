@@ -252,7 +252,7 @@ fn matches(
          ORDER BY s.created_at DESC, s.id DESC"
     ))?;
     let query = browse.query.trim().to_lowercase();
-    let mut rows = stmt.query(params![
+    let args = params![
         allowed,
         MAX_SESSION_ID as i64,
         PREVIEW_CHARS,
@@ -260,7 +260,8 @@ fn matches(
         browse.before.as_ref().map(|v| &v.0),
         browse.before.as_ref().map(|v| &v.1),
         view
-    ])?;
+    ];
+    let mut rows = stmt.query(args)?;
     let mut page = Matches::default();
     let mut left = SEARCH_BYTES;
     let mut messages = browse
