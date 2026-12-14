@@ -46,6 +46,8 @@ pub struct AppState {
     pub motto_shown: bool,
     /// Optional read-only engine status strip supplied by the bridge.
     pub engine_status: Option<bridge::Status>,
+    /// Whether turns outlive the window, shown under the engine status.
+    pub engine_note: Option<String>,
     /// Optional read-only chat snapshot supplied by the bridge.
     pub chat: Option<ChatSnapshot>,
     /// Live composer draft, preserved across repaints and failed/uncertain submissions.
@@ -137,6 +139,9 @@ fn home(ui: &mut Ui, state: &mut AppState) {
         }
         if let Some(status) = &state.engine_status {
             ui.label(format!("Engine: {} ({})", status.label(), status.detail()));
+            if let Some(note) = &state.engine_note {
+                ui.label(note);
+            }
             let session_disconnected = state
                 .chat
                 .as_ref()

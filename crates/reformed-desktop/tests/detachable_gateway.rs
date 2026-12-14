@@ -15,7 +15,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use eframe::egui;
-use reformed_desktop::app::DesktopApp;
+use reformed_desktop::app::{DesktopApp, GatewayMode};
 use reformed_desktop::bridge::{Bridge, Status};
 use reformed_desktop::client::{Token, PROTOCOL};
 use reformed_desktop::engine::{
@@ -279,8 +279,13 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
     let ctx = egui::Context::default();
     let _smoke = DesktopApp::build_attached(&ctx, None, home.path(), make_provider(), true);
     let _attached = DesktopApp::build_attached(&ctx, None, home.path(), make_provider(), false);
-    let _mode_attached = DesktopApp::build_for_mode(&ctx, None, home.path(), true, true);
-    let _mode_owned = DesktopApp::build_for_mode(&ctx, None, home.path(), false, true);
+    for mode in [
+        GatewayMode::AttachOnly,
+        GatewayMode::Private,
+        GatewayMode::Shared,
+    ] {
+        let _smoke = DesktopApp::build_for_mode(&ctx, None, home.path(), mode, true);
+    }
 
     // A missing local gateway is retryable on supported platforms.
     let local_err = LocalSocketProvider::new(home.path().to_path_buf())

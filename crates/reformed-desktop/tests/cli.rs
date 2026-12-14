@@ -96,6 +96,27 @@ fn a_second_launch_says_the_app_is_already_open() {
 }
 
 #[test]
+fn each_engine_choice_starts_and_the_two_options_conflict() {
+    let home = tempfile::tempdir().unwrap();
+    let _first = instance::acquire(home.path()).unwrap();
+    for option in ["--attach-gateway", "--private-engine"] {
+        let out = desktop()
+            .env("HERMES_HOME", home.path())
+            .arg(option)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{option}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("already open"));
+    }
+    let both = desktop()
+        .args(["--attach-gateway", "--private-engine"])
+        .output()
+        .unwrap();
+    assert_eq!(both.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&both.stderr).contains("cannot be used with"));
+}
+
+#[test]
 fn a_home_that_cannot_be_created_stops_start_up() {
     let parent = tempfile::tempdir().unwrap();
     let file = parent.path().join("not-a-folder");

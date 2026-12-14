@@ -159,31 +159,22 @@ chmod +x reformed-desktop-linux-x86_64.AppImage
 
 #### Keep a turn running after closing the window
 
-The desktop normally starts a private engine.
-Closing the window stops that engine. When you reopen the same profile, the
-app warns you about an interrupted turn. Check whether any tools ran before
-choosing **Dismiss**. The app does not resend the prompt.
+The desktop attaches to the profile's shared gateway, and starts it with
+`reformed gateway ensure` when none is running. Closing the window leaves the
+gateway running, so a turn continues; reopen the app with the same profile to
+rejoin it or read its reply. The gateway also runs any messaging platforms
+configured for that profile. Stop it with `reformed gateway stop`, and check it
+with `reformed gateway status`.
 
-On first use, open the desktop without `--attach-gateway`, then close it.
-The desktop creates its profile folder if it is missing.
+If the gateway cannot start, the app runs a private engine instead and says so
+under the engine status. A private engine stops when the window closes; when
+you reopen the profile, the app warns about an interrupted turn. Check whether
+any tools ran before choosing **Dismiss**. The app does not resend the prompt.
 
-To let a turn continue, start a shared gateway for an existing profile and
-open the desktop with `--attach-gateway`. On Windows, use matching builds of
-both executables. The v0.23.0 and v0.23.1 installers predate Windows attachment.
-
-```powershell
-$install = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
-& "$install\reformed.exe" gateway ensure --json
-if ($LASTEXITCODE -eq 0) {
-    & "$install\reformed-desktop.exe" --attach-gateway
-}
-```
-
-Reopen with the same option and profile. The window can rejoin a running
-turn or show its completed reply. Keep the gateway running until the result
-appears. If the gateway restarts, the app may have to report an unknown
-outcome. Check the gateway with `reformed gateway status` and stop it with
-`reformed gateway stop` when finished.
+Two options change this. `--private-engine` always uses a private engine.
+`--attach-gateway` attaches only to a gateway that is already running and
+never starts one. If the gateway restarts during a turn, the app may have to
+report an unknown outcome.
 
 ### Upgrading an existing install
 

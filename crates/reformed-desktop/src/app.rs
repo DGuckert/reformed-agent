@@ -16,6 +16,24 @@ use crate::{bridge, ui};
 
 const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
 
+/// Shown whilst the window is attached to the profile's shared gateway.
+pub const SHARED_NOTE: &str =
+    "Turns keep running after this window closes. To stop the engine, run `reformed gateway stop`.";
+
+/// Where the window's engine comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayMode {
+    /// The profile's shared gateway, started when none answers; a private engine if it cannot be.
+    Shared,
+    /// Only a shared gateway that is already running.
+    AttachOnly,
+    /// A private engine that stops when the window closes.
+    Private,
+}
+
+/// The engine `ensure` was run with and its answer, from the start-up thread.
+type StartOutcome = (Result<(), String>, crate::engine::Config);
+
 /// Outcome of an off-paint `skills.proposals.*` JSON-RPC call tagged with its monotonic sequence
 /// number so late responses from earlier selections never overwrite a newer selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +160,7 @@ pub struct DesktopApp {
     exit_after_first_frame: bool,
     reported: bool,
     close_blocked: bool,
+    pending_start: Option<mpsc::Receiver<StartOutcome>>,
 }
 
 /// The window's size, title and event loop.
@@ -184,6 +203,7 @@ impl DesktopApp {
             exit_after_first_frame,
             reported: false,
             close_blocked: false,
+            pending_start: None,
         }
     }
 
@@ -208,10 +228,14 @@ impl DesktopApp {
     /// Attaches a live [`bridge::Bridge`] after UI construction, keeping unit tests and
     /// `--exit-after-first-frame` decoupled from engine startup.
     pub fn with_bridge(mut self, bridge: bridge::Bridge) -> Self {
+        self.set_bridge(bridge);
+        self
+    }
+
+    fn set_bridge(&mut self, bridge: bridge::Bridge) {
         self.state.engine_status = Some(bridge.status());
         self.state.chat = Some(bridge.chat_snapshot());
         self.bridge = Some(bridge);
-        self
     }
 
     /// Builds the desktop app for production or smoke-test startup. When
@@ -230,20 +254,77 @@ impl DesktopApp {
         app.with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
 
-    /// Builds the desktop app in either owned-ephemeral or attached-shared gateway mode.
+    /// Builds the desktop app for `mode`. A one-frame smoke test starts no engine in any mode.
     pub fn build_for_mode(
         ctx: &egui::Context,
         fonts: Option<egui::FontDefinitions>,
         home: &Path,
-        attach_gateway: bool,
+        mode: GatewayMode,
         exit_after_first_frame: bool,
     ) -> Self {
-        if attach_gateway {
-            let provider = Arc::new(crate::engine::LocalSocketProvider::new(home.to_path_buf()));
-            Self::build_attached(ctx, fonts, home, provider, exit_after_first_frame)
-        } else {
-            Self::build(ctx, fonts, home, exit_after_first_frame)
+        match mode {
+            GatewayMode::Private => Self::build(ctx, fonts, home, exit_after_first_frame),
+            GatewayMode::AttachOnly => {
+                let provider =
+                    Arc::new(crate::engine::LocalSocketProvider::new(home.to_path_buf()));
+                Self::build_attached(ctx, fonts, home, provider, exit_after_first_frame)
+            }
+            GatewayMode::Shared if exit_after_first_frame => Self::build(ctx, fonts, home, true),
+            GatewayMode::Shared => {
+                Self::build_shared_from(ctx, fonts, home, crate::engine::Config::discover(home))
+            }
         }
+    }
+
+    /// Starts the profile's shared gateway off-paint with the engine in `config`, then attaches
+    /// to it; if it cannot start, runs that engine privately and says turns stop on close.
+    pub fn build_shared_from(
+        ctx: &egui::Context,
+        fonts: Option<egui::FontDefinitions>,
+        home: &Path,
+        config: Result<crate::engine::Config, String>,
+    ) -> Self {
+        let mut app = Self::build_from(ctx, fonts, None, false)
+            .with_onboarding(crate::onboarding::detect_initial_onboarding(home));
+        let config = match config {
+            Ok(config) => config,
+            Err(reason) => return app.with_bridge(bridge::Bridge::stopped(reason)),
+        };
+        let wake = app.wake.clone().expect("build_from sets the wake");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = crate::engine::ensure(&config);
+            let _ = tx.send((outcome, config));
+            wake();
+        });
+        app.pending_start = Some(rx);
+        app.state.engine_status = Some(bridge::Status::Starting);
+        app
+    }
+
+    /// Takes the start-up thread's answer, once, and starts the bridge it calls for.
+    fn poll_start(&mut self) {
+        let Some(Ok((outcome, config))) = self.pending_start.as_ref().map(mpsc::Receiver::try_recv)
+        else {
+            return;
+        };
+        self.pending_start = None;
+        let wake = self.wake.clone().expect("build_from sets the wake");
+        let (bridge, note) = match outcome {
+            Ok(()) => {
+                let provider = crate::engine::EnsuringProvider::for_profile(config);
+                let bridge = bridge::Bridge::attach_shared(Arc::new(provider), wake);
+                (bridge, SHARED_NOTE.to_owned())
+            }
+            Err(reason) => (
+                bridge::Bridge::start_from(Ok(config), wake),
+                format!(
+                    "Turns stop when this window closes: the shared gateway did not start ({reason})."
+                ),
+            ),
+        };
+        self.state.engine_note = Some(note);
+        self.set_bridge(bridge);
     }
 
     /// Builds the desktop app attached to an existing shared persistent gateway without
@@ -262,6 +343,7 @@ impl DesktopApp {
         if exit_after_first_frame {
             return app;
         }
+        app.state.engine_note = Some(SHARED_NOTE.to_owned());
         app.with_bridge(bridge::Bridge::attach_shared(provider, wake))
             .with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
@@ -665,6 +747,7 @@ fn parse_proposal_detail_response(val: serde_json::Value) -> Result<ProposalDeta
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let closing = ui.input(|input| input.viewport().close_requested());
+        self.poll_start();
         self.sync_from_bridge(closing);
         ui::show(ui, &mut self.state);
         self.dispatch_actions();

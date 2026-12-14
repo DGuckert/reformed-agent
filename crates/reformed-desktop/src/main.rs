@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use reformed_desktop::app::{self, DesktopApp};
+use reformed_desktop::app::{self, DesktopApp, GatewayMode};
 use reformed_desktop::{fonts, instance, ui};
 
 #[derive(Parser)]
@@ -12,14 +12,22 @@ struct Cli {
     /// Draw one frame, report the graphics back end on stderr, then exit.
     #[arg(long, hide = true)]
     exit_after_first_frame: bool,
-    /// Attach to an already-running persistent local gateway for this home instead of
-    /// spawning an owned child gateway. Closing the window leaves the shared gateway running.
-    #[arg(long)]
+    /// Attach only to a shared gateway that is already running for this home; never start one.
+    #[arg(long, conflicts_with = "private_engine")]
     attach_gateway: bool,
+    /// Use a private engine that stops when the window closes, instead of the profile's shared
+    /// gateway (which the app otherwise starts when none is running, and leaves running).
+    #[arg(long)]
+    private_engine: bool,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let mode = match (cli.attach_gateway, cli.private_engine) {
+        (true, _) => GatewayMode::AttachOnly,
+        (_, true) => GatewayMode::Private,
+        _ => GatewayMode::Shared,
+    };
     // The agent's own selection, before the lock below can create the default
     // home; the app's gateways inherit the result.
     match hermes_config::select_home_at_start() {
@@ -49,7 +57,7 @@ fn main() -> ExitCode {
                 &creation.egui_ctx,
                 fonts,
                 &home,
-                cli.attach_gateway,
+                mode,
                 cli.exit_after_first_frame,
             );
             Ok(Box::new(app))

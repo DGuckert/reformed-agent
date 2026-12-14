@@ -40,6 +40,25 @@ fn main() {
         }
         "parent" => return parent(&args[1..]),
         "wrong-version" => std::fs::write(value(2), "started").unwrap(),
+        // `gateway ensure`: exits 0 only when asked exactly what the app asks.
+        "ensure-ready" => {
+            let asked = ["gateway", "ensure", "--json", "--timeout", "30"];
+            std::process::exit(if args[1..] == asked { 0 } else { 9 })
+        }
+        "ensure-refused" => {
+            println!(
+                r#"{{"detail":"no pipe","reason_code":"runtime_exited","state":"inaccessible"}}"#
+            );
+            std::process::exit(7)
+        }
+        "ensure-state" => {
+            println!(r#"{{"detail":null,"reason_code":null,"state":"starting"}}"#);
+            std::process::exit(5)
+        }
+        "ensure-garbled" => {
+            println!("not a verdict");
+            std::process::exit(1)
+        }
         _ => {}
     }
     let mut input = std::io::stdin().lock();
