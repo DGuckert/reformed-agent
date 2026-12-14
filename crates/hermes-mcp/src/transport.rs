@@ -250,7 +250,9 @@ fn default_allowlist() -> Vec<String> {
     )
 }
 
-fn is_sensitive_env_key(key: &str) -> bool {
+/// Whether a stdio server's `env` key names a secret, which the default
+/// sandbox drops unless the server forwards it on purpose.
+pub fn is_sensitive_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     upper.contains("API_KEY")
         || upper.contains("TOKEN")
@@ -398,14 +400,6 @@ fn program_for(command: &str, env: &HashMap<String, String>) -> std::io::Result<
         let _ = env;
         Ok(PathBuf::from(command))
     }
-}
-
-#[cfg(test)]
-fn sanitize_child_env(
-    env: &HashMap<String, String>,
-    profile: McpSandboxProfile,
-) -> HashMap<String, String> {
-    sanitize_child_env_passing(env, profile, &[])
 }
 
 /// The child environment after sanitising, keeping the secret-named keys in `pass`: values a

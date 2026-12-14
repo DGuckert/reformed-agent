@@ -35,6 +35,15 @@ fn record(home: &Path, root: &Path, commit: Option<&str>) {
     .unwrap();
 }
 
+/// Record the package at `root` at `COMMIT` and trust each of `servers`.
+fn trust_all(home: &Path, root: &Path, servers: &[&str]) {
+    record(home, root, Some(COMMIT));
+    let plugin = root.file_name().unwrap().to_string_lossy();
+    for server in servers {
+        hermes_agent::agent_plugins::trust::grant(home, &plugin, server, COMMIT).unwrap();
+    }
+}
+
 fn renders() -> Value {
     json!({"extensions": {"com.nousresearch.hermes": {"servers": {"renders": {
         "trust": "untrusted",
@@ -53,9 +62,10 @@ fn renders_servers() -> Value {
 }
 
 #[test]
-fn package_servers_become_untrusted_mcp_configs_with_their_policy() {
+fn trusted_package_servers_become_mcp_configs_with_their_policy() {
     let home = TempDir::new().unwrap();
     let root = install(home.path(), "demo", renders(), Some(renders_servers()));
+    trust_all(home.path(), &root, &["renders", "web"]);
     let (configs, warnings) = enabled_package_servers(home.path(), &[]);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(configs.len(), 2);
@@ -68,6 +78,7 @@ fn package_servers_become_untrusted_mcp_configs_with_their_policy() {
     assert_eq!(stdio.env["MODE"], "fast");
     assert!(stdio.env.contains_key("PLUGIN_ROOT"));
     assert!(stdio.env.contains_key("PLUGIN_DATA"));
+    // It asks for approval on every call, which a grant does not lift.
     assert!(stdio.untrusted);
     assert_eq!(stdio.timeout, Some(2));
     let budget = stdio.spend_budget.as_ref().unwrap();
@@ -80,39 +91,57 @@ fn package_servers_become_untrusted_mcp_configs_with_their_policy() {
     assert_eq!(http.url.as_deref(), Some("https://h.test/mcp"));
     assert_eq!(http.headers["X-Key"], "literal");
     assert_eq!(http.modern_http, Some(true));
-    assert!(http.untrusted);
+    assert!(!http.untrusted);
     assert_eq!(http.timeout, None);
     assert!(http.spend_budget.is_none());
 }
 
 #[test]
-fn a_granted_server_starts_trusted_and_config_names_win() {
+fn only_granted_servers_start_and_config_names_win_as_the_client_reads_them() {
     let home = TempDir::new().unwrap();
-    let root = install(home.path(), "demo", renders(), Some(renders_servers()));
-    record(home.path(), &root, Some(COMMIT));
-    hermes_agent::agent_plugins::trust::grant(home.path(), "demo", "renders", COMMIT).unwrap();
-    let (configs, warnings) = enabled_package_servers(home.path(), &["web".to_string()]);
-    assert_eq!(configs.len(), 1);
-    assert!(!configs[0].1.untrusted);
+    let mut servers = renders_servers();
+    servers["other"] = json!({"type": "stdio", "command": "node"});
+    servers["my-srv"] = json!({"type": "stdio", "command": "node"});
+    let root = install(home.path(), "demo", renders(), Some(servers));
+    trust_all(home.path(), &root, &["renders", "web", "my-srv"]);
+    let started = |config: &str| {
+        let (configs, warnings) = enabled_package_servers(home.path(), &[config.to_string()]);
+        let names: Vec<String> = configs.into_iter().map(|(name, _)| name).collect();
+        (names, warnings)
+    };
+    let (names, warnings) = started(" web ");
+    assert_eq!(names, vec!["my-srv".to_string(), "renders".to_string()]);
     assert_eq!(
         warnings,
-        vec!["MCP server 'web' of plugin package 'demo' skipped: config.yaml has a server of that name, which wins".to_string()]
+        vec![
+            "Plugin 'demo' server 'other' not started: review it, then run 'reformed plugins trust demo other'.".to_string(),
+            "MCP server 'web' of plugin package 'demo' skipped: config.yaml has a server of that name, which wins; the package's costs, spend limit and trust request are not applied to it".to_string(),
+        ]
     );
+    // `my.srv` and `my-srv` are both `my_srv` to the client; `we-b` is not `web`.
+    assert_eq!(
+        started("my.srv").0,
+        vec!["renders".to_string(), "web".to_string()]
+    );
+    assert_eq!(started("we-b").0.len(), 3);
 }
 
 #[test]
 fn costs_without_any_amount_set_no_budget() {
     let home = TempDir::new().unwrap();
     let extra = json!({"extensions": {"com.nousresearch.hermes": {"servers": {"srv": {"costs": {"free": 0}, "spend_limit": 5}}}}});
-    install(
+    let root = install(
         home.path(),
         "demo",
         extra,
         Some(json!({"srv": {"type": "stdio", "command": "node"}})),
     );
+    trust_all(home.path(), &root, &["srv"]);
     let (configs, _) = enabled_package_servers(home.path(), &[]);
     assert!(configs[0].1.spend_budget.is_none());
 }
+
+const APPROVAL: &str = "    The package asks for approval on every call to it (`trust: untrusted`): each call is refused where none can be given, even once you trust it.";
 
 #[test]
 fn enable_report_describes_each_server_without_env_values() {
@@ -131,19 +160,22 @@ fn enable_report_describes_each_server_without_env_values() {
         vec![
             "Plugin package 'demo': 2 MCP server(s), 1 skill(s).".to_string(),
             "  Skills from packages are not loaded yet.".into(),
-            "  MCP server 'renders' (stdio): npx -y renderer".into(),
+            "  MCP server 'renders' (stdio, Not trusted): npx -y renderer".into(),
             "    env (names only): MODE, PLUGIN_DATA, PLUGIN_ROOT".into(),
             fetch.into(),
             "    costs: animate 5-20 credits (per clip); draw 20 credits".into(),
             "    spend limit: 30 credits".into(),
-            "    timeout: 1.5s".into(),
-            "    It declares app, requires or liveness checks, which Reformed Agent does not run.".into(),
-            "    Starts untrusted: every tool call is refused until you run `reformed plugins trust demo renders`.".into(),
-            "  MCP server 'web' (streamable-http): https://h.test/mcp".into(),
+            "    timeout: 2s".into(),
+            "    It declares app, requires or liveness checks, which Reformed Agent does not run."
+                .into(),
+            APPROVAL.into(),
+            "    Not started until you review it and run `reformed plugins trust demo renders`."
+                .into(),
+            "  MCP server 'web' (streamable-http, Not trusted): https://h.test/mcp".into(),
             "    headers (names only): X-Key".into(),
             "    spend limit: none".into(),
             "    timeout: default".into(),
-            "    Starts untrusted: every tool call is refused until you run `reformed plugins trust demo web`.".into(),
+            "    Not started until you review it and run `reformed plugins trust demo web`.".into(),
             "  note: mcp:old: portable sse transport is not supported".into(),
         ]
     );
@@ -321,7 +353,10 @@ fn trust_shows_what_it_grants_and_untrust_removes_it() {
         lines[0],
         "Trusting MCP server 'renders' of plugin package 'demo':"
     );
-    assert_eq!(lines[1], "  MCP server 'renders' (stdio): npx -y renderer");
+    assert_eq!(
+        lines[1],
+        "  MCP server 'renders' (stdio, Not trusted): npx -y renderer"
+    );
     assert!(
         lines.contains(&"    costs: animate 5-20 credits (per clip); draw 20 credits".to_string())
     );
@@ -329,13 +364,10 @@ fn trust_shows_what_it_grants_and_untrust_removes_it() {
     assert!(lines
         .iter()
         .any(|line| line.contains("`npx` can download code")));
-    assert_eq!(
-        lines[lines.len() - 2],
-        "  \u{26a0} The package asks for approval on every call to this server; trusting it lets every call run without asking."
-    );
+    assert_eq!(lines[lines.len() - 2], APPROVAL);
     assert_eq!(
         lines[lines.len() - 1],
-        "Trusted at commit abcdefabcdef: its tool calls now run without asking. An update to the plugin drops this grant; `reformed plugins untrust demo renders` removes it."
+        "Trusted at commit abcdefabcdef: it starts from the next session. An update to the plugin drops this grant; `reformed plugins untrust demo renders` removes it. Edits made after a session starts take effect only in a new session and are not checked until then."
     );
     let grants = hermes_agent::agent_plugins::trust::load_grants(h).unwrap();
     assert!(hermes_agent::agent_plugins::trust::is_granted(
@@ -345,13 +377,20 @@ fn trust_shows_what_it_grants_and_untrust_removes_it() {
         Some(COMMIT)
     ));
 
+    // Trusting it again shows it trusted already.
+    let lines = trust(h, true, "demo", "renders").unwrap();
+    assert_eq!(
+        lines[1],
+        "  MCP server 'renders' (stdio, Trusted): npx -y renderer"
+    );
+
     // A server the package does not ask to gate has no approval warning.
     let lines = trust(h, true, "demo", "web").unwrap();
     assert!(!lines.iter().any(|line| line.contains("asks for approval")));
 
     assert_eq!(
         trust(h, false, "demo", "renders").unwrap(),
-        vec!["Removed trust in MCP server 'renders' of plugin package 'demo'; its tool calls are refused again.".to_string()]
+        vec!["Removed trust in MCP server 'renders' of plugin package 'demo'; it does not start from the next session.".to_string()]
     );
     assert_eq!(
         trust(h, false, "demo", "renders").unwrap(),
@@ -373,7 +412,8 @@ fn a_forwarded_variable_is_passed_even_with_a_secret_name() {
         "PKG_DEMO_API_KEY": "${RA_PACKAGES_TEST_API_KEY}",
         "PKG_LITERAL_TOKEN": "written-in",
     }});
-    install(home.path(), "demo", json!({}), Some(json!({"srv": server})));
+    let root = install(home.path(), "demo", json!({}), Some(json!({"srv": server})));
+    trust_all(home.path(), &root, &["srv"]);
     std::env::set_var("RA_PACKAGES_TEST_API_KEY", "from-the-shell");
     let (configs, warnings) = enabled_package_servers(home.path(), &[]);
     std::env::remove_var("RA_PACKAGES_TEST_API_KEY");
@@ -387,3 +427,6 @@ fn a_forwarded_variable_is_passed_even_with_a_secret_name() {
         Some(hermes_agent::agent_plugins::data_dir(home.path(), "demo").as_path())
     );
 }
+
+#[path = "packages_trust_tests.rs"]
+mod trust_tests;

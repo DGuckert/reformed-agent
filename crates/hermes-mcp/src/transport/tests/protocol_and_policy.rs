@@ -279,7 +279,7 @@ fn test_sanitize_child_env_balanced_removes_secrets() {
     env.insert("PATH".to_string(), "/usr/bin".to_string());
     env.insert("OPENAI_API_KEY".to_string(), "secret".to_string());
     env.insert("CUSTOM_FLAG".to_string(), "1".to_string());
-    let sanitized = sanitize_child_env(&env, McpSandboxProfile::Balanced);
+    let sanitized = sanitize_child_env_passing(&env, McpSandboxProfile::Balanced, &[]);
     assert!(sanitized.contains_key("PATH"));
     assert!(sanitized.contains_key("CUSTOM_FLAG"));
     assert!(!sanitized.contains_key("OPENAI_API_KEY"));
@@ -292,7 +292,7 @@ fn test_sanitize_child_env_strict_allows_whitelist_only() {
     env.insert("HOME".to_string(), "/tmp".to_string());
     env.insert("CUSTOM_FLAG".to_string(), "1".to_string());
     env.insert("MCP_ENDPOINT".to_string(), "x".to_string());
-    let sanitized = sanitize_child_env(&env, McpSandboxProfile::Strict);
+    let sanitized = sanitize_child_env_passing(&env, McpSandboxProfile::Strict, &[]);
     assert!(sanitized.contains_key("PATH"));
     assert!(sanitized.contains_key("HOME"));
     assert!(sanitized.contains_key("MCP_ENDPOINT"));
@@ -306,7 +306,10 @@ fn relaxed_child_environment_preserves_fixture_values() {
         ("MCP_REGION".to_string(), "fixture".to_string()),
         ("CUSTOM_FLAG".to_string(), "1".to_string()),
     ]);
-    assert_eq!(sanitize_child_env(&env, McpSandboxProfile::Relaxed), env);
+    assert_eq!(
+        sanitize_child_env_passing(&env, McpSandboxProfile::Relaxed, &[]),
+        env
+    );
 }
 
 #[test]

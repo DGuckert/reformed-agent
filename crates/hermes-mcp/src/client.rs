@@ -99,7 +99,9 @@ pub type LlmCallback = Arc<
 >;
 
 const DEFAULT_MCP_CALL_TIMEOUT_SECS: u64 = 300;
-const MAX_MCP_CALL_TIMEOUT_SECS: u64 = 900;
+/// Longest wait for a `tools/call` reply, whatever a server or the
+/// environment asks for.
+pub const MAX_MCP_CALL_TIMEOUT_SECS: u64 = 900;
 const DEFAULT_MCP_KEEPALIVE_INTERVAL_SECS: u64 = 180;
 const MIN_MCP_KEEPALIVE_INTERVAL_SECS: u64 = 5;
 const MCP_KEEPALIVE_PROBE_TIMEOUT_SECS: u64 = 30;

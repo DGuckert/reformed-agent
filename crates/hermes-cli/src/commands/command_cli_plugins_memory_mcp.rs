@@ -184,9 +184,9 @@ async fn handle_cli_plugins_with_registry(
                         }
                     };
 
-                // Verify plugin.yaml exists
+                // Verify plugin.yaml, or a portable package's plugin.json, exists
                 let manifest_path = staged.dir.join("plugin.yaml");
-                if !manifest_path.exists() {
+                if !manifest_path.exists() && !agent_plugins::is_package(&staged.dir) {
                     println!("  ✗ No plugin.yaml found in cloned repository.");
                     return Ok(());
                 }
@@ -230,7 +230,7 @@ async fn handle_cli_plugins_with_registry(
                 };
 
                 let manifest_path = staged.dir.join("plugin.yaml");
-                if !manifest_path.exists() {
+                if !manifest_path.exists() && !agent_plugins::is_package(&staged.dir) {
                     println!("  ✗ No plugin.yaml found in cloned repository.");
                     return Ok(());
                 }
@@ -452,7 +452,9 @@ async fn handle_cli_plugins_with_registry(
                         }
                     }
                     let manifest = path.join("plugin.yaml");
-                    if hermes_agent::plugin_provenance::plain_file(&manifest) {
+                    if hermes_agent::plugin_provenance::plain_file(&manifest)
+                        || agent_plugins::is_package(&path)
+                    {
                         checked += 1;
                         // Commands that follow name the plugin as its manifest does.
                         let name = listed(&path)
@@ -523,8 +525,10 @@ async fn handle_cli_plugins_with_registry(
                                 continue;
                             }
                         };
-                        if !staged.dir.join("plugin.yaml").is_file() {
-                            fail("the fetched tree has no plugin.yaml".into());
+                        if !staged.dir.join("plugin.yaml").is_file()
+                            && !agent_plugins::is_package(&staged.dir)
+                        {
+                            fail("the fetched tree has no plugin.yaml or plugin.json".into());
                             continue;
                         }
                         let (warnings, hard_block) = inspect_plugin_install(&staged.dir);
@@ -693,7 +697,7 @@ async fn handle_cli_plugins_with_registry(
         Some(other) => {
             println!("Plugins action '{}' is not recognized.", shown(other));
             println!(
-                "Available: list, install, remove, enable, disable, update, inspect, record, verify"
+                "Available: list, install, remove, enable, disable, update, inspect, record, verify, trust, untrust"
             );
         }
     }
@@ -710,7 +714,11 @@ async fn finalize_staged_plugin_install(
     strict_manifest_read: bool,
 ) -> Result<(), hermes_core::AgentError> {
     let manifest_path = staged.dir.join("plugin.yaml");
-    let manifest_content = if strict_manifest_read {
+    // A portable package has plugin.json and no plugin.yaml.
+    let portable = !manifest_path.exists();
+    let manifest_content = if portable {
+        std::fs::read_to_string(staged.dir.join("plugin.json")).unwrap_or_default()
+    } else if strict_manifest_read {
         tokio::fs::read_to_string(&manifest_path)
             .await
             .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?
@@ -719,8 +727,11 @@ async fn finalize_staged_plugin_install(
             .await
             .unwrap_or_default()
     };
-    let manifest: serde_json::Value =
-        serde_yaml::from_str(&manifest_content).unwrap_or(serde_json::json!({}));
+    let manifest: serde_json::Value = if portable {
+        serde_json::from_str(&manifest_content).unwrap_or(serde_json::json!({}))
+    } else {
+        serde_yaml::from_str(&manifest_content).unwrap_or(serde_json::json!({}))
+    };
 
     let p_name = manifest
         .get("name")
@@ -741,6 +752,11 @@ async fn finalize_staged_plugin_install(
 
     let commit = staged_commit(&staged.dir).await.ok();
     place_plugin(staged, target)?;
+    if portable {
+        // Left disabled, as upstream leaves a package, until the user enables it.
+        hermes_agent::plugin_provenance::disable(target)
+            .map_err(|e| hermes_core::AgentError::Io(format!("Failed to disable plugin: {e}")))?;
+    }
     println!("  ✓ Plugin installed successfully!");
     println!("    Name:        {}", shown(p_name));
     println!("    Version:     {}", shown(p_version));
@@ -754,6 +770,15 @@ async fn finalize_staged_plugin_install(
         commit.as_deref(),
         git_ref,
     );
+    if portable {
+        for line in enabled_package_report(&hermes_config::hermes_home(), target) {
+            println!("{line}");
+        }
+        println!(
+            "  Installed disabled. Enable with: reformed plugins enable {}",
+            shown(repo_name)
+        );
+    }
     Ok(())
 }
 

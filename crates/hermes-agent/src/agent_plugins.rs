@@ -4,8 +4,10 @@
 //! server-entry rules, the Hermes extension at
 //! `extensions."com.nousresearch.hermes".servers.<name>` and the
 //! `PLUGIN_ROOT`/`PLUGIN_DATA` placeholders. Nothing here runs package code:
-//! [`load_package`] validates and describes, [`load::enabled_servers`] picks
-//! what may start and [`trust`] keeps the user's grants.
+//! [`load()`] validates and describes, [`load::enabled_servers`] picks what
+//! may start and [`trust`] keeps the user's grants. A package is checked
+//! against its record when a session starts; an edit after that takes effect
+//! only in a new session and is not checked until then.
 //!
 //! A bad server entry is skipped at its own boundary with a diagnostic; a
 //! fault that makes the whole package unsafe to read fails it.
@@ -15,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::plugin_provenance::{fingerprint, plain_dir, plain_file, present};
+use crate::plugin_provenance::{fingerprint, plain_dir, plain_file, present, LITTER};
 
 pub mod load;
 mod policy;
@@ -83,11 +85,21 @@ impl Transport {
         match self {
             Transport::Stdio { command, args, .. } => std::iter::once(command)
                 .chain(args)
-                .cloned()
+                .map(|arg| quoted(arg.as_str()))
                 .collect::<Vec<_>>()
                 .join(" "),
             Transport::StreamableHttp { url, .. } => url.clone(),
         }
+    }
+}
+
+/// `arg` in double quotes, with each `"` escaped, when it is empty or holds
+/// whitespace or a quote, so the boundaries between arguments stay visible.
+fn quoted(arg: &str) -> String {
+    if arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    } else {
+        arg.to_string()
     }
 }
 
@@ -112,6 +124,8 @@ pub struct Package {
     pub servers: Vec<PackageServer>,
     pub skill_count: usize,
     pub diagnostics: Vec<Diagnostic>,
+    /// The folder's fingerprint, taken before any of its files was read.
+    pub fingerprint: String,
 }
 
 /// Whether `folder` holds a portable package: a `plugin.json` is there.
@@ -145,17 +159,15 @@ pub fn data_dir(hermes_home: &Path, key: &str) -> PathBuf {
 /// Validate the package in `root` and describe its servers. `data_root` is
 /// what `PLUGIN_DATA` names; nothing is created. The error says why the
 /// whole package is refused.
-pub fn load_package(root: &Path, data_root: &Path) -> Result<Package, String> {
-    load(root, data_root)
-}
-
-fn load(root: &Path, data_root: &Path) -> Result<Package, String> {
+pub fn load(root: &Path, data_root: &Path) -> Result<Package, String> {
     if !plain_dir(root) {
         return Err("the plugin folder must be a folder, not a link".into());
     }
-    // Refuses a link or junction anywhere in the folder.
-    fingerprint(root).map_err(|e| format!("the plugin folder cannot be read safely: {e}"))?;
-    let root = std::path::absolute(root).unwrap_or_default();
+    // Taken first, so the files validated below are the ones the provenance
+    // check compares. Refuses a link or junction anywhere in the folder.
+    let fingerprint =
+        fingerprint(root).map_err(|e| format!("the plugin folder cannot be read safely: {e}"))?;
+    let root = std::path::absolute(root).map_err(|e| e.to_string())?;
     let mut diagnostics = Vec::new();
     let manifest = read_json(&root.join("plugin.json"), "plugin.json")?;
     let (name, version, description, hermes) = validate_manifest(manifest, &mut diagnostics)?;
@@ -170,7 +182,8 @@ fn load(root: &Path, data_root: &Path) -> Result<Package, String> {
                     Transport::StreamableHttp { .. } => None,
                 };
                 servers.push(PackageServer {
-                    name: server.clone(),
+                    // Trimmed, as config.yaml server names are.
+                    name: server.trim().to_string(),
                     transport,
                     policy: policies.remove(server).unwrap_or_default(),
                     fetches_code_at_run_time,
@@ -192,6 +205,7 @@ fn load(root: &Path, data_root: &Path) -> Result<Package, String> {
         servers,
         skill_count,
         diagnostics,
+        fingerprint,
     })
 }
 
@@ -201,11 +215,12 @@ fn read_json(path: &Path, label: &str) -> Result<Map<String, Value>, String> {
             "{label} must be a regular file in the plugin folder"
         ));
     }
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("{label} is not valid readable JSON: {e}"))?;
-    if text.len() > MAX_JSON_BYTES {
+    let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+    if size > MAX_JSON_BYTES as u64 {
         return Err(format!("{label} is larger than {MAX_JSON_BYTES} bytes"));
     }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("{label} is not valid readable JSON: {e}"))?;
     match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
         Ok(Value::Object(map)) => Ok(map),
         Ok(_) => Err(format!("{label} must contain a JSON object")),
@@ -354,7 +369,7 @@ fn read_mcp(root: &Path, diagnostics: &mut Vec<Diagnostic>) -> Map<String, Value
 fn translate(name: &str, entry: &Value, root: &Path, data: &Path) -> Result<Transport, String> {
     let entry = entry
         .as_object()
-        .filter(|_| !name.is_empty())
+        .filter(|_| !name.trim().is_empty())
         .ok_or("invalid server entry")?;
     match entry.get("type").and_then(Value::as_str) {
         Some("stdio") => translate_stdio(entry, root, data),
@@ -394,7 +409,9 @@ fn translate_stdio(
         .filter(|command| !command.is_empty() && !command.contains('\0'))
         .ok_or("command must be a non-empty executable token")?;
     let command = if let Some(relative) = command.strip_prefix("./") {
-        scoped(root, relative)?.to_string_lossy().into_owned()
+        fingerprinted(scoped(root, relative)?, root)?
+            .to_string_lossy()
+            .into_owned()
     } else if command.chars().any(char::is_whitespace) {
         return Err("command must contain one executable token".into());
     } else if command.contains(['/', '\\']) || command == "." || command == ".." {
@@ -461,7 +478,12 @@ fn scoped_cwd(value: &str, root: &Path, data: &Path) -> Result<PathBuf, String> 
     } else {
         return Err("cwd must start with ./, ${PLUGIN_ROOT} or ${PLUGIN_DATA}".into());
     };
-    scoped(base, rest)
+    let path = scoped(base, rest)?;
+    if base == root {
+        fingerprinted(path, root)
+    } else {
+        Ok(path)
+    }
 }
 
 fn string_map(value: Option<&Value>) -> Option<BTreeMap<String, String>> {
@@ -484,11 +506,13 @@ fn expand(value: &str, root: &Path, data: &Path) -> String {
 
 /// `relative` under `root`, refused when it would leave it.
 fn scoped(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let escapes = || "path escapes its resolved root".to_string();
     let mut path = root.to_path_buf();
     let mut depth = 0usize;
     for part in Path::new(relative).components() {
         match part {
-            Component::Normal(part) => {
+            // A part with a drive (`C:x`) would replace the path on Windows.
+            Component::Normal(part) if !part.to_string_lossy().contains(':') => {
                 path.push(part);
                 depth += 1;
             }
@@ -497,10 +521,35 @@ fn scoped(root: &Path, relative: &str) -> Result<PathBuf, String> {
                 path.pop();
                 depth -= 1;
             }
-            _ => return Err("path escapes its resolved root".into()),
+            _ => return Err(escapes()),
         }
     }
-    Ok(path)
+    path.starts_with(root).then_some(path).ok_or_else(escapes)
+}
+
+/// `path`, inside `root`, unless the plugin's fingerprint leaves out what it
+/// names: git's own files (`.git`, in any letter case), the `.disabled`
+/// marker or the litter the fingerprint skips.
+fn fingerprinted(path: PathBuf, root: &Path) -> Result<PathBuf, String> {
+    let parts: Vec<String> = path
+        .strip_prefix(root)
+        .unwrap_or(&path)
+        .iter()
+        .map(|part| part.to_string_lossy().to_lowercase())
+        .collect();
+    let skipped = parts
+        .first()
+        .is_some_and(|first| first == ".git" || (first == ".disabled" && parts.len() == 1))
+        || parts.last().is_some_and(|last| {
+            LITTER
+                .iter()
+                .any(|litter| litter.eq_ignore_ascii_case(last))
+        });
+    if skipped {
+        Err("path names a file the plugin's fingerprint does not cover".into())
+    } else {
+        Ok(path)
+    }
 }
 
 fn translate_remote(entry: &Map<String, Value>) -> Result<Transport, String> {

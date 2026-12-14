@@ -72,6 +72,11 @@ case "$1" in
                 printf 'name: Mock fixture\n' > "$target/plugin.yaml"
                 printf 'eval(x)\n' > "$target/tool.py"
                 ;;
+            # A portable package: plugin.json and mcp.json, no plugin.yaml.
+            *-package)
+                printf '{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "mock-package", "version": "1.0.0", "description": "Offline package"}\n' > "$target/plugin.json"
+                printf '{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"srv": {"type": "stdio", "command": "node"}}}\n' > "$target/mcp.json"
+                ;;
             *) printf 'name: Mock fixture\nversion: "4.5.6"\ndescription: Offline clone\n' > "$target/plugin.yaml" ;;
         esac
         [ -z "$planted" ] || printf 'name: Planted\n' > "$target/plugin.yaml"

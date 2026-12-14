@@ -29,6 +29,7 @@ pub use account::{account, Accounted};
 pub use advice::{advice, shown};
 #[cfg(test)]
 use files::head_commit;
+pub(crate) use files::LITTER;
 pub use files::{disable, fingerprint, plain_dir, plain_file, present, read_text};
 pub use source::canonical_source;
 use source::plain_absolute;
@@ -206,6 +207,17 @@ pub fn load(hermes_dir: &Path) -> LoadedRecord {
 
 /// Check one plugin folder, whose manifest calls it `name`, against the record.
 pub fn check(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> Provenance {
+    check_hashed(record, plugin_dir, name, || fingerprint(plugin_dir).ok())
+}
+
+/// [`check`] with the folder's fingerprint taken by `found` (`None` when it
+/// could not be), so a caller that already hashed the folder need not again.
+pub fn check_hashed(
+    record: &LoadedRecord,
+    plugin_dir: &Path,
+    name: &str,
+    found: impl FnOnce() -> Option<String>,
+) -> Provenance {
     let record = match record {
         Ok(record) => record,
         Err(reason) => {
@@ -229,7 +241,7 @@ pub fn check(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> Provenance
         };
     };
     Provenance {
-        state: checked(entry, plugin_dir),
+        state: state_of(entry, found()),
         entry: Some(entry.clone()),
     }
 }
@@ -247,7 +259,11 @@ pub fn held_by_missing(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> 
 /// The state of the files in `folder` against `entry`. Files that cannot be
 /// read, and a link anywhere, count as changed.
 pub fn checked(entry: &ProvenanceEntry, folder: &Path) -> PluginState {
-    let matches = fingerprint(folder).is_ok_and(|found| found == entry.fingerprint);
+    state_of(entry, fingerprint(folder).ok())
+}
+
+fn state_of(entry: &ProvenanceEntry, found: Option<String>) -> PluginState {
+    let matches = found.is_some_and(|found| found == entry.fingerprint);
     match (entry.local, matches) {
         (false, true) => PluginState::Verified,
         (false, false) => PluginState::Changed,

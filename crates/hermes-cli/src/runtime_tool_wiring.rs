@@ -342,8 +342,9 @@ pub async fn connect_configured_mcp_servers(
             });
         servers = session_mcp_server_configs(&config.mcp_servers, records.as_ref());
     }
-    // Servers of enabled plugin packages; a config.yaml server of the same
-    // name wins.
+    // Trusted servers of enabled plugin packages; a config.yaml server of the
+    // same name wins. Each one left out is logged, an untrusted one with how
+    // to trust it.
     let config_names: Vec<String> = config
         .mcp_servers
         .iter()

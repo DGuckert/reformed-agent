@@ -11,13 +11,15 @@ use hermes_agent::agent_plugins::{
 
 /// The MCP servers of enabled packages, ready to connect after the
 /// config.yaml servers named in `config_names`, and the warnings to log.
-/// Each starts untrusted unless the user trusts it at the plugin's recorded
-/// commit.
+/// Only those the user trusts at the plugin's recorded commit start; names
+/// clash as the MCP client sanitises them.
 pub fn enabled_package_servers(
     hermes_home: &Path,
     config_names: &[String],
 ) -> (Vec<(String, hermes_mcp::McpServerConfig)>, Vec<String>) {
-    let (servers, warnings) = agent_plugins::load::enabled_servers(hermes_home, config_names);
+    let same_name = |name: &str| hermes_mcp::sanitize_mcp_name_component(name.trim());
+    let (servers, warnings) =
+        agent_plugins::load::enabled_servers(hermes_home, config_names, &same_name);
     let configs = servers
         .iter()
         .map(|enabled| (enabled.server.name.clone(), package_mcp_config(enabled)))
@@ -47,7 +49,9 @@ fn package_mcp_config(enabled: &EnabledServer) -> hermes_mcp::McpServerConfig {
             config
         }
     };
-    config.untrusted = !enabled.trusted;
+    // Trusted by the user; a package that asks for approval on every call
+    // (`trust: untrusted`) still gets it.
+    config.untrusted = server.policy.asks_approval;
     config.timeout = server.policy.timeout.map(|seconds| seconds.ceil() as u64);
     if server.policy.has_costs() {
         let costs = server
@@ -65,19 +69,40 @@ fn package_mcp_config(enabled: &EnabledServer) -> hermes_mcp::McpServerConfig {
     config
 }
 
-/// What a package server runs and may cost, indented under its heading.
-fn package_server_details(server: &PackageServer) -> Vec<String> {
+/// What a package server runs and may cost, indented under its heading,
+/// which says whether the user trusts it.
+fn package_server_details(server: &PackageServer, trusted: bool) -> Vec<String> {
     let mut lines = vec![format!(
-        "  MCP server '{}' ({}): {}",
+        "  MCP server '{}' ({}, {}): {}",
         shown(&server.name),
         server.transport.label(),
+        if trusted { "Trusted" } else { "Not trusted" },
         shown(&server.transport.target())
     )];
-    let (what, names) = match &server.transport {
-        PackageTransport::Stdio { env, .. } => ("env", env.keys()),
-        PackageTransport::StreamableHttp { headers, .. } => ("headers", headers.keys()),
+    let references: std::collections::BTreeMap<String, Vec<String>> =
+        agent_plugins::load::references(&server.transport)
+            .into_iter()
+            .collect();
+    let (what, names, env) = match &server.transport {
+        PackageTransport::Stdio { env, .. } => ("env", env.keys(), true),
+        PackageTransport::StreamableHttp { headers, .. } => ("headers", headers.keys(), false),
     };
-    let names: Vec<String> = names.map(|name| shown(name.as_str())).collect();
+    let names: Vec<String> = names
+        .map(|name| match references.get(name) {
+            Some(variables) => {
+                let variables: Vec<String> = variables
+                    .iter()
+                    .map(|variable| format!("${{{}}}", shown(variable)))
+                    .collect();
+                format!("{} <- {}", shown(name), variables.join(" "))
+            }
+            // The sandbox drops a secret-named key it is not forwarding.
+            None if env && hermes_mcp::transport::is_sensitive_env_key(name) => {
+                format!("{} (dropped at start)", shown(name))
+            }
+            None => shown(name),
+        })
+        .collect();
     if !names.is_empty() {
         lines.push(format!("    {what} (names only): {}", names.join(", ")));
     }
@@ -112,7 +137,15 @@ fn package_server_details(server: &PackageServer) -> Vec<String> {
         "    spend limit: none".to_string()
     });
     lines.push(match policy.timeout {
-        Some(seconds) => format!("    timeout: {seconds}s"),
+        Some(seconds) => {
+            let asked = seconds.ceil() as u64;
+            let used = asked.min(hermes_mcp::client::MAX_MCP_CALL_TIMEOUT_SECS);
+            if asked > used {
+                format!("    timeout: {used}s (the package asks for {seconds}s; {used}s is the most allowed)")
+            } else {
+                format!("    timeout: {used}s")
+            }
+        }
         None => "    timeout: default".to_string(),
     });
     if policy.declares_app {
@@ -121,7 +154,37 @@ fn package_server_details(server: &PackageServer) -> Vec<String> {
                 .to_string(),
         );
     }
+    if policy.asks_approval {
+        lines.push(
+            "    The package asks for approval on every call to it (`trust: untrusted`): each call is refused where none can be given, even once you trust it."
+                .to_string(),
+        );
+    }
     lines
+}
+
+/// Whether the user trusts a server of `package`, installed in `folder` (the
+/// plugins folder `key`), at the commit recorded for it.
+fn trusted_servers(
+    hermes_home: &Path,
+    folder: &Path,
+    key: &str,
+    package: &agent_plugins::Package,
+) -> impl Fn(&str) -> bool {
+    use hermes_agent::plugin_provenance::{self as provenance, PluginState};
+    let checked = provenance::check_hashed(
+        &provenance::load(hermes_home),
+        folder,
+        &package.name,
+        || Some(package.fingerprint.clone()),
+    );
+    let commit = checked
+        .entry
+        .and_then(|entry| entry.commit)
+        .filter(|_| checked.state == PluginState::Verified);
+    let grants = package_trust_store::load_grants(hermes_home).unwrap_or_default();
+    let key = key.to_string();
+    move |server: &str| package_trust_store::is_granted(&grants, &key, server, commit.as_deref())
 }
 
 /// What `reformed plugins enable` says about the package in `folder`, if it
@@ -135,7 +198,7 @@ fn enabled_package_report(hermes_home: &Path, folder: &Path) -> Vec<String> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let data = agent_plugins::data_dir(hermes_home, &key);
-    let package = match agent_plugins::load_package(folder, &data) {
+    let package = match agent_plugins::load(folder, &data) {
         Ok(package) => package,
         Err(why) => {
             return vec![format!(
@@ -159,13 +222,17 @@ fn enabled_package_report(hermes_home: &Path, folder: &Path) -> Vec<String> {
         ),
         "  Skills from packages are not loaded yet.".to_string(),
     ];
+    let trusted = trusted_servers(hermes_home, folder, &key, &package);
     for server in &package.servers {
-        lines.extend(package_server_details(server));
-        lines.push(format!(
-            "    Starts untrusted: every tool call is refused until you run `reformed plugins trust {} {}`.",
-            shown(&key),
-            shown(&server.name)
-        ));
+        let trusted = trusted(&server.name);
+        lines.extend(package_server_details(server, trusted));
+        if !trusted {
+            lines.push(format!(
+                "    Not started until you review it and run `reformed plugins trust {} {}`.",
+                shown(&key),
+                shown(&server.name)
+            ));
+        }
     }
     for note in &package.diagnostics {
         lines.push(format!(
@@ -209,7 +276,7 @@ fn package_surface_rows(
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let (name, version, description) =
-                match agent_plugins::load_package(path, &agent_plugins::data_dir(&home, &key)) {
+                match agent_plugins::load(path, &agent_plugins::data_dir(&home, &key)) {
                     Ok(package) => (package.name, package.version, package.description),
                     Err(why) => (key, String::new(), format!("not valid: {why}")),
                 };
@@ -225,6 +292,27 @@ fn package_surface_rows(
             }
         })
         .collect()
+}
+
+/// `reformed plugins <action> ...`: `trust|untrust <plugin> <server>` here,
+/// every other action in [`handle_cli_plugins`], which takes no server.
+pub async fn handle_cli_plugins_command(
+    action: Option<String>,
+    name: Option<String>,
+    server: Option<String>,
+    git_ref: Option<String>,
+    allow_untrusted_git_host: bool,
+    local: bool,
+) -> Result<(), hermes_core::AgentError> {
+    match action.as_deref() {
+        Some(verb @ ("trust" | "untrust")) => {
+            handle_cli_plugin_package_trust(verb == "trust", name, server)
+        }
+        _ if server.is_some() => Err(hermes_core::AgentError::Config(
+            "Only `reformed plugins trust|untrust <plugin> <server>` takes a server name.".into(),
+        )),
+        _ => handle_cli_plugins(action, name, git_ref, allow_untrusted_git_host, local).await,
+    }
 }
 
 /// `reformed plugins trust|untrust <plugin> <server>`.
@@ -252,11 +340,22 @@ fn package_trust_lines(
             "Usage: reformed plugins {verb} <plugin> <server>"
         )));
     };
+    // The folder's own name, which the loader matches grants against, even
+    // where the file system ignores letter case: an exact match first.
+    let plugins = hermes_home.join("plugins");
+    let plugin = std::fs::read_dir(&plugins)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|folder| folder.eq_ignore_ascii_case(&plugin))
+        .min_by_key(|folder| *folder != plugin)
+        .unwrap_or(plugin);
     let (p, s) = (shown(&plugin), shown(&server));
     if !grant {
         let removed = package_trust_store::revoke(hermes_home, &plugin, &server).map_err(refuse)?;
         return Ok(vec![if removed {
-            format!("Removed trust in MCP server '{s}' of plugin package '{p}'; its tool calls are refused again.")
+            format!("Removed trust in MCP server '{s}' of plugin package '{p}'; it does not start from the next session.")
         } else {
             format!("MCP server '{s}' of plugin package '{p}' was not trusted.")
         }]);
@@ -266,7 +365,7 @@ fn package_trust_lines(
         (parts.next(), parts.next()),
         (Some(std::path::Component::Normal(part)), None) if part == plugin.as_str()
     );
-    let folder = hermes_home.join("plugins").join(&plugin);
+    let folder = plugins.join(&plugin);
     if !single
         || !hermes_agent::plugin_provenance::plain_dir(&folder)
         || !agent_plugins::is_package(&folder)
@@ -278,14 +377,13 @@ fn package_trust_lines(
             "Plugin package '{p}' is disabled; run `reformed plugins enable {p}` first."
         )));
     }
-    let package =
-        agent_plugins::load_package(&folder, &agent_plugins::data_dir(hermes_home, &plugin))
-            .map_err(|why| {
-                refuse(format!(
-                    "Plugin package '{p}' is not valid: {}",
-                    shown(&why)
-                ))
-            })?;
+    let package = agent_plugins::load(&folder, &agent_plugins::data_dir(hermes_home, &plugin))
+        .map_err(|why| {
+            refuse(format!(
+                "Plugin package '{p}' is not valid: {}",
+                shown(&why)
+            ))
+        })?;
     let Some(found) = package
         .servers
         .iter()
@@ -296,7 +394,10 @@ fn package_trust_lines(
         )));
     };
     let record = hermes_agent::plugin_provenance::load(hermes_home);
-    let provenance = hermes_agent::plugin_provenance::check(&record, &folder, &package.name);
+    let provenance =
+        hermes_agent::plugin_provenance::check_hashed(&record, &folder, &package.name, || {
+            Some(package.fingerprint.clone())
+        });
     if provenance.state != hermes_agent::plugin_provenance::PluginState::Verified {
         return Err(refuse(format!(
             "Plugin package '{p}' cannot be trusted until it is verified: {}",
@@ -308,19 +409,15 @@ fn package_trust_lines(
             "Plugin package '{p}' has no recorded commit, so a grant could not be tied to the version you reviewed; reinstall it from its source."
         )));
     };
+    let grants = package_trust_store::load_grants(hermes_home).map_err(refuse)?;
+    let now = package_trust_store::is_granted(&grants, &plugin, &server, Some(commit.as_str()));
     let mut lines = vec![format!(
         "Trusting MCP server '{s}' of plugin package '{p}':"
     )];
-    lines.extend(package_server_details(found));
-    if found.policy.asks_approval {
-        lines.push(
-            "  \u{26a0} The package asks for approval on every call to this server; trusting it lets every call run without asking."
-                .to_string(),
-        );
-    }
+    lines.extend(package_server_details(found, now));
     package_trust_store::grant(hermes_home, &plugin, &server, &commit).map_err(refuse)?;
     lines.push(format!(
-        "Trusted at commit {}: its tool calls now run without asking. An update to the plugin drops this grant; `reformed plugins untrust {p} {s}` removes it.",
+        "Trusted at commit {}: it starts from the next session. An update to the plugin drops this grant; `reformed plugins untrust {p} {s}` removes it. Edits made after a session starts take effect only in a new session and are not checked until then.",
         &commit[..12]
     ));
     Ok(lines)

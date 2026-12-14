@@ -163,6 +163,16 @@ fn register_mcp_tools_in_registry(
             warn!("Skipping duplicate MCP tool '{registered_name}' on '{server_name}'");
             continue;
         }
+        // A tool of that name from anything else (another server whose name
+        // reads the same once sanitised) is kept, not overwritten.
+        let description = format!("MCP tool '{}' from server '{}'", tool.name, server_name);
+        if registry
+            .get_tool(&registered_name)
+            .is_some_and(|existing| existing.description != description)
+        {
+            warn!("Skipping MCP tool '{registered_name}' on '{server_name}': another server already registered that name");
+            continue;
+        }
 
         let mut schema = tool.clone();
         schema.name = registered_name.clone();
@@ -192,7 +202,7 @@ fn register_mcp_tools_in_registry(
             },
             Vec::new(),
             true,
-            format!("MCP tool '{}' from server '{}'", tool.name, server_name),
+            description,
             "mcp",
             None,
         );

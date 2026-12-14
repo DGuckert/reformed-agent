@@ -153,6 +153,7 @@ fn write_deny_protects_the_credential_stores_under_the_hermes_home() {
         "auth.json",
         "plugin-provenance.json",
         "plugin-provenance.json.lock",
+        "plugin-trust.json",
     ] {
         assert!(denied(&hermes_home.join(rel)), "{rel} was writable");
     }

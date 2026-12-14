@@ -27,16 +27,25 @@ fn no_env(_: &str) -> Option<String> {
     None
 }
 
-fn enabled(home: &Path, config: &[&str], strict: bool) -> (Vec<EnabledServer>, Vec<String>) {
-    let config: Vec<String> = config.iter().map(|name| name.to_string()).collect();
-    enabled_servers_with(home, &config, &no_env, strict)
+/// The MCP client's tool-name form, in short: `-` becomes `_`.
+fn same(name: &str) -> String {
+    name.trim().replace('-', "_")
 }
 
-fn names(servers: &[EnabledServer]) -> Vec<(String, String, bool)> {
+fn enabled(home: &Path, config: &[&str], strict: bool) -> (Vec<EnabledServer>, Vec<String>) {
+    let config: Vec<String> = config.iter().map(|name| name.to_string()).collect();
+    enabled_servers_with(home, &config, &same, &no_env, strict)
+}
+
+fn names(servers: &[EnabledServer]) -> Vec<(String, String)> {
     servers
         .iter()
-        .map(|s| (s.plugin.clone(), s.server.name.clone(), s.trusted))
+        .map(|s| (s.plugin.clone(), s.server.name.clone()))
         .collect()
+}
+
+fn not_started(plugin: &str, server: &str) -> String {
+    format!("Plugin '{plugin}' server '{server}' not started: review it, then run 'reformed plugins trust {plugin} {server}'.")
 }
 
 fn record(home: &Path, root: &Path, commit: &str) {
@@ -53,10 +62,22 @@ fn record(home: &Path, root: &Path, commit: &str) {
     .unwrap();
 }
 
+/// Record the package at `root` at `COMMIT_A` and trust each of `servers`.
+fn trusted(home: &Path, root: &Path, servers: &[&str]) {
+    record(home, root, COMMIT_A);
+    let plugin = root.file_name().unwrap().to_string_lossy();
+    for server in servers {
+        trust::grant(home, &plugin, server, COMMIT_A).unwrap();
+    }
+}
+
 #[test]
 fn nothing_installed_loads_nothing() {
     let home = TempDir::new().unwrap();
-    assert_eq!(enabled_servers(home.path(), &[]), (Vec::new(), Vec::new()));
+    assert_eq!(
+        enabled_servers(home.path(), &[], &same),
+        (Vec::new(), Vec::new())
+    );
     fs::create_dir_all(home.path().join("plugins").join("native")).unwrap();
     fs::write(
         home.path()
@@ -71,12 +92,32 @@ fn nothing_installed_loads_nothing() {
 }
 
 #[test]
-fn an_enabled_unrecorded_package_starts_untrusted_with_its_data_folder() {
+fn an_untrusted_server_is_not_started_and_nothing_of_it_is_resolved() {
     let home = TempDir::new().unwrap();
-    install(home.path(), "demo", Some(json!({"srv": node()})));
+    let remote = json!({"type": "streamable-http", "url": "https://h.test/",
+        "headers": {"Authorization": "Bearer ${DEMO_UNSET}"}});
+    install(
+        home.path(),
+        "demo",
+        Some(json!({"api": remote, "srv": node()})),
+    );
+    let (servers, warnings) = enabled(home.path(), &[], false);
+    assert!(servers.is_empty());
+    assert_eq!(
+        warnings,
+        vec![not_started("demo", "api"), not_started("demo", "srv")]
+    );
+    assert!(!data_dir(home.path(), "demo").exists());
+}
+
+#[test]
+fn a_trusted_server_starts_with_its_data_folder() {
+    let home = TempDir::new().unwrap();
+    let root = install(home.path(), "demo", Some(json!({"srv": node()})));
+    trusted(home.path(), &root, &["srv"]);
     let (servers, warnings) = enabled(home.path(), &[], false);
     assert_eq!(warnings, Vec::<String>::new());
-    assert_eq!(names(&servers), vec![("demo".into(), "srv".into(), false)]);
+    assert_eq!(names(&servers), vec![("demo".into(), "srv".into())]);
     assert!(data_dir(home.path(), "demo").is_dir());
 }
 
@@ -149,10 +190,16 @@ fn diagnostics_become_warnings_and_skills_only_packages_load_quietly() {
 #[test]
 fn a_data_folder_that_cannot_be_made_skips_the_package() {
     let home = TempDir::new().unwrap();
-    install(home.path(), "demo", Some(json!({"srv": node()})));
+    let root = install(
+        home.path(),
+        "demo",
+        Some(json!({"one": node(), "two": node()})),
+    );
+    trusted(home.path(), &root, &["one", "two"]);
     fs::write(home.path().join("plugin-data"), "a file").unwrap();
     let (servers, warnings) = enabled(home.path(), &[], false);
     assert!(servers.is_empty());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings[0].starts_with(&format!(
             "Plugin package 'demo' not loaded: cannot create {}: ",
@@ -163,31 +210,36 @@ fn a_data_folder_that_cannot_be_made_skips_the_package() {
 }
 
 #[test]
-fn config_servers_win_then_the_first_package_by_folder_name() {
+fn config_servers_win_then_the_first_trusted_package_by_folder_name() {
     let home = TempDir::new().unwrap();
-    install(
+    let b = install(
         home.path(),
         "b-pkg",
-        Some(json!({"shared": node(), "mine": node()})),
+        Some(json!({"my-shared": node(), "mine": node(), "free": node()})),
     );
-    install(
+    let a = install(
         home.path(),
         "a-pkg",
-        Some(json!({"shared": node(), "taken": node()})),
+        Some(json!({"my_shared": node(), "my_taken": node(), "free": node()})),
     );
-    let (servers, warnings) = enabled(home.path(), &["taken"], false);
+    trusted(home.path(), &a, &["my_shared", "my_taken"]);
+    trusted(home.path(), &b, &["my-shared", "mine", "free"]);
+    let (servers, warnings) = enabled(home.path(), &[" my-taken "], false);
+    // Names clash in the client's form; an untrusted server claims none.
     assert_eq!(
         names(&servers),
         vec![
-            ("a-pkg".into(), "shared".into(), false),
-            ("b-pkg".into(), "mine".into(), false),
+            ("a-pkg".into(), "my_shared".into()),
+            ("b-pkg".into(), "free".into()),
+            ("b-pkg".into(), "mine".into()),
         ]
     );
     assert_eq!(
         warnings,
         vec![
-            "MCP server 'taken' of plugin package 'a-pkg' skipped: config.yaml has a server of that name, which wins".to_string(),
-            "MCP server 'shared' of plugin package 'b-pkg' skipped: plugin package 'a-pkg' already provides it".to_string(),
+            not_started("a-pkg", "free"),
+            "MCP server 'my_taken' of plugin package 'a-pkg' skipped: config.yaml has a server of that name, which wins; the package's costs, spend limit and trust request are not applied to it".to_string(),
+            "MCP server 'my-shared' of plugin package 'b-pkg' skipped: plugin package 'a-pkg' already provides it".to_string(),
         ]
     );
 }
@@ -197,7 +249,8 @@ fn a_header_variable_that_is_not_set_skips_the_server() {
     let home = TempDir::new().unwrap();
     let remote = json!({"type": "streamable-http", "url": "https://h.test/",
         "headers": {"Authorization": "Bearer ${DEMO_TOKEN}", "X-Other": "${DEMO_OTHER}"}});
-    install(home.path(), "demo", Some(json!({"api": remote})));
+    let root = install(home.path(), "demo", Some(json!({"api": remote})));
+    trusted(home.path(), &root, &["api"]);
     let (servers, warnings) = enabled(home.path(), &[], false);
     assert!(servers.is_empty());
     assert_eq!(
@@ -205,7 +258,7 @@ fn a_header_variable_that_is_not_set_skips_the_server() {
         vec!["MCP server 'api' of plugin package 'demo' skipped: header variables not set: DEMO_OTHER, DEMO_TOKEN".to_string()]
     );
     let lookup = |name: &str| Some(format!("value-of-{name}"));
-    let (servers, warnings) = enabled_servers_with(home.path(), &[], &lookup, false);
+    let (servers, warnings) = enabled_servers_with(home.path(), &[], &same, &lookup, false);
     assert!(warnings.is_empty());
     match &servers[0].server.transport {
         Transport::StreamableHttp { headers, .. } => {
@@ -227,18 +280,12 @@ fn a_trust_grant_is_bound_to_the_recorded_commit() {
     record(home.path(), &root, COMMIT_A);
     trust::grant(home.path(), "demo", "srv", COMMIT_A).unwrap();
     let (servers, warnings) = enabled(home.path(), &[], false);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(
-        names(&servers),
-        vec![
-            ("demo".into(), "other".into(), false),
-            ("demo".into(), "srv".into(), true),
-        ]
-    );
+    assert_eq!(warnings, vec![not_started("demo", "other")]);
+    assert_eq!(names(&servers), vec![("demo".into(), "srv".into())]);
     // An update records another commit: the grant no longer holds.
     record(home.path(), &root, COMMIT_B);
     let (servers, _) = enabled(home.path(), &[], false);
-    assert!(servers.iter().all(|server| !server.trusted));
+    assert!(servers.is_empty());
 }
 
 #[test]
@@ -248,24 +295,26 @@ fn a_grant_needs_a_verified_plugin() {
     plugin_provenance::record(home.path(), &root, "demo", None, Some(COMMIT_A), None, true)
         .unwrap();
     trust::grant(home.path(), "demo", "srv", COMMIT_A).unwrap();
-    let (servers, _) = enabled(home.path(), &[], false);
-    assert_eq!(names(&servers), vec![("demo".into(), "srv".into(), false)]);
+    let (servers, warnings) = enabled(home.path(), &[], false);
+    assert!(servers.is_empty());
+    assert_eq!(warnings, vec![not_started("demo", "srv")]);
 }
 
 #[test]
-fn unreadable_grants_leave_every_server_untrusted() {
+fn unreadable_grants_start_no_server() {
     let home = TempDir::new().unwrap();
     let root = install(home.path(), "demo", Some(json!({"srv": node()})));
     record(home.path(), &root, COMMIT_A);
     fs::write(home.path().join(trust::TRUST_FILE), "{").unwrap();
     let (servers, warnings) = enabled(home.path(), &[], false);
-    assert_eq!(names(&servers), vec![("demo".into(), "srv".into(), false)]);
+    assert!(servers.is_empty());
     assert!(
         warnings[0].starts_with(
-            "Plugin trust grants not read, so every package server stays untrusted: cannot parse "
+            "Plugin trust grants not read, so no package server starts: cannot parse "
         ),
         "{warnings:?}"
     );
+    assert_eq!(warnings[1], not_started("demo", "srv"));
 }
 
 fn env_of(env: &[(&str, &str)]) -> Transport {
@@ -370,9 +419,10 @@ fn whole_references_that_resolve_are_passed_through() {
         "LITERAL_TOKEN": "written-in",
         "MISSING_KEY": "${DEMO_MISSING}",
     }});
-    install(home.path(), "demo", Some(json!({"srv": server})));
+    let root = install(home.path(), "demo", Some(json!({"srv": server})));
+    trusted(home.path(), &root, &["srv"]);
     let lookup = |name: &str| (name == "DEMO_API_KEY").then(|| "secret".to_string());
-    let (servers, warnings) = enabled_servers_with(home.path(), &[], &lookup, false);
+    let (servers, warnings) = enabled_servers_with(home.path(), &[], &same, &lookup, false);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(servers[0].pass_env, vec!["DEMO_API_KEY".to_string()]);
     match &servers[0].server.transport {
@@ -392,11 +442,12 @@ fn with_cwd(cwd: &str) -> Value {
 #[test]
 fn a_working_folder_in_the_data_folder_is_created() {
     let home = TempDir::new().unwrap();
-    install(
+    let root = install(
         home.path(),
         "demo",
         Some(json!({"srv": with_cwd("${PLUGIN_DATA}/work")})),
     );
+    trusted(home.path(), &root, &["srv"]);
     let (servers, warnings) = enabled(home.path(), &[], false);
     assert!(warnings.is_empty(), "{warnings:?}");
     let expected = data_dir(home.path(), "demo").join("work");
@@ -417,11 +468,12 @@ fn a_working_folder_that_cannot_be_used_skips_the_server() {
             json!({"gone": with_cwd("./missing"), "root": with_cwd("${PLUGIN_ROOT}"), "file": with_cwd("${PLUGIN_DATA}/f")}),
         ),
     );
+    trusted(home.path(), &root, &["gone", "root", "file"]);
     let data = data_dir(home.path(), "demo");
     fs::create_dir_all(&data).unwrap();
     fs::write(data.join("f"), "a file").unwrap();
     let (servers, warnings) = enabled(home.path(), &[], false);
-    assert_eq!(names(&servers), vec![("demo".into(), "root".into(), false)]);
+    assert_eq!(names(&servers), vec![("demo".into(), "root".into())]);
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
         warnings[0].starts_with(&format!(
@@ -444,11 +496,12 @@ fn a_working_folder_that_cannot_be_used_skips_the_server() {
 fn a_working_folder_linked_out_of_the_data_folder_skips_the_server() {
     let home = TempDir::new().unwrap();
     let outside = TempDir::new().unwrap();
-    install(
+    let root = install(
         home.path(),
         "demo",
         Some(json!({"srv": with_cwd("${PLUGIN_DATA}/out")})),
     );
+    trusted(home.path(), &root, &["srv"]);
     let data = data_dir(home.path(), "demo");
     fs::create_dir_all(&data).unwrap();
     std::os::unix::fs::symlink(outside.path(), data.join("out")).unwrap();
@@ -461,4 +514,46 @@ fn a_working_folder_linked_out_of_the_data_folder_skips_the_server() {
             data.join("out").display()
         )]
     );
+}
+
+#[test]
+fn references_name_each_variable_a_server_would_read() {
+    let stdio = env_of(&[("A", "${SET}"), ("B", "x${SET}"), ("C", "literal")]);
+    assert_eq!(
+        references(&stdio),
+        vec![("A".to_string(), vec!["SET".to_string()])]
+    );
+    let remote = Transport::StreamableHttp {
+        url: "https://h.test/".into(),
+        headers: [
+            ("Authorization", "Bearer ${TOKEN} ${ALSO} ${TOKEN}"),
+            ("X-Plain", "plain ${1X}"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect(),
+    };
+    assert_eq!(
+        references(&remote),
+        vec![(
+            "Authorization".to_string(),
+            vec!["ALSO".to_string(), "TOKEN".to_string()]
+        )]
+    );
+}
+
+#[test]
+fn a_package_edited_after_it_is_hashed_reads_as_changed() {
+    // The fingerprint taken by the load is the one compared, so the check
+    // does not hash the folder a second time.
+    let home = TempDir::new().unwrap();
+    let root = install(home.path(), "demo", Some(json!({"srv": node()})));
+    trusted(home.path(), &root, &["srv"]);
+    let record = plugin_provenance::load(home.path());
+    let package = super::super::load(&root, &data_dir(home.path(), "demo")).unwrap();
+    let state = |found: &str| {
+        plugin_provenance::check_hashed(&record, &root, "demo", || Some(found.to_string())).state
+    };
+    assert_eq!(state(&package.fingerprint), PluginState::Verified);
+    assert_eq!(state("0"), PluginState::Changed);
 }

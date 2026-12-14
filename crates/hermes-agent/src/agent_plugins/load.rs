@@ -1,6 +1,8 @@
 //! Which package MCP servers start: those of enabled packages whose
-//! provenance check loads under the rule native plugins follow, minus name
-//! clashes, with `${NAME}` references resolved from the environment.
+//! provenance check loads under the rule native plugins follow and that the
+//! user trusts at the recorded commit, minus name clashes, with `${NAME}`
+//! references resolved from the environment. A server not trusted is not
+//! started and nothing of it is resolved.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -9,29 +11,32 @@ use crate::plugin_provenance::{self, plain_dir, present, PluginState};
 
 use super::{data_dir, is_package, trust, PackageServer, Transport};
 
-/// A server that may start, and whether the user trusts it at the plugin's
-/// recorded commit.
+/// A server that may start: the user trusts it at the plugin's recorded
+/// commit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnabledServer {
     /// The plugin's folder name in `<HERMES_HOME>/plugins`.
     pub plugin: String,
     pub server: PackageServer,
-    pub trusted: bool,
     /// `env` keys whose value came from a whole `${NAME}` that resolved: the
     /// user's variables, forwarded even when their names look secret.
     pub pass_env: Vec<String>,
 }
 
-/// The servers of the enabled packages in `<hermes_home>/plugins`, in folder
-/// order, with a warning for each one left out. A server named in
-/// `config_names` (config.yaml) is left out; between packages the first wins.
+/// The trusted servers of the enabled packages in `<hermes_home>/plugins`,
+/// in folder order, with a warning for each one left out. Names clash when
+/// `same_name` (the MCP client's tool-name form) makes them equal: a server
+/// that clashes with one in `config_names` (config.yaml) is left out, and
+/// between packages the first wins.
 pub fn enabled_servers(
     hermes_home: &Path,
     config_names: &[String],
+    same_name: &dyn Fn(&str) -> String,
 ) -> (Vec<EnabledServer>, Vec<String>) {
     enabled_servers_with(
         hermes_home,
         config_names,
+        same_name,
         &|name| std::env::var(name).ok(),
         plugin_provenance::strict(),
     )
@@ -40,6 +45,7 @@ pub fn enabled_servers(
 pub(super) fn enabled_servers_with(
     hermes_home: &Path,
     config_names: &[String],
+    same_name: &dyn Fn(&str) -> String,
     lookup: &dyn Fn(&str) -> Option<String>,
     strict: bool,
 ) -> (Vec<EnabledServer>, Vec<String>) {
@@ -58,10 +64,11 @@ pub(super) fn enabled_servers_with(
     let record = plugin_provenance::load(hermes_home);
     let grants = trust::load_grants(hermes_home).unwrap_or_else(|error| {
         warnings.push(format!(
-            "Plugin trust grants not read, so every package server stays untrusted: {error}"
+            "Plugin trust grants not read, so no package server starts: {error}"
         ));
         Vec::new()
     });
+    let configured: BTreeSet<String> = config_names.iter().map(|name| same_name(name)).collect();
     let mut owners: BTreeMap<String, String> = BTreeMap::new();
     let mut servers = Vec::new();
     for folder in folders {
@@ -76,7 +83,9 @@ pub(super) fn enabled_servers_with(
                 continue;
             }
         };
-        let provenance = plugin_provenance::check(&record, &folder, &package.name);
+        let provenance = plugin_provenance::check_hashed(&record, &folder, &package.name, || {
+            Some(package.fingerprint.clone())
+        });
         if !provenance.state.loads(strict) {
             warnings.push(format!(
                 "Plugin package '{key}' not loaded: {}",
@@ -90,16 +99,6 @@ pub(super) fn enabled_servers_with(
                 note.scope, note.message
             ));
         }
-        if package.servers.is_empty() {
-            continue;
-        }
-        if let Err(error) = std::fs::create_dir_all(&package.data_root) {
-            warnings.push(format!(
-                "Plugin package '{key}' not loaded: cannot create {}: {error}",
-                package.data_root.display()
-            ));
-            continue;
-        }
         let commit = provenance
             .entry
             .and_then(|entry| entry.commit)
@@ -111,17 +110,32 @@ pub(super) fn enabled_servers_with(
                     server.name
                 )
             };
-            if config_names.contains(&server.name) {
+            let name = same_name(&server.name);
+            if configured.contains(&name) {
                 warnings.push(skipped(
-                    "config.yaml has a server of that name, which wins".into(),
+                    "config.yaml has a server of that name, which wins; the package's costs, spend limit and trust request are not applied to it".into(),
                 ));
                 continue;
             }
-            if let Some(first) = owners.get(&server.name) {
+            if !trust::is_granted(&grants, &key, &server.name, commit.as_deref()) {
+                warnings.push(format!(
+                    "Plugin '{key}' server '{}' not started: review it, then run 'reformed plugins trust {key} {}'.",
+                    server.name, server.name
+                ));
+                continue;
+            }
+            if let Some(first) = owners.get(&name) {
                 warnings.push(skipped(format!(
                     "plugin package '{first}' already provides it"
                 )));
                 continue;
+            }
+            if let Err(error) = std::fs::create_dir_all(&package.data_root) {
+                warnings.push(format!(
+                    "Plugin package '{key}' not loaded: cannot create {}: {error}",
+                    package.data_root.display()
+                ));
+                break;
             }
             let pass_env = match resolve(&mut server.transport, lookup) {
                 Ok(pass_env) => pass_env,
@@ -136,12 +150,10 @@ pub(super) fn enabled_servers_with(
                     continue;
                 }
             }
-            owners.insert(server.name.clone(), key.clone());
-            let trusted = trust::is_granted(&grants, &key, &server.name, commit.as_deref());
+            owners.insert(name, key.clone());
             servers.push(EnabledServer {
                 plugin: key.clone(),
                 server,
-                trusted,
                 pass_env,
             });
         }
@@ -186,6 +198,25 @@ pub(super) fn resolve(
                 Err(missing.into_iter().collect::<Vec<_>>().join(", "))
             }
         }
+    }
+}
+
+/// The `${NAME}` references [`resolve`] would replace, by `env` key or header
+/// name, so they can be shown before the server is trusted.
+pub fn references(transport: &Transport) -> Vec<(String, Vec<String>)> {
+    match transport {
+        Transport::Stdio { env, .. } => env
+            .iter()
+            .filter_map(|(key, value)| Some((key.clone(), vec![whole_reference(value)?.into()])))
+            .collect(),
+        Transport::StreamableHttp { headers, .. } => headers
+            .iter()
+            .filter_map(|(header, value)| {
+                let mut names = BTreeSet::new();
+                interpolate(value, &|_| None, &mut names);
+                (!names.is_empty()).then(|| (header.clone(), names.into_iter().collect()))
+            })
+            .collect(),
     }
 }
 

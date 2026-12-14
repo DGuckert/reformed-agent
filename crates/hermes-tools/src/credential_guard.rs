@@ -178,7 +178,8 @@ fn store_key(path: &Path) -> PathBuf {
 /// hub token (`hub_token`). A store, or a file in `auth/`, that links
 /// elsewhere is denied where it points, too. `config.yaml` stays writable, as upstream keeps its
 /// control files (upstream #45947). The plugin provenance record and its lock
-/// are denied too: the file tools must not re-pin a plugin.
+/// are denied too, with the plugin trust grants: the file tools must not
+/// re-pin a plugin or trust its servers.
 const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] = &[
     ".env",
     "auth.json",
@@ -188,6 +189,7 @@ const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] = &[
     "hub_token",
     "plugin-provenance.json",
     "plugin-provenance.json.lock",
+    "plugin-trust.json",
 ];
 
 // ---------------------------------------------------------------------------

@@ -180,7 +180,8 @@ pub fn enforce_untrusted_mcp_approval(
 }
 
 /// A server's per-tool costs and spend limit, with the running total of what
-/// its successful calls cost. A range cost counts at its maximum.
+/// the calls sent to it cost, whether they succeeded or not. A range cost
+/// counts at its maximum.
 #[derive(Debug)]
 pub struct SpendBudget {
     costs: HashMap<String, f64>,
@@ -201,7 +202,7 @@ impl SpendBudget {
         }
     }
 
-    /// What successful calls have cost so far.
+    /// What the calls sent so far have cost.
     pub fn spent(&self) -> f64 {
         *self.spent.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -221,7 +222,7 @@ impl SpendBudget {
         Ok(cost)
     }
 
-    /// Count a successful call's cost.
+    /// Count the cost of a call that was sent.
     pub fn add(&self, cost: f64) {
         *self.spent.lock().unwrap_or_else(PoisonError::into_inner) += cost;
     }

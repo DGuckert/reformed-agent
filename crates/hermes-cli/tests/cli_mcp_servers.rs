@@ -211,19 +211,15 @@ fn package_tool_reply(home: &Path) -> String {
     reply
 }
 
-/// A package server starts untrusted, so a call is refused, and runs once
-/// the user trusts it at the recorded commit.
-fn package_server_starts_untrusted_until_trusted() {
+/// A package server does not start until the user trusts it at the
+/// recorded commit, and then runs.
+fn package_server_starts_only_once_trusted() {
     let home = tempfile::tempdir().expect("package home");
     let marker = home.path().join("package-started");
     write_package_home(home.path(), &marker);
 
     let refused = package_tool_reply(home.path());
-    assert!(marker.exists(), "the package server did not start");
-    assert!(
-        refused.contains("requires explicit approval"),
-        "untrusted call was not refused: {refused}"
-    );
+    assert!(!marker.exists(), "the untrusted package server started");
     assert!(!refused.contains(FIXTURE_REPLY), "{refused}");
 
     hermes_agent::agent_plugins::trust::grant(
@@ -234,6 +230,7 @@ fn package_server_starts_untrusted_until_trusted() {
     )
     .expect("grant trust");
     let allowed = package_tool_reply(home.path());
+    assert!(marker.exists(), "the trusted package server did not start");
     assert!(
         allowed.contains(FIXTURE_REPLY),
         "trusted call failed: {allowed}"
@@ -243,7 +240,7 @@ fn package_server_starts_untrusted_until_trusted() {
 const TEST_NAMES: [&str; 3] = [
     "app_session_registers_configured_server_tools",
     "oneshot_session_starts_configured_servers",
-    "package_server_starts_untrusted_until_trusted",
+    "package_server_starts_only_once_trusted",
 ];
 
 fn main() {
@@ -304,7 +301,7 @@ fn main() {
         println!("{oneshot_test}: ok");
     }
     if selected(package_test) {
-        package_server_starts_untrusted_until_trusted();
+        package_server_starts_only_once_trusted();
         println!("{package_test}: ok");
     }
 }

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 const FINGERPRINT_TAG: &[u8] = b"reformed-agent plugin fingerprint v1\0";
 /// Files a file manager or the system leaves in any folder; they hold no code.
-const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+pub(crate) const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// SHA-256 over a plugin folder's entries, independent of creation order,
 /// platform path separators and text line endings. A link anywhere in the

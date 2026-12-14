@@ -3,6 +3,9 @@ use serde_json::json;
 use std::fs;
 use tempfile::TempDir;
 
+#[path = "agent_plugins_paths_tests.rs"]
+mod paths;
+
 struct Fixture {
     _tmp: TempDir,
     root: PathBuf,
@@ -75,7 +78,7 @@ fn remote(url: &str) -> Value {
 #[test]
 fn minimal_package_loads_with_defaults() {
     let f = fixture(manifest(json!({})), None);
-    let package = load_package(&f.root, &f.data).unwrap();
+    let package = load(&f.root, &f.data).unwrap();
     assert_eq!(
         package,
         Package {
@@ -87,6 +90,7 @@ fn minimal_package_loads_with_defaults() {
             servers: Vec::new(),
             skill_count: 0,
             diagnostics: Vec::new(),
+            fingerprint: fingerprint(&f.root).unwrap(),
         }
     );
     assert!(is_package(&f.root));
@@ -122,10 +126,10 @@ fn full_manifest_keeps_its_fields_and_drops_unknown_ones() {
 }
 
 #[test]
-fn load_package_reports_why_a_package_is_refused() {
+fn load_reports_why_a_package_is_refused() {
     let f = fixture(json!({"name": "demo"}), None);
     assert_eq!(
-        load_package(&f.root, &f.data).unwrap_err(),
+        load(&f.root, &f.data).unwrap_err(),
         "plugin.json declares an unsupported or missing Agent Plugins schema"
     );
 }
@@ -236,8 +240,12 @@ fn plugin_json_must_be_a_readable_object_within_the_size_cap() {
     assert!(load(&f.root, &f.data)
         .unwrap_err()
         .starts_with("plugin.json is not valid readable JSON: "));
-    let big = format!("{{\"pad\": \"{}\"}}", "x".repeat(MAX_JSON_BYTES));
-    fs::write(f.root.join("plugin.json"), big).unwrap();
+    // Padded with spaces to exactly the cap, which is read, then one past it.
+    let body = manifest(json!({})).to_string();
+    let exact = body.clone() + &" ".repeat(MAX_JSON_BYTES - body.len());
+    fs::write(f.root.join("plugin.json"), &exact).unwrap();
+    assert_eq!(load(&f.root, &f.data).unwrap().name, "demo");
+    fs::write(f.root.join("plugin.json"), format!("{exact} ")).unwrap();
     assert_eq!(
         load(&f.root, &f.data).unwrap_err(),
         "plugin.json is larger than 1048576 bytes"
@@ -517,7 +525,10 @@ fn remote_url_rules() {
     );
     let userinfo = "url must not contain user information";
     assert_eq!(error(json!("https://user@example.test/")), userinfo);
-    assert_eq!(error(json!("https://:secret@example.test/")), userinfo);
+    assert_eq!(
+        error(json!(format!("https://:{}@example.test/", "secret"))),
+        userinfo
+    );
     assert_eq!(
         error(json!("https://example.test/#part")),
         "url must not contain a fragment"
@@ -584,6 +595,22 @@ fn transport_label_and_target() {
     };
     assert_eq!(stdio.label(), "stdio");
     assert_eq!(stdio.target(), "node a.js --x");
+    let spaced = Transport::Stdio {
+        command: "/opt/my tools/node".into(),
+        args: vec![
+            "a b".into(),
+            String::new(),
+            "say \"hi\"".into(),
+            "it's".into(),
+            "tab\there".into(),
+        ],
+        env: BTreeMap::new(),
+        cwd: PathBuf::new(),
+    };
+    assert_eq!(
+        spaced.target(),
+        "\"/opt/my tools/node\" \"a b\" \"\" \"say \\\"hi\\\"\" \"it's\" \"tab\there\""
+    );
     let http = Transport::StreamableHttp {
         url: "https://h.test/".into(),
         headers: BTreeMap::new(),

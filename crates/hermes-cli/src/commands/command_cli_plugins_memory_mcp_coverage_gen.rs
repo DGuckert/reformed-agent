@@ -143,6 +143,8 @@ async fn isolated_worker() {
         "plugins-refs" => exercise_refs(&root, &home).await,
         #[cfg(unix)]
         "plugins-hostile" => exercise_hostile(&root, &home).await,
+        #[cfg(unix)]
+        "plugins-package" => exercise_package_installs(&root, &home).await,
         other => {
             assert_eq!(other, "plugins-remove-gone");
             exercise_remove_gone(&root, &home).await;
@@ -412,3 +414,4 @@ async fn exercise_memory_state(home: &Path) {
 include!("command_cli_plugins_memory_mcp_part2_coverage_gen.rs");
 include!("command_cli_plugins_memory_mcp_provenance_tests.rs");
 include!("command_cli_plugins_memory_mcp_remove_tests.rs");
+include!("command_cli_plugins_memory_mcp_package_install_tests.rs");

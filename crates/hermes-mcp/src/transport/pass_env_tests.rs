@@ -27,10 +27,8 @@ fn servers_without_pass_env_keep_stripping_secret_keys() {
     let env = transport.effective_child_env(McpSandboxProfile::Balanced);
     assert!(!env.contains_key("DEMO_API_KEY"));
     assert!(!env.contains_key("LITERAL_TOKEN"));
-    assert_eq!(
-        sanitize_child_env(&configured(), McpSandboxProfile::Balanced),
-        sanitize_child_env_passing(&configured(), McpSandboxProfile::Balanced, &[])
-    );
+    assert!(is_sensitive_env_key("demo_api_key"));
+    assert!(!is_sensitive_env_key("MODE"));
 }
 
 #[test]

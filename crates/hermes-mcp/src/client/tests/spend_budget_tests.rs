@@ -82,7 +82,7 @@ fn pass_env_and_cwd_are_runtime_only_and_compared() {
 }
 
 #[tokio::test]
-async fn spend_budget_refuses_at_the_tool_boundary_and_counts_successful_calls() {
+async fn spend_budget_refuses_at_the_tool_boundary_and_counts_every_sent_call() {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let transport = FakeTransport::new_with_sent(
         vec![
@@ -106,7 +106,7 @@ async fn spend_budget_refuses_at_the_tool_boundary_and_counts_successful_calls()
     );
     let budget = Arc::new(SpendBudget::new(
         HashMap::from([("render".to_string(), 20.0)]),
-        30.0,
+        50.0,
         "credits",
     ));
     let mut config = McpServerConfig::stdio("fake", vec![]);
@@ -125,7 +125,7 @@ async fn spend_budget_refuses_at_the_tool_boundary_and_counts_successful_calls()
             .count()
     };
 
-    // A failed call costs nothing.
+    // A call the server fails still costs: it was sent.
     let failed = registry
         .dispatch_async_outcome("mcp_renders_render", json!({}))
         .await;
@@ -133,7 +133,7 @@ async fn spend_budget_refuses_at_the_tool_boundary_and_counts_successful_calls()
         failed,
         hermes_tools::ToolExecutionOutcome::Success(_)
     ));
-    assert_eq!(budget.spent(), 0.0);
+    assert_eq!(budget.spent(), 20.0);
     assert_eq!(calls(), 1);
 
     let drawn = registry
@@ -145,18 +145,19 @@ async fn spend_budget_refuses_at_the_tool_boundary_and_counts_successful_calls()
         }
         other => panic!("expected success, got {other:?}"),
     }
-    assert_eq!(budget.spent(), 20.0);
+    assert_eq!(budget.spent(), 40.0);
     assert_eq!(calls(), 2);
 
-    // 20 spent + 20 would pass the limit of 30: refused before any RPC.
+    // 40 spent + 20 would pass the limit of 50: refused before any RPC, and
+    // costs nothing.
     let refused = registry
         .dispatch_async_outcome("mcp_renders_render", json!({}))
         .await;
     let text = format!("{refused:?}");
     assert!(
-        text.contains("it costs 20 credits and 20 credits is already spent, which would pass the spend limit of 30 credits"),
+        text.contains("it costs 20 credits and 40 credits is already spent, which would pass the spend limit of 50 credits"),
         "{text}"
     );
-    assert_eq!(budget.spent(), 20.0);
+    assert_eq!(budget.spent(), 40.0);
     assert_eq!(calls(), 2);
 }
