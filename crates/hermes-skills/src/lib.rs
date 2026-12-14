@@ -8,6 +8,7 @@ pub mod admission;
 mod guard;
 mod hub;
 pub mod index_desc;
+pub mod proposals;
 mod provenance;
 mod skill;
 mod store;
@@ -18,12 +19,13 @@ mod version;
 pub use admission::{
     canonicalize_commit_sha, canonicalize_repo_url, canonicalize_sha256, canonicalize_skill_id,
     canonicalize_subdir, default_skill_admission_policy_path, evaluate_admission,
-    load_skill_admission_policy, load_skill_admission_policy_with, parse_skill_admission_policy,
-    read_and_fingerprint_skill_dir, read_and_fingerprint_skill_under_root,
-    sign_provenance_attestation, AdmissionCache, AdmissionDecision, AdmissionError,
-    SkillAdmissionPolicy, SkillProvenanceAttestation, SkillProvenancePin, SkillRevocation,
-    VerifiedSkillBundle, VerifiedSkillProvenance, MAX_SKILL_DIR_COUNT, MAX_SKILL_DIR_DEPTH,
-    MAX_SKILL_TOTAL_ENTRIES, SKILL_ADMISSION_SCHEMA_VERSION,
+    list_anchored_dir_entries, load_skill_admission_policy, load_skill_admission_policy_with,
+    parse_skill_admission_policy, read_anchored_regular_file, read_and_fingerprint_skill_dir,
+    read_and_fingerprint_skill_under_root, sign_provenance_attestation, AdmissionCache,
+    AdmissionDecision, AdmissionError, AnchoredDir, GitEntry, SkillAdmissionPolicy,
+    SkillProvenanceAttestation, SkillProvenancePin, SkillRevocation, VerifiedSkillBundle,
+    VerifiedSkillProvenance, MAX_SKILL_DIR_COUNT, MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
+    SKILL_ADMISSION_SCHEMA_VERSION,
 };
 pub use guard::{
     check_skill_structure, content_hash, determine_verdict, resolve_trust_level, scan_skill_dir,
@@ -40,6 +42,12 @@ pub use index_desc::{
     clamp_index_desc_limit, effective_index_desc_limit, truncate_skill_description,
     SkillIndexCache, SkillIndexCacheKey, DEFAULT_INDEX_DESC_LIMIT, MAX_INDEX_DESC_LIMIT,
     MIN_INDEX_DESC_LIMIT,
+};
+pub use proposals::{
+    build_unified_diff, compute_proposal_revision_sha256, PromotionResult, ProposalApproval,
+    ProposalDetail, ProposalError, ProposalPage, ProposalStatus, ProposalSummary, SkillProposal,
+    SkillProposalStore, DEFAULT_PROPOSAL_DIFF_MAX_BYTES, DEFAULT_PROPOSAL_PAGE_LIMIT,
+    MAX_PROPOSAL_DIFF_MAX_BYTES, MAX_PROPOSAL_PAGE_LIMIT,
 };
 pub use provenance::{
     get_current_write_origin, is_background_review, normalize_write_origin,

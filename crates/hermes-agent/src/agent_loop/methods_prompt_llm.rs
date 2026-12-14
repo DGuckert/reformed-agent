@@ -240,6 +240,15 @@ impl AgentLoop {
             if let Some(block) = user_block {
                 builder = builder.with_block(&block);
             }
+            let workspace_root = std::env::var("TERMINAL_CWD")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            if let Some(project_block) =
+                crate::context::load_project_memory_snapshot(workspace_root.as_deref())
+            {
+                builder = builder.with_block(&project_block);
+            }
         }
 
         let mem_block = self.memory_system_prompt();
@@ -347,6 +356,9 @@ impl AgentLoop {
             ctx.compress();
         }
         let after_chars = ctx.total_chars();
+        if after_chars >= before_chars {
+            self.emit_status("lifecycle", "Compaction saved no space. Recent messages, instructions and paired tool results must stay together. Start a new session to reduce context.");
+        }
         self.emit_compaction_contextlattice_checkpoint(before_chars, after_chars, max_c);
     }
 
@@ -1200,12 +1212,15 @@ impl AgentLoop {
                             }
                         }
                     }
-                    if let Some(ref extra) = delta.extra {
-                        if let Some(thinking) = extra.get("thinking").and_then(|v| v.as_str()) {
-                            reasoning_content.push_str(thinking);
-                            if let Some(ref cb) = self.callbacks.on_thinking {
-                                cb(thinking);
-                            }
+                    let thinking = delta
+                        .extra
+                        .as_ref()
+                        .and_then(|extra| extra.get("thinking"))
+                        .and_then(|v| v.as_str());
+                    if let Some(thinking) = thinking {
+                        reasoning_content.push_str(thinking);
+                        if let Some(ref cb) = self.callbacks.on_thinking {
+                            cb(thinking);
                         }
                     }
                     if let Some(ref tc_deltas) = delta.tool_calls {

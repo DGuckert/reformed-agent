@@ -701,6 +701,39 @@ fn image_detection_validates_signatures_and_requires_nonempty_unknown_types() {
     assert!(!looks_like_image(b"", "image/x-custom"));
 }
 
+#[tokio::test]
+async fn expired_cached_entry_is_not_reused_when_ttl_elapsed() {
+    if run_isolated("expired_cached_entry_is_not_reused_when_ttl_elapsed") {
+        return;
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let mut cfg = cache_config(fixture.path());
+    cfg.ttl_seconds = 1;
+    let cache = MediaCache::new(&cfg).unwrap();
+    let cached_dir = fixture.path().join("images");
+    std::fs::create_dir_all(&cached_dir).unwrap();
+    let cached = cached_dir.join("stale.png");
+    std::fs::write(&cached, b"old").unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&cached)
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+        .unwrap();
+
+    let err = cache
+        .cache_file_from_request(
+            "http://127.0.0.1:1/stale.png",
+            "images",
+            "stale.png",
+            cache.client.get("http://127.0.0.1:1/stale.png"),
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().is_empty());
+}
+
 fn run_isolated(test: &str) -> bool {
     crate::test_child::run_isolated_in_module(module_path!(), test)
 }

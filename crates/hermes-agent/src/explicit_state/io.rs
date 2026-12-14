@@ -10,18 +10,17 @@ use super::{
 };
 
 fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
@@ -293,16 +292,16 @@ fn sync_dir(dir: &Path, post_publish: bool) -> Result<(), String> {
 
 #[cfg(windows)]
 fn rename_atomic(from: &Path, to: &Path) -> std::io::Result<()> {
-    for attempt in 0..10u64 {
+    let mut attempt = 0u64;
+    loop {
         match fs::rename(from, to) {
-            Ok(()) => return Ok(()),
             Err(e) if e.kind() == ErrorKind::PermissionDenied && attempt < 9 => {
-                std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
             }
-            Err(e) => return Err(e),
+            result => return result,
         }
     }
-    unreachable!()
 }
 
 #[cfg(not(windows))]
@@ -361,6 +360,9 @@ mod unit_tests {
         let err = persist_atomic(&ok_tmp, &existing_dir, b"hello", false).unwrap_err();
         assert!(err.contains("cannot atomically persist STATE.md"));
         assert!(!ok_tmp.exists());
+
+        persist_atomic(&ok_tmp, &target, b"hello", false).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"hello");
     }
 
     #[test]
@@ -433,6 +435,23 @@ mod unit_tests {
             assert!(sync_dir(&missing, true)
                 .unwrap_err()
                 .contains("published STATE.md but failed"));
+        }
+        #[cfg(windows)]
+        {
+            let target = dir.path().join("junction_target");
+            let junction = dir.path().join("junction_link");
+            fs::create_dir_all(&target).unwrap();
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction)
+                .arg(&target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+            assert!(is_symlink_or_reparse(
+                &fs::symlink_metadata(&junction).unwrap()
+            ));
         }
     }
 }

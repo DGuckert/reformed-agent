@@ -511,6 +511,13 @@ impl App {
             Arc::new(agent_inner.with_sub_agent_orchestrator(orchestrator))
         }));
 
+        Self::finish_model_switch_rebuild(result, provider_model)
+    }
+
+    fn finish_model_switch_rebuild(
+        result: std::thread::Result<Arc<AgentLoop>>,
+        provider_model: &str,
+    ) -> Result<Arc<AgentLoop>, AgentError> {
         result.map_err(|_| {
             AgentError::Config(format!(
                 "model switch rebuild panicked for {provider_model}"
@@ -534,6 +541,10 @@ impl App {
             let orchestrator = Arc::new(SubAgentOrchestrator::from_parent(&loop_base, state_root));
             Arc::new(loop_base.with_sub_agent_orchestrator(orchestrator))
         }));
+        self.apply_narrowed_agent_rebuild(rebuilt);
+    }
+
+    fn apply_narrowed_agent_rebuild(&mut self, rebuilt: std::thread::Result<Arc<AgentLoop>>) {
         match rebuilt {
             Ok(agent) => self.agent = agent,
             Err(_) => {
@@ -792,13 +803,7 @@ impl App {
                             self.messages = result.messages;
                             // Save the turns this run compressed before the
                             // continuation replaces its result.
-                            if !compressed.is_empty() {
-                                if let Err(err) =
-                                    self.persist_compressed_session_snapshot(&compressed)
-                                {
-                                    tracing::warn!("session autosave skipped: {}", err);
-                                }
-                            }
+                            self.autosave_compressed_continuation_snapshot(&compressed);
                             self.messages.push(hermes_core::Message::system(
                                 Self::objective_continuation_system_prompt(&reason),
                             ));
@@ -940,6 +945,14 @@ impl App {
         }
 
         Ok(())
+    }
+
+    fn autosave_compressed_continuation_snapshot(&self, compressed: &[Vec<hermes_core::Message>]) {
+        if !compressed.is_empty() {
+            if let Err(err) = self.persist_compressed_session_snapshot(compressed) {
+                tracing::warn!("session autosave skipped: {}", err);
+            }
+        }
     }
 
     fn handle_agent_interrupted_error(

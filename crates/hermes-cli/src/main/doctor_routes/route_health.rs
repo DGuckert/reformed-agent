@@ -769,10 +769,11 @@ fn run_incident_pack(
             "elite": build_elite_doctor_diagnostics(&cli),
         });
         let out = write_doctor_snapshot(&cli, &payload, None)?;
-        if let Ok(snapshot_bytes) = std::fs::read(&out) {
-            if let Ok(sig) = sign_artifact_bytes(&cli, &snapshot_bytes, true) {
-                let _ = write_provenance_sidecar(&out, &sig);
-            }
+        if let Some(sig) = std::fs::read(&out)
+            .ok()
+            .and_then(|bytes| sign_artifact_bytes(&cli, &bytes, true).ok())
+        {
+            let _ = write_provenance_sidecar(&out, &sig);
         }
         out
     };

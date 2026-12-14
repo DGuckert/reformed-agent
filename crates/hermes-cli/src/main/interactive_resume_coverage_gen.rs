@@ -488,3 +488,38 @@ fn extract_objective_from_system_messages() {
     assert_eq!(extract_session_objective(&none), None);
     assert_eq!(extract_session_objective(&[]), None);
 }
+
+#[cfg(unix)]
+#[test]
+fn reap_interactive_orphan_falls_back_to_sigkill_and_lock_drop_ignores_missing_file() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' TERM; echo ready; exec sleep 10"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn sigterm-ignoring shell");
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .expect("read readiness line");
+    assert_eq!(ready.trim(), "ready");
+    let _ = reap_interactive_orphan(child.id());
+    let status = child.wait().expect("wait for reaped child");
+    assert_eq!(status.signal(), Some(9), "expected SIGKILL, got {status:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "reformed",
+        "-C",
+        &dir.path().display().to_string(),
+    ])
+    .unwrap();
+    let guard = InteractiveSessionLockGuard::acquire(&cli)
+        .unwrap()
+        .expect("lock acquired");
+    std::fs::remove_file(&guard.lock_path).unwrap();
+    drop(guard);
+}

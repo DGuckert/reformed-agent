@@ -207,7 +207,7 @@ fn poisoned_terminal_input_recovers_in_tui_event_reader() {
 fn numbered_fallbacks_handle_empty_status_and_invalid_utf8_stdin() {
     if !crate::isolated_test_profile::enter_with_input(
         "checklist::coverage_gen_checklist::numbered_fallbacks_handle_empty_status_and_invalid_utf8_stdin",
-        b"\xff\n\xff\n",
+        b"\xff\n\xff\n\xff\n",
     ) {
         return;
     }
@@ -216,6 +216,10 @@ fn numbered_fallbacks_handle_empty_status_and_invalid_utf8_stdin() {
     let cl = curses_checklist("Pick", &items, &HashSet::from([0]), Some(&empty_status));
     assert!(!cl.confirmed);
     assert_eq!(cl.selected, HashSet::from([0]));
+
+    let cl_none = curses_checklist("Pick", &items, &HashSet::from([0]), None);
+    assert!(!cl_none.confirmed);
+    assert_eq!(cl_none.selected, HashSet::from([0]));
 
     let sel = curses_select("Pick", &items, 1);
     assert!(!sel.confirmed);

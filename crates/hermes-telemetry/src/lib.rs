@@ -262,14 +262,24 @@ pub fn snapshot() -> MetricsSnapshot {
     }
 }
 
-/// OpenMetrics/Prometheus text exposition for scraping (no external `prometheus` crate).
+/// Prometheus text exposition, version 0.0.4.
 pub fn prometheus_text() -> String {
+    render_metrics(true)
+}
+
+/// The HTTP embedding observes agent responses and gateway errors but
+/// has no producer for tool duration or prompt-cache events.
+pub fn http_prometheus_text() -> String {
+    render_metrics(false)
+}
+
+fn render_metrics(include_tools_and_cache: bool) -> String {
     let s = snapshot();
     let mut out = String::new();
     use std::fmt::Write;
     let _ = writeln!(
         &mut out,
-        "# HELP hermes_llm_requests_total Completed LLM round-trips observed by Hermes."
+        "# HELP hermes_llm_requests_total Agent steps with a completed LLM response."
     );
     let _ = writeln!(&mut out, "# TYPE hermes_llm_requests_total counter");
     let _ = writeln!(
@@ -277,22 +287,24 @@ pub fn prometheus_text() -> String {
         "hermes_llm_requests_total {}",
         s.llm_requests_total
     );
-    let _ = writeln!(
-        &mut out,
-        "# HELP hermes_tool_calls_total Tool invocations observed by Hermes."
-    );
-    let _ = writeln!(&mut out, "# TYPE hermes_tool_calls_total counter");
-    let _ = writeln!(&mut out, "hermes_tool_calls_total {}", s.tool_calls_total);
-    let _ = writeln!(
-        &mut out,
-        "# HELP hermes_tool_time_ms_total Wall time spent in tools (milliseconds)."
-    );
-    let _ = writeln!(&mut out, "# TYPE hermes_tool_time_ms_total counter");
-    let _ = writeln!(
-        &mut out,
-        "hermes_tool_time_ms_total {}",
-        s.tool_time_ms_total
-    );
+    if include_tools_and_cache {
+        let _ = writeln!(
+            &mut out,
+            "# HELP hermes_tool_calls_total Tool invocations observed by Hermes."
+        );
+        let _ = writeln!(&mut out, "# TYPE hermes_tool_calls_total counter");
+        let _ = writeln!(&mut out, "hermes_tool_calls_total {}", s.tool_calls_total);
+        let _ = writeln!(
+            &mut out,
+            "# HELP hermes_tool_time_ms_total Wall time spent in tools (milliseconds)."
+        );
+        let _ = writeln!(&mut out, "# TYPE hermes_tool_time_ms_total counter");
+        let _ = writeln!(
+            &mut out,
+            "hermes_tool_time_ms_total {}",
+            s.tool_time_ms_total
+        );
+    }
     let _ = writeln!(
         &mut out,
         "# HELP hermes_errors_total Errors recorded by Hermes telemetry."
@@ -319,22 +331,24 @@ pub fn prometheus_text() -> String {
         "hermes_http_rejects_total {}",
         s.http_rejects_total
     );
-    let _ = writeln!(
-        &mut out,
-        "# HELP hermes_prompt_cache_hits Prompt cache hits (system prompt unchanged)."
-    );
-    let _ = writeln!(&mut out, "# TYPE hermes_prompt_cache_hits counter");
-    let _ = writeln!(&mut out, "hermes_prompt_cache_hits {}", s.prompt_cache_hits);
-    let _ = writeln!(
-        &mut out,
-        "# HELP hermes_prompt_cache_misses Prompt cache misses (system prompt rebuilt)."
-    );
-    let _ = writeln!(&mut out, "# TYPE hermes_prompt_cache_misses counter");
-    let _ = writeln!(
-        &mut out,
-        "hermes_prompt_cache_misses {}",
-        s.prompt_cache_misses
-    );
+    if include_tools_and_cache {
+        let _ = writeln!(
+            &mut out,
+            "# HELP hermes_prompt_cache_hits Prompt cache hits (system prompt unchanged)."
+        );
+        let _ = writeln!(&mut out, "# TYPE hermes_prompt_cache_hits counter");
+        let _ = writeln!(&mut out, "hermes_prompt_cache_hits {}", s.prompt_cache_hits);
+        let _ = writeln!(
+            &mut out,
+            "# HELP hermes_prompt_cache_misses Prompt cache misses (system prompt rebuilt)."
+        );
+        let _ = writeln!(&mut out, "# TYPE hermes_prompt_cache_misses counter");
+        let _ = writeln!(
+            &mut out,
+            "hermes_prompt_cache_misses {}",
+            s.prompt_cache_misses
+        );
+    }
     out
 }
 

@@ -795,6 +795,7 @@ mod tests {
         "KOBOLDCPP_API_KEY",
         "TEXT_GENERATION_WEBUI_API_KEY",
         "TABBYAPI_API_KEY",
+        "OLLAMA_API_KEY",
     ];
 
     /// Save current env, then clear; restored when the guard drops.
@@ -1076,5 +1077,44 @@ mod tests {
                 ]
             );
         }
+
+        // Scenario 11: main runtime skips matching direct-key providers, local backend key, and EnvGuard restore.
+        std::env::set_var("OLLAMA_API_KEY", "sk-ollama");
+        assert_eq!(
+            provider_api_key_from_env("ollama-local").as_deref(),
+            Some("sk-ollama")
+        );
+        std::env::remove_var("OLLAMA_API_KEY");
+        let _ = provider_api_key_from_env("kimi");
+
+        for (provider, model) in [
+            ("anthropic", "claude-sonnet-4"),
+            ("zai", "glm-4.5"),
+            ("kimi", "kimi-k2.5"),
+        ] {
+            let mut main = AuxiliaryMainRuntime::new(provider, model);
+            main.api_key = Some("sk-main".into());
+            let (_, summary) =
+                build_auxiliary_client_with_main_runtime(AuxiliaryConfig::default(), Some(main));
+            assert!(
+                summary
+                    .skipped
+                    .iter()
+                    .any(|s| s == &format!("{provider} (covered by main runtime)")),
+                "{provider}: {:?}",
+                summary.skipped
+            );
+        }
+
+        std::env::set_var("DEEPSEEK_API_KEY", "sk-restore-me");
+        {
+            let _nested = EnvGuard::clear();
+            assert!(std::env::var("DEEPSEEK_API_KEY").is_err());
+        }
+        assert_eq!(
+            std::env::var("DEEPSEEK_API_KEY").ok().as_deref(),
+            Some("sk-restore-me")
+        );
+        std::env::remove_var("DEEPSEEK_API_KEY");
     }
 }

@@ -155,9 +155,12 @@ pub async fn maintain_graph_subscriptions(
             )
             .await?;
         let mut merged = raw.clone();
-        if let (Some(base), Some(patch)) = (merged.as_object_mut(), patched.as_object()) {
-            base.extend(patch.iter().map(|(k, v)| (k.clone(), v.clone())));
-        }
+        let _ = merged
+            .as_object_mut()
+            .zip(patched.as_object())
+            .map(|(base, patch)| {
+                base.extend(patch.iter().map(|(k, v)| (k.clone(), v.clone())));
+            });
         sync_graph_subscription_record(store, merged, Some("active"), true)?;
         renewed.push(json!({"candidate": candidate, "result": patched}));
     }

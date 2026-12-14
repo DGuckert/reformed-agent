@@ -1211,15 +1211,14 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                 .find(|m| m.role == hermes_core::MessageRole::Assistant)
                 .and_then(|m| m.content.as_deref())
             {
-                if let Ok(path_re) = Regex::new(r"path=([^\s]+)") {
-                    for cap in path_re.captures_iter(last_assistant) {
-                        let path = cap.get(1).map_or("", |m| m.as_str());
-                        if !evidence_files.iter().any(|v| v == path) {
-                            if Path::new(path).exists() {
-                                verified_existing += 1;
-                            }
-                            evidence_files.push(path.to_string());
+                let path_re = Regex::new(r"path=([^\s]+)").expect("valid path regex");
+                for cap in path_re.captures_iter(last_assistant) {
+                    let path = cap.get(1).map_or("", |m| m.as_str());
+                    if !evidence_files.iter().any(|v| v == path) {
+                        if Path::new(path).exists() {
+                            verified_existing += 1;
                         }
+                        evidence_files.push(path.to_string());
                     }
                 }
             }

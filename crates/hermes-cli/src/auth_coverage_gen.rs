@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use std::fs;
+#[cfg(unix)]
 use std::process::Command;
 
 #[test]

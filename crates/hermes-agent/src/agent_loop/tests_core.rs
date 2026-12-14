@@ -784,7 +784,8 @@ fn maybe_nous_401_diagnostic_returns_hint_for_nous_auth_failures() {
     assert!(diag.contains("Nous 401 — Portal authentication failed."));
     assert!(diag.contains("hermes auth add nous"));
     assert!(diag.contains("portal.nousresearch.com"));
-    assert!(diag.contains("/tmp/hermes-home/auth.json"));
+    let path = std::path::Path::new("/tmp/hermes-home").join("auth.json");
+    assert!(diag.contains(path.to_str().unwrap()));
 }
 
 #[test]
@@ -1900,6 +1901,27 @@ fn test_unknown_personality_name_does_not_add_overlay_block() {
     let prompt = agent.build_system_prompt("", &[], "gpt-4o");
     assert!(!prompt.contains("## Active Personality (unknown_persona)"));
     assert!(prompt.contains("You are Hermes Agent"));
+}
+
+#[test]
+fn test_build_system_prompt_includes_workspace_project_memory_snapshot() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let ws = tempfile::tempdir().expect("workspace");
+    let pm_dir = ws.path().join(".hermes").join("project-memory");
+    std::fs::create_dir_all(&pm_dir).unwrap();
+    std::fs::write(pm_dir.join("MEMORY.md"), "Project invariant alpha").unwrap();
+    let _cwd = EnvVarGuard::set("TERMINAL_CWD", ws.path().to_str().unwrap());
+    let config = AgentConfig {
+        hermes_home: Some(home.path().to_string_lossy().into_owned()),
+        ..AgentConfig::default()
+    };
+    let agent = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(DummyProvider),
+    );
+    let prompt = agent.build_system_prompt("", &[], "gpt-4o");
+    assert!(prompt.contains("Project invariant alpha"));
 }
 
 #[test]

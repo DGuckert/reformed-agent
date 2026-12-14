@@ -348,6 +348,17 @@ async fn expand_folder_reference(
 /// key can name a FIFO, and git then waits for a writer that never comes.
 const GIT_REFERENCE_TIMEOUT: Duration = Duration::from_secs(30);
 
+fn handle_git_join_result(
+    raw: &str,
+    run: Result<Result<std::process::Output, &'static str>, tokio::task::JoinError>,
+) -> Result<std::process::Output, String> {
+    match run {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(msg)) => Err(format!("{raw}: {msg}")),
+        Err(e) => Err(format!("{raw}: git command failed ({e})")),
+    }
+}
+
 /// Runs `git <subcommand> <args>` in `cwd` as the workspace snapshot does, so
 /// the repository's own configuration cannot make it run a program: the
 /// repository may be a clone of anyone's.
@@ -369,15 +380,9 @@ async fn expand_git_reference(
         output_within_timeout(&mut git, GIT_REFERENCE_TIMEOUT).ok_or("git timed out")
     })
     .await;
-    let output = match run {
-        Ok(Ok(output)) => output,
-        Ok(Err(msg)) => return (Some(format!("{}: {msg}", reference.raw)), None),
-        Err(e) => {
-            return (
-                Some(format!("{}: git command failed ({e})", reference.raw)),
-                None,
-            )
-        }
+    let output = match handle_git_join_result(&reference.raw, run) {
+        Ok(output) => output,
+        Err(warning) => return (Some(warning), None),
     };
     if !output.status.success() {
         return (
@@ -507,11 +512,14 @@ fn resolve_path(cwd: &Path, target: &str, allowed_root: Option<&Path>) -> Result
 }
 
 fn expand_user_path(input: &str) -> PathBuf {
+    expand_user_path_with_home(input, home_dir())
+}
+
+fn expand_user_path_with_home(input: &str, home: Option<PathBuf>) -> PathBuf {
     if !input.starts_with('~') {
         return PathBuf::from(input);
     }
     let rest = &input[1..];
-    let home = home_dir();
 
     if rest.is_empty() {
         return home.unwrap_or_else(|| PathBuf::from(input));
@@ -553,19 +561,9 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn current_username() -> Option<String> {
-    std::env::var("USER")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            std::env::var("LOGNAME")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
-        .or_else(|| {
-            std::env::var("USERNAME")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
+    ["USER", "LOGNAME", "USERNAME"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
 }
 
 fn is_valid_username(username: &str) -> bool {
@@ -576,11 +574,7 @@ fn is_valid_username(username: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
-    if current_username().as_deref() == Some(username) {
-        return home_dir();
-    }
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+fn lookup_home_in_passwd(passwd: &str, username: &str) -> Option<PathBuf> {
     for line in passwd.lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -597,6 +591,15 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
+    if current_username().as_deref() == Some(username) {
+        return home_dir();
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    lookup_home_in_passwd(&passwd, username)
 }
 
 #[cfg(not(unix))]
@@ -790,30 +793,7 @@ fn build_folder_listing(path: &Path, cwd: &Path, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
     use tempfile::tempdir;
-
-    struct EnvGuard {
-        key: &'static str,
-        original: Option<OsString>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let original = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, original }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.original {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
 
     #[tokio::test]
     async fn defaults_allowed_root_to_cwd() {
@@ -836,36 +816,36 @@ mod tests {
 
     #[tokio::test]
     async fn blocks_sensitive_home_and_hermes_paths() {
-        let td = tempdir().unwrap();
-        let _home_guard = EnvGuard::set("HOME", td.path().to_string_lossy().as_ref());
-        let _hermes_guard = EnvGuard::set(
-            "HERMES_HOME",
-            td.path().join(".hermes").to_string_lossy().as_ref(),
-        );
+        super::coverage_gen::in_isolated_env(
+            module_path!(),
+            "blocks_sensitive_home_and_hermes_paths",
+            |home| async move {
+                let hermes_env = home.join(".hermes/.env");
+                std::fs::create_dir_all(hermes_env.parent().unwrap()).unwrap();
+                std::fs::write(&hermes_env, "API_KEY=secret\n").unwrap();
 
-        let hermes_env = td.path().join(".hermes/.env");
-        std::fs::create_dir_all(hermes_env.parent().unwrap()).unwrap();
-        std::fs::write(&hermes_env, "API_KEY=secret\n").unwrap();
+                let ssh_key = home.join(".ssh/id_rsa");
+                std::fs::create_dir_all(ssh_key.parent().unwrap()).unwrap();
+                std::fs::write(&ssh_key, "PRIVATE-KEY\n").unwrap();
 
-        let ssh_key = td.path().join(".ssh/id_rsa");
-        std::fs::create_dir_all(ssh_key.parent().unwrap()).unwrap();
-        std::fs::write(&ssh_key, "PRIVATE-KEY\n").unwrap();
+                let result = preprocess_context_references_async(
+                    "read @file:.hermes/.env and @file:.ssh/id_rsa",
+                    &home,
+                    100_000,
+                    Some(&home),
+                )
+                .await;
 
-        let result = preprocess_context_references_async(
-            "read @file:.hermes/.env and @file:.ssh/id_rsa",
-            td.path(),
-            100_000,
-            Some(td.path()),
+                assert!(result.expanded);
+                assert!(!result.message.contains("API_KEY=secret"));
+                assert!(!result.message.contains("PRIVATE-KEY"));
+                assert!(result
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("sensitive credential")));
+            },
         )
         .await;
-
-        assert!(result.expanded);
-        assert!(!result.message.contains("API_KEY=secret"));
-        assert!(!result.message.contains("PRIVATE-KEY"));
-        assert!(result
-            .warnings
-            .iter()
-            .any(|w| w.contains("sensitive credential")));
     }
 
     #[tokio::test]
@@ -956,6 +936,84 @@ mod tests {
                 assert!(result.message.contains(change), "{}", result.message);
             }
             assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        }
+    }
+
+    #[tokio::test]
+    async fn git_unsafe_repo_url_read_error_and_home_fallbacks() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Corrupt .git/config causes read_only_git to return None on every git version.
+        let td = tempfile::tempdir().unwrap();
+        let repo = td.path().join("broken_git");
+        std::fs::create_dir_all(&repo).unwrap();
+        let init_status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init_status.success());
+        std::fs::write(repo.join(".git/config"), "[broken\n").unwrap();
+        let res = preprocess_context_references_async("@diff", &repo, 100_000, None).await;
+        assert!(res
+            .warnings
+            .iter()
+            .any(|w| w.contains("could not be run safely")));
+
+        // Truncated chunked response triggers response.text().await error.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n20\r\ntrunc")
+                .await;
+            let _ = socket.shutdown().await;
+        });
+        let url_ref = ContextReference {
+            kind: "url".into(),
+            target: format!("http://{addr}/"),
+            raw: format!("@url:http://{addr}/"),
+            start: 0,
+            end: 0,
+            line_start: None,
+            line_end: None,
+        };
+        let (warn, block) = expand_url_reference(&url_ref).await;
+        assert!(block.is_none());
+        assert!(warn.unwrap().contains("failed to read URL body"));
+
+        let join_err =
+            tokio::task::spawn_blocking(|| -> Result<std::process::Output, &'static str> {
+                panic!("simulated git task panic");
+            })
+            .await;
+        let err = handle_git_join_result("@diff", join_err).unwrap_err();
+        assert!(err.starts_with("@diff: git command failed ("), "{err}");
+
+        assert_eq!(
+            expand_user_path_with_home("~/docs", None),
+            PathBuf::from("~/docs")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            lookup_home_in_passwd(
+                "# comment\n\nalice:x:1000:1000::/home/alice:/bin/sh\n",
+                "alice"
+            ),
+            Some(PathBuf::from("/home/alice"))
+        );
+        #[cfg(not(unix))]
+        {
+            let user = current_username().expect("current username");
+            assert_eq!(lookup_home_for_username(&user), home_dir());
+            assert_eq!(
+                lookup_home_for_username("__hermes_nonexistent_user__"),
+                None
+            );
         }
     }
 }

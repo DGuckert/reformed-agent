@@ -207,6 +207,8 @@ mod tests {
         let provider = HonchoProvider::new(config);
         assert_eq!(provider.base_url, DEFAULT_HONCHO_BASE_URL);
         assert_eq!(provider.name(), "honcho");
+        assert_eq!(MemoryProviderPlugin::prefetch(&provider, "q", "s"), "");
+        MemoryProviderPlugin::sync_turn(&provider, "u", "a", "s");
     }
 
     #[test]

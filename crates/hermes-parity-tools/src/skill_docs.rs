@@ -612,6 +612,7 @@ mod extra_tests {
     fn skill_docs_edge_cases_cover_scalar_items_deep_layout_and_unclosed_sidebar() {
         assert_eq!(items(&Py::Int(7)), vec!["7"]);
         assert!(rewrite_sidebar("label: 'Skills',\nitems: [\n").is_err());
+        assert!(rewrite_sidebar(SKILLS_BLOCK_START).is_err());
         let dir = tempfile::tempdir().unwrap();
         let deep = dir.path().join("skills/a/b/c/d");
         std::fs::create_dir_all(&deep).unwrap();

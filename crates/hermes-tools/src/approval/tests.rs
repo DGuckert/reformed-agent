@@ -144,6 +144,7 @@ fn covers_empty_keys_yolo_toggle_tirith_persist_cron_and_authority_branches() {
     );
 
     let mut cron_ctx = CommandGuardContext::from_env();
+    cron_ctx.authority = None;
     cron_ctx.cron_session = true;
     cron_ctx.cron_approval_deny = true;
     assert!(

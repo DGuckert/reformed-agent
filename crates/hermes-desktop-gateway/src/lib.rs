@@ -757,6 +757,7 @@ async fn session(
             "skin": {},
             "change_events": false,
             "replay_epoch": chat.replay_epoch(),
+            "supported_methods": chat::registered_method_names(canonical),
         }},
     });
     if canonical {
@@ -1440,6 +1441,25 @@ mod tests {
             axum::http::HeaderValue::from_bytes(b"\xff").unwrap(),
         );
         assert!(!origin_allowed(&headers, 9119));
+        #[cfg(not(unix))]
+        {
+            let chat = Arc::new(make_chat());
+            let api = Arc::new(webapp::api::Api {
+                chat: Arc::clone(&chat),
+                home: None,
+                profile: "default".to_string(),
+            });
+            let gw = Gateway {
+                auth: Auth::Token(new_token()),
+                port: 9119,
+                chat,
+                api,
+                children: None,
+                child: false,
+                private: None,
+            };
+            assert!(browser_admit(&gw, &headers).is_none());
+        }
 
         // Dropped watch sender keeps Revoke::ended pending.
         let (tx, rx) = tokio::sync::watch::channel(1u64);

@@ -357,4 +357,172 @@ fn internal_parsers_stdout_budget_corrupt_head_and_restore_edge_guards() {
             & 0o777;
         assert_eq!(sec_mode, 0o600);
     }
+
+    // Staged temp cleanup handles leftover regular files, rejects directory obstructions, and
+    // removes the staged temp file when mode application fails.
+    let stage_dir = tempfile::tempdir().expect("stage_dir");
+    let stale_tmp = fs_ops::staged_temp_path(stage_dir.path(), "item.txt");
+    std::fs::write(&stale_tmp, b"stale").expect("write stale tmp");
+    fs_ops::cleanup_staged_temp(stage_dir.path(), "item.txt").expect("clean stale tmp");
+    assert!(!stale_tmp.exists());
+
+    std::fs::create_dir(&stale_tmp).expect("mkdir stale tmp");
+    assert!(matches!(
+        fs_ops::cleanup_staged_temp(stage_dir.path(), "item.txt"),
+        Err(CheckpointError::SymlinkOrSpecialFile(_))
+    ));
+    std::fs::remove_dir(&stale_tmp).expect("rmdir stale tmp");
+
+    let dest = stage_dir.path().join("item.txt");
+    assert!(matches!(
+        fs_ops::write_staged_atomic(stage_dir.path(), &dest, "item.txt", b"hello", |_| Err(
+            CheckpointError::GitFailed("injected mode error".into())
+        )),
+        Err(CheckpointError::GitFailed(_))
+    ));
+    assert!(!stale_tmp.exists());
+    assert!(!dest.exists());
+}
+
+#[test]
+fn covers_restore_and_rollback_missing_paths_provenance_and_budget_edges() {
+    use super::restore::verify_target_before_write;
+
+    let repo = init_repo();
+    let limits = CheckpointLimits::default();
+    let base_cp = capture_checkpoint(repo.path(), "s-rb", "t0", &[], &limits).expect("base");
+
+    // Restoring absent paths whose parent doesn't exist or file doesn't exist exercises None branches.
+    let restored_absent = restore_checkpoint(
+        repo.path(),
+        &base_cp,
+        None,
+        Some(&[
+            PathBuf::from("no-such-dir/missing.txt"),
+            PathBuf::from("absent-root.txt"),
+        ]),
+        &limits,
+    )
+    .expect("restore absent paths");
+    assert_eq!(restored_absent.len(), 2);
+
+    // Build backup (same.txt = "v1") and target (same.txt = "v1", added.txt = "new-data").
+    std::fs::write(repo.path().join("same.txt"), "v1").expect("same");
+    let backup = capture_checkpoint(
+        repo.path(),
+        "s-rb",
+        "backup",
+        &[PathBuf::from("same.txt")],
+        &limits,
+    )
+    .expect("backup");
+    std::fs::write(repo.path().join("added.txt"), "new-data").expect("added");
+    let target = capture_checkpoint(
+        repo.path(),
+        "s-rb",
+        "target",
+        &[PathBuf::from("same.txt"), PathBuf::from("added.txt")],
+        &limits,
+    )
+    .expect("target");
+
+    // Provenance verification failures on backup and target records.
+    let mut bad_backup = backup.clone();
+    bad_backup.commit_oid = "0".repeat(40);
+    assert!(rollback_pending_checkpoint(
+        repo.path(),
+        &bad_backup,
+        &target,
+        &[PathBuf::from("same.txt")],
+        &limits
+    )
+    .is_err());
+    let mut bad_target = target.clone();
+    bad_target.commit_oid = "0".repeat(40);
+    assert!(rollback_pending_checkpoint(
+        repo.path(),
+        &backup,
+        &bad_target,
+        &[PathBuf::from("same.txt")],
+        &limits
+    )
+    .is_err());
+
+    // Oversized file error on backup lookup and target lookup during rollback.
+    let tiny = CheckpointLimits {
+        max_file_bytes: 1,
+        ..CheckpointLimits::default()
+    };
+    assert!(rollback_pending_checkpoint(
+        repo.path(),
+        &backup,
+        &target,
+        &[PathBuf::from("same.txt")],
+        &tiny
+    )
+    .is_err());
+    let medium = CheckpointLimits {
+        max_file_bytes: 3,
+        ..CheckpointLimits::default()
+    };
+    assert!(rollback_pending_checkpoint(
+        repo.path(),
+        &backup,
+        &target,
+        &[PathBuf::from("added.txt")],
+        &medium
+    )
+    .is_err());
+
+    // verify_target_before_write detects divergence immediately before replacement.
+    assert!(matches!(
+        verify_target_before_write(&repo.path().join("added.txt"), "added.txt", None, 1024),
+        Err(CheckpointError::WorkspaceDiverged)
+    ));
+
+    // Rollback with absent path (parent missing -> (None, None)), unchanged same.txt (skip),
+    // and added.txt (present in target, absent in backup -> removed & parent synced).
+    let rolled = rollback_pending_checkpoint(
+        repo.path(),
+        &backup,
+        &target,
+        &[
+            PathBuf::from("no-such-dir/absent.txt"),
+            PathBuf::from("same.txt"),
+            PathBuf::from("added.txt"),
+        ],
+        &limits,
+    )
+    .expect("rollback");
+    assert_eq!(rolled, vec!["added.txt".to_string()]);
+    assert!(!repo.path().join("added.txt").exists());
+    restore::remove_regular_if_exists(
+        &repo.path().join("already-absent.txt"),
+        "already-absent.txt",
+    )
+    .expect("absent file removal is a no-op");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("same.txt")).expect("same"),
+        "v1"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = TempDir::new().expect("locked");
+        std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("ro");
+        assert!(matches!(
+            fs_ops::ensure_parent_dirs_nofollow(locked.path(), "sub/file.txt", &[]),
+            Err(CheckpointError::Io(_))
+        ));
+        std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o000))
+            .expect("noaccess");
+        assert!(matches!(
+            fs_ops::cleanup_staged_temp(locked.path(), "item.txt"),
+            Err(CheckpointError::Io(_))
+        ));
+        std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("restore");
+    }
 }

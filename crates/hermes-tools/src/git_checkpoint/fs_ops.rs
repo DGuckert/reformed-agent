@@ -1,10 +1,12 @@
 //! No-follow filesystem operations, permission policy and streaming Git blob hashing (`T3C-1`).
 
 use std::fs::{File, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Instant;
+
+use sha2::{Digest, Sha256};
 
 use super::limits::{
     hardened_git_cmd, run_git_bounded, run_git_checked, validate_hex_oid,
@@ -66,6 +68,10 @@ pub(super) fn open_regular_nofollow(
         }
         Err(e) => return Err(CheckpointError::Io(e)),
     };
+    verify_opened_regular(file, rel).map(Some)
+}
+
+fn verify_opened_regular(file: File, rel: &str) -> Result<File, CheckpointError> {
     let meta = file.metadata()?;
     #[cfg(windows)]
     {
@@ -78,7 +84,7 @@ pub(super) fn open_regular_nofollow(
     if !meta.file_type().is_file() {
         return Err(CheckpointError::SymlinkOrSpecialFile(rel.to_owned()));
     }
-    Ok(Some(file))
+    Ok(file)
 }
 
 /// Ensures parent directories for `rel` exist under `worktree_root`, verifying
@@ -92,9 +98,12 @@ pub(super) fn ensure_parent_dirs_nofollow(
     let mut cursor = worktree_root.to_path_buf();
     let segments: Vec<&str> = rel.split('/').collect();
     for seg in &segments[..segments.len().saturating_sub(1)] {
+        let parent = cursor.clone();
         cursor.push(seg);
-        if !cursor.exists() {
-            std::fs::create_dir(&cursor)?;
+        match std::fs::create_dir(&cursor) {
+            Ok(()) => sync_dir_durable(&parent)?,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => sync_dir_durable(&parent)?,
+            Err(e) => return Err(CheckpointError::Io(e)),
         }
     }
     Ok(cursor)
@@ -205,4 +214,172 @@ pub(crate) fn verify_tree_oid(
     let raw = run_git_checked(cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
     let oid = String::from_utf8_lossy(&raw).trim().to_owned();
     Ok(validate_hex_oid(&oid)?.to_owned())
+}
+
+pub(super) fn workspace_mode_matches(meta: &std::fs::Metadata, expected_mode: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let is_exec = meta.permissions().mode() & 0o111 != 0;
+        (expected_mode == "100755") == is_exec
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (meta, expected_mode);
+        true
+    }
+}
+
+pub(super) fn apply_file_mode(
+    tmp_path: &Path,
+    existing_dest: &Path,
+    git_mode: &str,
+) -> Result<(), CheckpointError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let existing_mode = std::fs::symlink_metadata(existing_dest)
+            .ok()
+            .filter(|m| m.file_type().is_file())
+            .map(|m| m.permissions().mode());
+        let perm = compute_restored_unix_mode(existing_mode, git_mode);
+        std::fs::set_permissions(tmp_path, std::fs::Permissions::from_mode(perm))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (
+            tmp_path,
+            existing_dest,
+            compute_restored_unix_mode(None, git_mode),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn require_regular_if_exists(abs: &Path, rel: &str) -> Result<bool, CheckpointError> {
+    if let Ok(meta) = std::fs::symlink_metadata(abs) {
+        if !meta.file_type().is_file() {
+            return Err(CheckpointError::SymlinkOrSpecialFile(rel.to_owned()));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(super) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().into()
+}
+
+pub(super) fn staged_temp_path(parent: &Path, rel: &str) -> PathBuf {
+    let digest = sha256_bytes(rel.as_bytes());
+    let tag = hex::encode(&digest[..8]);
+    parent.join(format!(".hermes-cp-restore-{tag}.tmp"))
+}
+
+pub(super) fn sync_dir_durable(dir: &Path) -> Result<(), CheckpointError> {
+    #[cfg(unix)]
+    {
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+        const DIR_SYNC_ACCESS: u32 = 0x0010_0083;
+        // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        const DIR_SYNC_FLAGS: u32 = 0x0220_0000;
+        OpenOptions::new()
+            .access_mode(DIR_SYNC_ACCESS)
+            .custom_flags(DIR_SYNC_FLAGS)
+            .open(dir)?
+            .sync_all()?;
+    }
+    Ok(())
+}
+
+pub(super) fn cleanup_staged_temp(parent: &Path, rel: &str) -> Result<(), CheckpointError> {
+    let tmp = staged_temp_path(parent, rel);
+    match std::fs::symlink_metadata(&tmp) {
+        Ok(meta) if meta.file_type().is_file() => {
+            std::fs::remove_file(&tmp)?;
+            sync_dir_durable(parent)?;
+            Ok(())
+        }
+        Ok(_) => Err(CheckpointError::SymlinkOrSpecialFile(rel.to_owned())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CheckpointError::Io(e)),
+    }
+}
+
+pub(super) fn write_staged_atomic<F>(
+    parent: &Path,
+    abs: &Path,
+    rel: &str,
+    bytes: &[u8],
+    apply_mode: F,
+) -> Result<(), CheckpointError>
+where
+    F: FnOnce(&Path) -> Result<(), CheckpointError>,
+{
+    cleanup_staged_temp(parent, rel)?;
+    let tmp = staged_temp_path(parent, rel);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(&tmp)?;
+    let publish = (|| -> Result<(), CheckpointError> {
+        file.write_all(bytes)?;
+        apply_mode(&tmp)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, abs)?;
+        Ok(())
+    })();
+    if let Err(err) = publish {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    sync_dir_durable(parent)?;
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod win_tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    use super::*;
+
+    #[test]
+    fn verify_opened_regular_rejects_reparse_point_handle() {
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = tmp.path().join("junc");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&link)
+            .unwrap();
+        assert!(matches!(
+            verify_opened_regular(file, "junc"),
+            Err(CheckpointError::SymlinkOrSpecialFile(_))
+        ));
+    }
 }

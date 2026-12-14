@@ -1302,9 +1302,10 @@ llm_providers:
 
     #[test]
     fn normalize_repo_relative_path_handles_absolute_and_relative() {
-        let root = PathBuf::from("/tmp/repo");
+        let root = std::env::temp_dir().join("repo");
         let rel = normalize_repo_relative_path(&root, "src/main.rs").expect("relative");
         assert_eq!(rel, "src/main.rs");
-        let abs = normalize_repo_relative_path(&root, "/tmp/repo/src/lib.rs").expect("abs");
+        let path = root.join("src/lib.rs");
+        let abs = normalize_repo_relative_path(&root, &path.to_string_lossy()).expect("abs");
         assert_eq!(abs, "src/lib.rs");
     }

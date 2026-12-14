@@ -44,6 +44,28 @@ pub fn show_composer(
     ime_active_this_frame: bool,
     chat_ready: bool,
 ) -> Option<String> {
+    show_composer_with_controls(
+        ui,
+        draft,
+        focused,
+        ime_composing,
+        ime_active_this_frame,
+        chat_ready,
+        |_| {},
+    )
+}
+
+/// Renders the docked autosizing composer with inline action-row controls beside `Send`,
+/// keeping total vertical height within the constrained viewport envelope.
+pub fn show_composer_with_controls(
+    ui: &mut Ui,
+    draft: &mut String,
+    focused: &mut bool,
+    ime_composing: bool,
+    ime_active_this_frame: bool,
+    chat_ready: bool,
+    controls: impl FnOnce(&mut Ui),
+) -> Option<String> {
     let will_have_text = !draft.trim().is_empty() || frame_has_nonempty_text(ui);
     let enter_sends = *focused
         && !ime_composing
@@ -77,7 +99,11 @@ pub fn show_composer(
     let can_send = chat_ready && !draft.trim().is_empty();
     let send_btn = egui::Button::new(egui::RichText::new("Send").color(palette::PLATINUM))
         .fill(palette::TYRIAN_PURPLE);
-    let send_clicked = ui.add_enabled(can_send, send_btn).clicked();
+    let mut send_clicked = false;
+    ui.horizontal_wrapped(|ui| {
+        send_clicked = ui.add_enabled(can_send, send_btn).clicked();
+        controls(ui);
+    });
 
     if (enter_sends || send_clicked) && can_send {
         Some(draft.clone())

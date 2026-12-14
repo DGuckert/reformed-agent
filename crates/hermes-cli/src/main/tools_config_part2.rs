@@ -440,7 +440,7 @@ mod tools_config_cov_tests {
 
         let (_, module) = module_path!().split_once("::").unwrap();
         for (mode, stdin_bytes) in [
-            ("tools-cancel", b"q\n".as_slice()),
+            ("tools-cancel", b"\xff".as_slice()),
             ("optional-cancel", b"\xff".as_slice()),
             ("optional-gateway", b"1\n\nq\n".as_slice()),
         ] {

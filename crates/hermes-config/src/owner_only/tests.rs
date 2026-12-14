@@ -72,6 +72,21 @@ fn a_volume_without_acls_is_refused() {
 }
 
 #[test]
+fn wide_rejects_embedded_nul() {
+    use std::os::windows::ffi::OsStringExt as _;
+    let bad = std::path::PathBuf::from(std::ffi::OsString::from_wide(&[
+        b'C' as u16,
+        b':' as u16,
+        b'\\' as u16,
+        b'a' as u16,
+        0,
+        b'b' as u16,
+    ]));
+    let err = windows::wide(&bad).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
 fn a_volume_check_failure_names_the_path() {
     use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     let path = Path::new(r"C:\fixture\token.json");
@@ -587,6 +602,12 @@ fn windows_security_descriptor_and_acl_rollback_error_paths() {
         OsString::from_wide(&[b'C' as u16, b':' as u16, b'\\' as u16, b'a' as u16, 0]);
     assert_eq!(
         windows::wide(Path::new(&embedded_nul)).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let verbatim_nul =
+        OsString::from_wide(&r"\\?\C:\a".encode_utf16().chain([0]).collect::<Vec<_>>());
+    assert_eq!(
+        windows::wide(Path::new(&verbatim_nul)).unwrap_err().kind(),
         io::ErrorKind::InvalidInput
     );
 

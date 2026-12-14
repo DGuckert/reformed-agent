@@ -456,6 +456,19 @@ fn access_policies_collect_users_admins_and_wildcards() {
 }
 
 #[test]
+fn dm_manager_authorizes_direct_user_allowlist_extra_keys() {
+    let mut config = hermes_config::GatewayConfig::default();
+    let mut platform = enabled_platform();
+    platform.extra.insert(
+        GATEWAY_CONFIG_DIRECT_USER_ALLOWLIST_EXTRA_KEYS[0].to_string(),
+        serde_json::json!(["alice"]),
+    );
+    config.platforms.insert("telegram".to_string(), platform);
+    let dm = build_gateway_dm_manager_with_lookup(&config, |_| None);
+    assert!(dm.is_authorized_for_platform("telegram", "alice"));
+}
+
+#[test]
 fn requirement_issues_report_missing_credentials() {
     let mut config = hermes_config::GatewayConfig::default();
     for name in ["weixin", "discord", "slack", "ntfy", "wecom_callback"] {

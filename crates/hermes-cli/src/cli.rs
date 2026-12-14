@@ -226,10 +226,14 @@ pub enum CliCommand {
     /// skills, SOUL.md, plugins, cron jobs and scripts. A dry run unless --apply.
     Migrate(MigrateArgs),
 
-    /// Import another coding agent's setup (Claude Code or Codex): its
-    /// instructions as memory entries, its MCP servers and its skills. A plan
+    /// Import another coding agent's setup (Claude Code, Codex or Cursor): its
+    /// instructions/rules as memory entries, its MCP servers and its skills. A plan
     /// unless --apply.
     ImportAgent(ImportAgentArgs),
+
+    /// Run a deterministic offline micro-benchmark of config load, skill-guard scanning,
+    /// secret redaction and binary footprint.
+    Bench(BenchArgs),
 
     /// Show version information.
     Version,
@@ -1158,12 +1162,22 @@ pub struct ImportAgentArgs {
     /// The agent to import from.
     #[arg(value_enum)]
     pub agent: crate::agent_import::SourceAgent,
-    /// The agent's folder [default: ~/.claude for Claude Code, ~/.codex for Codex].
+    /// The agent's folder [default: ~/.claude, ~/.codex or ~/.cursor].
     #[arg(long)]
     pub source: Option<std::path::PathBuf>,
     /// Write the import; without it the command only prints the plan.
     #[arg(long)]
     pub apply: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct BenchArgs {
+    /// Number of iterations per micro-benchmark (1..=1000).
+    #[arg(long, default_value_t = crate::commands::DEFAULT_BENCH_ITERATIONS)]
+    pub iterations: u32,
+    /// Emit machine-readable JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]

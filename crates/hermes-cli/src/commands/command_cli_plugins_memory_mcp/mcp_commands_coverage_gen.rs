@@ -1,6 +1,8 @@
 use super::{
-    command_on_path, handle_cli_mcp, upsert_sentrux_mcp_profile, SENTRUX_MCP_ARG,
-    SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME, UNREAL_MCP_SERVER_NAME, UNREAL_MCP_URL,
+    command_on_path, handle_cli_mcp, remove_reliquary_mcp_profile, upsert_reliquary_mcp_profile,
+    upsert_sentrux_mcp_profile, write_mcp_servers_with_yaml_rollback, RELIQUARY_MCP_COMMAND,
+    RELIQUARY_MCP_SERVER_NAME, SENTRUX_MCP_ARG, SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME,
+    UNREAL_MCP_SERVER_NAME, UNREAL_MCP_URL,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -372,6 +374,45 @@ fn mcp_edge_cases_cover_reachable_http_non_object_files_and_yaml_errors() {
         "config:",
     );
     assert!(upsert_sentrux_mcp_profile(yaml_blocked.root.path()).is_err());
+
+    // Rollback without pre-existing mcp_servers.json deletes the newly created JSON file.
+    let fresh_rollback = McpSandbox::new();
+    fs::create_dir(fresh_rollback.path("config.yaml")).unwrap();
+    assert!(upsert_reliquary_mcp_profile(fresh_rollback.root.path()).is_err());
+    assert!(!fresh_rollback.path(SERVERS_FILE).exists());
+
+    // Rollback failure itself is propagated alongside the original YAML error.
+    let rb_fail_path = fresh_rollback.path("rb_fail.json");
+    let rb_err = write_mcp_servers_with_yaml_rollback(
+        &rb_fail_path,
+        None,
+        &serde_json::Map::new(),
+        || {
+            fs::remove_file(&rb_fail_path).unwrap();
+            Err(hermes_core::AgentError::Config("yaml failed".into()))
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(rb_err.contains("yaml failed"));
+    assert!(rb_err.contains("failed to restore mcp_servers.json"));
+
+    // Existing JSON containing both reliquary and another server is preserved on both
+    // upsert and remove when YAML update fails (I3).
+    let rollback_sandbox = McpSandbox::new();
+    let original_json = r#"{"other":{"command":"echo"},"reliquary":{"command":"reliquary"}}"#;
+    fs::write(rollback_sandbox.path(SERVERS_FILE), original_json).unwrap();
+    fs::create_dir(rollback_sandbox.path("config.yaml")).unwrap();
+    assert!(upsert_reliquary_mcp_profile(rollback_sandbox.root.path()).is_err());
+    assert_eq!(
+        fs::read_to_string(rollback_sandbox.path(SERVERS_FILE)).unwrap(),
+        original_json
+    );
+    assert!(remove_reliquary_mcp_profile(rollback_sandbox.root.path()).is_err());
+    assert_eq!(
+        fs::read_to_string(rollback_sandbox.path(SERVERS_FILE)).unwrap(),
+        original_json
+    );
 }
 
 include!("mcp_commands_part2_coverage_gen.rs");

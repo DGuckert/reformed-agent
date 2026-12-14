@@ -640,5 +640,21 @@ mod checkpoint_http_tests {
             err_msg.contains("502") && err_msg.contains("upstream down"),
             "{err_msg}"
         );
+
+        std::env::remove_var("CONTEXTLATTICE_API_KEY");
+        Mock::given(method("POST"))
+            .and(path("/memory/write"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .expect(1)
+            .mount(&err_server)
+            .await;
+        let no_key_res = tokio::task::spawn_blocking(|| {
+            write_contextlattice_checkpoint("runbooks/kanban/b1", "board.md", "body")
+        })
+        .await
+        .expect("checkpoint without api key");
+        assert!(no_key_res.is_ok(), "{no_key_res:?}");
+        let reqs = err_server.received_requests().await.unwrap();
+        assert!(!reqs.last().unwrap().headers.contains_key("authorization"));
     }
 }

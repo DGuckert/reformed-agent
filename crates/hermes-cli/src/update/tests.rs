@@ -43,6 +43,7 @@ fn binary_archive(data: &[u8]) -> Vec<u8> {
     )])
 }
 
+#[cfg(unix)]
 fn sums(archive: &[u8]) -> Vec<u8> {
     let other = "0".repeat(64);
     let hash = hex::encode(Sha256::digest(archive));

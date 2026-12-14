@@ -351,17 +351,11 @@ fn resolve_cwd(cwd: Option<&Path>) -> PathBuf {
 fn workspace_root(cwd: &Path) -> Option<PathBuf> {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let home = home_dir();
-    let marker = marker_root(&cwd);
-    if let Some(marker) = marker {
-        if home.as_deref() != Some(marker.as_path()) {
-            return Some(marker);
-        }
+    if let Some(marker) = marker_root(&cwd).filter(|m| home.as_deref() != Some(m.as_path())) {
+        return Some(marker);
     }
-    let git = git_root(&cwd);
-    if let Some(git) = git {
-        if home.as_deref() != Some(git.as_path()) {
-            return Some(git);
-        }
+    if let Some(git) = git_root(&cwd).filter(|g| home.as_deref() != Some(g.as_path())) {
+        return Some(git);
     }
     None
 }
@@ -563,12 +557,9 @@ fn append_git_snapshot(root: &Path, guard: LazyFetchGuard, lines: &mut Vec<Strin
         git.command(GitRead::Status).args(["--short", "--branch"]),
         GIT_SNAPSHOT_TIMEOUT,
     );
-    let Some(output) = status else {
+    let Some(output) = status.filter(|output| output.status.success()) else {
         return;
     };
-    if !output.status.success() {
-        return;
-    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut status_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     for line in stdout.lines() {
@@ -643,10 +634,9 @@ mod tests {
     /// Whether this git can produce the snapshot of a repository without a
     /// promisor remote.
     fn git_snapshot_supported() -> bool {
-        git_has_no_lazy_fetch() || {
-            let version = Command::new("git").arg("version").output().unwrap();
-            is_git_2_39_1_or_later(&String::from_utf8_lossy(&version.stdout))
-        }
+        let version = Command::new("git").arg("version").output().unwrap();
+        let by_version = is_git_2_39_1_or_later(&String::from_utf8_lossy(&version.stdout));
+        git_has_no_lazy_fetch() || by_version
     }
 
     /// Each way a repository's config can name a promisor remote. Git reads
@@ -1269,10 +1259,10 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(status.success());
+            let label = String::from_utf8_lossy(config);
             assert!(
                 workspace_git(&repo, LazyFetchGuard::NoPromisorRemote).is_none(),
-                "{}",
-                String::from_utf8_lossy(config)
+                "{label}"
             );
         }
     }
@@ -1406,5 +1396,65 @@ mod tests {
                 "{drivers} filter drivers"
             );
         }
+    }
+
+    #[test]
+    fn coding_context_misc_paths_and_git_conflicts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = RuntimeMode {
+            profile: ContextProfileKind::Coding,
+            mode: CodingContextMode::On,
+            workspace_root: None,
+            model: None,
+        };
+        assert_eq!(mode.system_blocks().len(), 1);
+        assert!(
+            !coding_hidden_skill_categories(Some("cli"), Some(tmp.path()), Some("on")).is_empty()
+        );
+
+        std::fs::write(
+            tmp.path().join("pyproject.toml"),
+            "[project]\nname = \"x\"\n",
+        )
+        .unwrap();
+        assert!(detected_project_markers(tmp.path()).contains(&"pyproject.toml".to_string()));
+
+        // Empty git repo has no commits -> git_last_commit returns None
+        let empty_repo = tmp.path().join("empty_repo");
+        std::fs::create_dir_all(&empty_repo).unwrap();
+        let init_status = Command::new("git")
+            .args(["init", "-q"])
+            .arg(&empty_repo)
+            .status()
+            .unwrap();
+        assert!(init_status.success());
+        assert!(git_snapshot_supported());
+        assert!(git_last_commit(&empty_repo, LazyFetchGuard::NoPromisorRemote).is_none());
+
+        // Create a real merge conflict (UU) so append_git_snapshot records conflicts=1
+        let conflict_repo = tmp.path().join("conflict_repo");
+        git_init(&conflict_repo);
+        let run_git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(&conflict_repo)
+                .args(["-c", "user.name=Test", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        std::fs::write(conflict_repo.join("f.txt"), "base\n").unwrap();
+        assert!(run_git(&["add", "f.txt"]).status.success());
+        assert!(run_git(&["commit", "-m", "base"]).status.success());
+        assert!(run_git(&["checkout", "-b", "other"]).status.success());
+        std::fs::write(conflict_repo.join("f.txt"), "other\n").unwrap();
+        assert!(run_git(&["commit", "-am", "other"]).status.success());
+        assert!(run_git(&["checkout", "-"]).status.success());
+        std::fs::write(conflict_repo.join("f.txt"), "main\n").unwrap();
+        assert!(run_git(&["commit", "-am", "main"]).status.success());
+        let _ = run_git(&["merge", "other"]);
+        let mut lines = Vec::new();
+        append_git_snapshot(&conflict_repo, LazyFetchGuard::NoPromisorRemote, &mut lines);
+        assert!(lines.iter().any(|l| l.contains("conflicts=1")), "{lines:?}");
     }
 }

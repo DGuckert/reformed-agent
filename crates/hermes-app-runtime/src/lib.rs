@@ -24,9 +24,14 @@ use hermes_provider_runtime::{
 use serde_json::Value;
 
 mod tool_wiring;
+pub mod turn_checkpoints;
 pub use tool_wiring::{
     bind_terminal_approval, bridge_offered_tools_with, bridge_tool_registry_with,
     bridge_tool_schemas,
+};
+pub use turn_checkpoints::{
+    RecoveryAction, RevertJournal, RevertJournalState, RevertOutcome, TurnCheckpointCoordinator,
+    TurnCheckpointEntry, TurnCheckpointError,
 };
 
 pub const QUERY_ALLOW_TOOLS_ENV_KEY: &str = "HERMES_QUERY_ALLOW_TOOLS";
@@ -132,6 +137,17 @@ fn configured_agent_max_tokens(provider_config: Option<&LlmProviderConfig>) -> O
 }
 
 pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
+    build_agent_config_with_reasoning(config, model, None)
+}
+
+/// Builds an [`AgentConfig`] for `model`, optionally merging a validated per-turn
+/// `reasoning_effort` override into `extra_body["reasoning_effort"]` so provider adapters
+/// apply it for this turn without mutating shared gateway config.
+pub fn build_agent_config_with_reasoning(
+    config: &GatewayConfig,
+    model: &str,
+    reasoning_effort: Option<&str>,
+) -> AgentConfig {
     let (resolved_provider, _) = resolve_provider_and_model(config, model);
     let runtime_provider = normalize_runtime_provider_name(resolved_provider.as_str());
     let provider_config = active_llm_provider_config(
@@ -143,6 +159,13 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
     let max_tokens = configured_agent_max_tokens(provider_config);
     let mut extra_body =
         merge_service_tier_extra_body(provider_extra_body, config.agent.normalized_service_tier());
+    if let Some(effort) = reasoning_effort.map(str::trim).filter(|v| !v.is_empty()) {
+        extra_body = Some(with_extra_body_field(
+            extra_body,
+            "reasoning_effort",
+            Value::String(effort.to_string()),
+        ));
+    }
     if config.agent.native_image_input() {
         // The provider strips `supports_vision` from the request and sends image parts.
         extra_body = Some(with_extra_body_field(

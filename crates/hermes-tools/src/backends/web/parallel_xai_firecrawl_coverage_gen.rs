@@ -715,7 +715,10 @@ async fn isolated_environment_configuration() {
 fn ddgs_tavily_crawl_and_firecrawl_managed_constructors() {
     crate::test_env::with_env(
         &[
-            ("WEB_SEARCH_BACKEND", Some(std::path::Path::new("ddgs"))),
+            (
+                "HERMES_WEB_SEARCH_BACKEND",
+                Some(std::path::Path::new("ddgs")),
+            ),
             ("WEB_CRAWL_BACKEND", Some(std::path::Path::new("tavily"))),
             ("TAVILY_API_KEY", None),
         ],
@@ -742,4 +745,6 @@ fn ddgs_tavily_crawl_and_firecrawl_managed_constructors() {
     };
     let fc = FirecrawlExtractBackend::from_managed(&managed);
     assert_eq!(fc.transport.label(), "managed");
+    let fc_search = FirecrawlSearchBackend::from_managed(&managed);
+    assert_eq!(fc_search.transport.label(), "managed");
 }

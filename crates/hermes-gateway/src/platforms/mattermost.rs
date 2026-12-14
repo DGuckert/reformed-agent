@@ -1677,6 +1677,40 @@ mod tests {
         assert!(matches!(err, GatewayError::Auth(_)));
         assert!(!loop_adapter.is_running());
         loop_task.finish().await;
+
+        // Clean disconnect after stop() takes the non-running Ok(()) branch in ws_loop.
+        let stop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stop_addr = stop_listener.local_addr().unwrap();
+        let stop_adapter = Arc::new(
+            MattermostAdapter::new(MattermostConfig {
+                server_url: format!("http://{stop_addr}"),
+                token: "tok".into(),
+                team_id: None,
+                proxy: AdapterProxyConfig::default(),
+                reply_to_mode: "off".into(),
+            })
+            .unwrap(),
+        );
+        stop_adapter.start().await.unwrap();
+        let stopper = stop_adapter.clone();
+        let stop_task = tokio::spawn(async move {
+            let (stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), stop_listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
+            let mut ws = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio_tungstenite::accept_async(stream),
+            )
+            .await
+            .expect("ws accept timed out")
+            .unwrap();
+            stopper.stop().await.unwrap();
+            let _ = ws.close(None).await;
+        });
+        stop_adapter.ws_loop(drop).await.unwrap();
+        stop_task.await.unwrap();
     }
 }
 

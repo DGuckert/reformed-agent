@@ -10,6 +10,17 @@ use url::Url;
 
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
+mod checked_fetch;
+mod dns_resolver;
+pub use checked_fetch::{
+    checked_get, checked_get_bytes, validate_checked_url, CheckedFetchError, CheckedGetOptions,
+    CheckedResponse, MAX_CHECKED_REDIRECTS,
+};
+pub use dns_resolver::{
+    CheckedFetchPolicy, SafeFetchClient, SafeFetchPoolLimits, SafePublicDnsResolver,
+    DEFAULT_CONNECT_TIMEOUT,
+};
+
 const METADATA_HOSTNAMES: [&str; 3] = [
     "metadata.google.internal",
     "metadata.goog",
@@ -50,7 +61,7 @@ fn config_allow_private_urls() -> bool {
         })
 }
 
-fn global_allow_private_urls() -> bool {
+pub(crate) fn global_allow_private_urls() -> bool {
     let mut guard = ALLOW_PRIVATE_URLS_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -146,27 +157,34 @@ pub(crate) fn is_blocked_ip(ip: &IpAddr) -> bool {
     }
 }
 
+const ALWAYS_BLOCKED_METADATA_IPV6: [Ipv6Addr; 3] = [
+    Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254), // AWS IMDSv2 IPv6
+    Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0023), // AWS EKS Pod Identity
+    Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254), // GCP IPv6 metadata
+];
+
 fn is_always_blocked_ipv4(ip: &Ipv4Addr) -> bool {
     let octets = ip.octets();
-    (octets[0] == 169 && octets[1] == 254) || octets == [100, 100, 100, 200]
+    (octets[0] == 169 && octets[1] == 254)
+        || octets == [100, 100, 100, 200]
+        || octets == [168, 63, 129, 16]
 }
 
-fn is_always_blocked_ip(ip: &IpAddr) -> bool {
+pub(crate) fn is_always_blocked_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_always_blocked_ipv4(v4),
         IpAddr::V6(v6) => {
             if let Some(v4) = embedded_ipv4(v6) {
                 return is_always_blocked_ipv4(&v4);
             }
-            is_nat64_local_use(v6)
-                || is_teredo(v6)
-                || *v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+            is_nat64_local_use(v6) || is_teredo(v6) || ALWAYS_BLOCKED_METADATA_IPV6.contains(v6)
         }
     }
 }
 
-fn is_metadata_hostname(host: &str) -> bool {
-    METADATA_HOSTNAMES.contains(&host)
+pub(crate) fn is_metadata_hostname(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.');
+    METADATA_HOSTNAMES.contains(&trimmed)
 }
 
 fn qq_multimedia_benchmark_exception(host: &str, scheme: &str, ip: &IpAddr) -> bool {
@@ -266,7 +284,7 @@ pub(crate) fn authority_ambiguity(url: &str, floor: bool) -> Option<&'static str
 }
 
 /// `Url::host_str` keeps the brackets of an IPv6 literal (`[::1]`).
-fn ip_literal(host: &str) -> &str {
+pub(crate) fn ip_literal(host: &str) -> &str {
     host.strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host)
@@ -438,23 +456,27 @@ impl ToolHandler for UrlSafetyHandler {
 mod tests {
     use super::*;
 
-    struct EnvVarGuard {
+    pub(super) struct EnvVarGuard {
         key: &'static str,
         old: Option<String>,
     }
 
     impl EnvVarGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        pub(super) fn set(key: &'static str, value: &str) -> Self {
             let old = std::env::var(key).ok();
             std::env::set_var(key, value);
-            reset_allow_private_cache_for_tests();
+            if key == "HERMES_ALLOW_PRIVATE_URLS" {
+                reset_allow_private_cache_for_tests();
+            }
             Self { key, old }
         }
 
         fn remove(key: &'static str) -> Self {
             let old = std::env::var(key).ok();
             std::env::remove_var(key);
-            reset_allow_private_cache_for_tests();
+            if key == "HERMES_ALLOW_PRIVATE_URLS" {
+                reset_allow_private_cache_for_tests();
+            }
             Self { key, old }
         }
     }
@@ -465,7 +487,9 @@ mod tests {
                 Some(value) => std::env::set_var(self.key, value),
                 None => std::env::remove_var(self.key),
             }
-            reset_allow_private_cache_for_tests();
+            if self.key == "HERMES_ALLOW_PRIVATE_URLS" {
+                reset_allow_private_cache_for_tests();
+            }
         }
     }
 

@@ -255,9 +255,7 @@ impl WebhookAdapter {
             .map_err(|e| GatewayError::ConnectionFailed(format!("Invalid address {host}: {e}")))?
             .collect();
         Self::validate_auth_safety(&self.config, &self.replay_store)?;
-        let addr = *addrs.first().ok_or_else(|| {
-            GatewayError::ConnectionFailed(format!("Invalid address {host}: no address"))
-        })?;
+        let addr = first_bind_addr(host, &addrs)?;
 
         info!(
             "Webhook adapter starting on port {} at path {}",
@@ -285,39 +283,38 @@ impl WebhookAdapter {
             };
 
             info!("Webhook server listening on {addr}");
-            let mut shutdown_rx = shutdown_rx;
 
-            loop {
-                tokio::select! {
-                    accept = listener.accept() => {
-                        match accept {
-                            Ok((stream, peer)) => {
-                                let config = config.clone();
-                                let outbound_queue = outbound_queue.clone();
-                                let inbound_tx = inbound_tx.clone();
-                                let seen_deliveries = seen_deliveries.clone();
-                                let rate_windows = rate_windows.clone();
-                                let replay_store = replay_store.clone();
-                                let clock = clock.clone();
-                                tokio::spawn(async move {
-                                    if let Err(e) = handle_webhook_request(
-                                        stream, peer, config,
-                                        outbound_queue, inbound_tx, seen_deliveries, rate_windows,
-                                        replay_store, clock,
-                                    ).await {
-                                        debug!("Webhook connection error from {peer}: {e}");
-                                    }
-                                });
-                            }
-                            Err(e) => warn!("Webhook accept error: {e}"),
-                        }
-                    }
-                    _ = &mut shutdown_rx => {
-                        info!("Webhook server shutting down");
-                        break;
-                    }
-                }
-            }
+            super::listener::serve_connections(
+                shutdown_rx,
+                || listener.accept(),
+                |stream, peer| {
+                    let config = config.clone();
+                    let outbound_queue = outbound_queue.clone();
+                    let inbound_tx = inbound_tx.clone();
+                    let seen_deliveries = seen_deliveries.clone();
+                    let rate_windows = rate_windows.clone();
+                    let replay_store = replay_store.clone();
+                    let clock = clock.clone();
+                    tokio::spawn(async move {
+                        let res = handle_webhook_request(
+                            stream,
+                            peer,
+                            config,
+                            outbound_queue,
+                            inbound_tx,
+                            seen_deliveries,
+                            rate_windows,
+                            replay_store,
+                            clock,
+                        )
+                        .await;
+                        log_webhook_connection_result(peer, res);
+                    });
+                },
+                log_webhook_accept_error,
+            )
+            .await;
+            info!("Webhook server shutting down");
         });
 
         self.base.mark_running();
@@ -1140,6 +1137,25 @@ pub fn fuzz_request(request: &[u8], template: &str) {
     }
 }
 
+fn first_bind_addr(host: &str, addrs: &[SocketAddr]) -> Result<SocketAddr, GatewayError> {
+    addrs.first().copied().ok_or_else(|| {
+        GatewayError::ConnectionFailed(format!("Invalid address {host}: no address"))
+    })
+}
+
+fn log_webhook_connection_result(
+    peer: SocketAddr,
+    result: Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) {
+    if let Err(e) = result {
+        debug!("Webhook connection error from {peer}: {e}");
+    }
+}
+
+fn log_webhook_accept_error(e: &std::io::Error) {
+    warn!("Webhook accept error: {e}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1166,16 +1182,22 @@ mod tests {
         sign(secret, &msg)
     }
 
-    fn temp_replay_path() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hermes-wh-test-{}", uuid::Uuid::new_v4()));
-        dir.join("replay.sqlite3")
+    fn make_adapter(mut config: WebhookConfig) -> (tempfile::TempDir, WebhookAdapter) {
+        let dir = tempfile::tempdir().unwrap();
+        config.replay_store_path = Some(dir.path().join("replay.sqlite3"));
+        (dir, WebhookAdapter::new(config).with_clock(test_clock()))
     }
 
-    fn make_adapter(mut config: WebhookConfig) -> WebhookAdapter {
-        if config.replay_store_path.is_none() {
-            config.replay_store_path = Some(temp_replay_path());
-        }
-        WebhookAdapter::new(config).with_clock(test_clock())
+    #[test]
+    fn replay_fixture_removes_the_database_after_the_adapter_closes() {
+        let path = {
+            let (_dir, adapter) =
+                make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+            let path = adapter.config.replay_store_path.clone().unwrap();
+            assert!(path.is_file());
+            path
+        };
+        assert!(!path.parent().unwrap().exists());
     }
 
     #[test]
@@ -1202,13 +1224,13 @@ mod tests {
                 secret: "INSECURE_NO_AUTH".to_string(),
                 signature_scheme: WebhookSignatureScheme::Generic,
                 profile: "default".to_string(),
-                replay_store_path: Some(temp_replay_path()),
+                replay_store_path: None,
                 invalid_config_error: None,
                 rate_limit: default_webhook_rate_limit(),
                 max_body_bytes: default_webhook_max_body_bytes(),
                 routes: BTreeMap::new(),
             };
-            let adapter = WebhookAdapter::new(config);
+            let (_dir, adapter) = make_adapter(config);
             let err = WebhookAdapter::validate_auth_safety(&adapter.config, &adapter.replay_store)
                 .unwrap_err();
             assert!(
@@ -1239,14 +1261,14 @@ mod tests {
     #[tokio::test]
     async fn loopback_host_names_start() {
         for host in ["127.0.0.1", "localhost", "::1"] {
-            let adapter = make_adapter(WebhookConfig {
+            let (dir, adapter) = make_adapter(WebhookConfig {
                 host: host.into(),
                 port: 0,
                 path: "/webhook".into(),
                 secret: "loopback-secret".into(),
                 signature_scheme: WebhookSignatureScheme::Generic,
                 profile: "default".into(),
-                replay_store_path: Some(temp_replay_path()),
+                replay_store_path: None,
                 invalid_config_error: None,
                 rate_limit: default_webhook_rate_limit(),
                 max_body_bytes: default_webhook_max_body_bytes(),
@@ -1257,13 +1279,24 @@ mod tests {
                 .await
                 .unwrap_or_else(|e| panic!("{host}: {e}"));
             adapter.stop().await.unwrap();
+            // stop signals the detached listener. Windows needs its SQLite handle closed.
+            let store = Arc::downgrade(adapter.replay_store.as_ref().unwrap());
+            drop(adapter);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.strong_count() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the stopped listener releases its replay store");
+            dir.close().expect("remove the closed replay database");
         }
     }
 
     #[tokio::test]
     async fn malformed_bind_host_leaves_adapter_stopped() {
         let config = config_with_route_secret("127.0.0.1\0", "fixture-route-secret");
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         let error = adapter.start().await.unwrap_err();
         assert!(matches!(
             error,
@@ -1289,7 +1322,7 @@ mod tests {
             r#"{"chat_id":"fixture-chat","text":"A fixture note","user_id":"fixture-sender"}"#,
             "",
         );
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(tx).await;
         let task = adapter
@@ -1346,7 +1379,7 @@ mod tests {
             secret: "global-secret".into(),
             signature_scheme: WebhookSignatureScheme::Generic,
             profile: "default".into(),
-            replay_store_path: Some(temp_replay_path()),
+            replay_store_path: None,
             invalid_config_error: None,
             rate_limit: default_webhook_rate_limit(),
             max_body_bytes: default_webhook_max_body_bytes(),
@@ -1368,21 +1401,21 @@ mod tests {
                 "INSECURE_NO_AUTH",
                 " INSECURE_NO_AUTH ",
             ] {
-                let route = WebhookAdapter::new(config_with_route_secret(host, secret));
+                let (_route_dir, route) = make_adapter(config_with_route_secret(host, secret));
                 let err = WebhookAdapter::validate_auth_safety(&route.config, &route.replay_store)
                     .unwrap_err();
                 assert!(err.to_string().contains("'open'"), "{err}");
 
                 let mut global_cfg = config_with_route_secret(host, "route-secret");
                 global_cfg.secret = secret.into();
-                let global = WebhookAdapter::new(global_cfg);
+                let (_global_dir, global) = make_adapter(global_cfg);
                 assert!(
                     WebhookAdapter::validate_auth_safety(&global.config, &global.replay_store)
                         .is_err()
                 );
             }
         }
-        let svix = WebhookAdapter::new(config_with_route_secret(
+        let (_svix_dir, svix) = make_adapter(config_with_route_secret(
             "0.0.0.0",
             "whsec_YWdlbnRtYWlsLXNlY3JldA==",
         ));
@@ -1395,11 +1428,11 @@ mod tests {
         let lookalikes = [" whsec_", "whsec_!!"];
         for host in ["0.0.0.0", "127.0.0.1"] {
             for secret in lookalikes {
-                let route = WebhookAdapter::new(config_with_route_secret(host, secret));
+                let (_route_dir, route) = make_adapter(config_with_route_secret(host, secret));
                 WebhookAdapter::validate_auth_safety(&route.config, &route.replay_store).unwrap();
                 let mut global_cfg = config_with_route_secret(host, "route-secret");
                 global_cfg.secret = secret.into();
-                let global = WebhookAdapter::new(global_cfg);
+                let (_global_dir, global) = make_adapter(global_cfg);
                 WebhookAdapter::validate_auth_safety(&global.config, &global.replay_store).unwrap();
             }
         }
@@ -1474,7 +1507,7 @@ mod tests {
             secret: "global-secret".into(),
             signature_scheme: WebhookSignatureScheme::Generic,
             profile: "default".into(),
-            replay_store_path: Some(temp_replay_path()),
+            replay_store_path: None,
             invalid_config_error: None,
             rate_limit: 30,
             max_body_bytes: default_webhook_max_body_bytes(),
@@ -1529,13 +1562,14 @@ mod tests {
             .unwrap();
         let (server, _) = listener.accept().await.unwrap();
         let (_read, mut writer) = server.into_split();
+        let dir = tempfile::tempdir().unwrap();
         let ctx = RoutePayloadContext {
             config,
             outbound_queue: Arc::new(RwLock::new(VecDeque::new())),
             inbound_tx: Arc::new(RwLock::new(None)),
             seen_deliveries: Arc::new(RwLock::new(HashMap::new())),
             rate_windows: Arc::new(RwLock::new(HashMap::new())),
-            replay_store: WebhookReplayStore::open(temp_replay_path()).map(Arc::new),
+            replay_store: WebhookReplayStore::open(dir.path().join("replay.sqlite3")).map(Arc::new),
             clock: test_clock(),
         };
         let raw = format!(
@@ -1572,7 +1606,7 @@ mod tests {
             secret: "global-secret".into(),
             signature_scheme: WebhookSignatureScheme::Generic,
             profile: "default".into(),
-            replay_store_path: Some(temp_replay_path()),
+            replay_store_path: None,
             invalid_config_error: None,
             rate_limit: 30,
             max_body_bytes: default_webhook_max_body_bytes(),
@@ -1636,7 +1670,7 @@ mod tests {
     #[tokio::test]
     async fn empty_connection_and_unknown_path_do_not_queue_messages() {
         let config = config_with_route_secret("127.0.0.1", "route-fixture");
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(sender).await;
 
@@ -1658,7 +1692,7 @@ mod tests {
     async fn signed_simple_requests_forward_only_valid_payloads_within_the_body_limit() {
         let mut config = config_with_route_secret("127.0.0.1", "route-secret");
         config.max_body_bytes = 128;
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(8);
         adapter.set_inbound_sender(sender).await;
         let body = r#"{"chat_id":"fixture-chat","user_id":"fixture-user","text":"hello","metadata":{"count":2}}"#;
@@ -1728,7 +1762,7 @@ mod tests {
         assert_eq!(config.max_body_bytes, 1_048_576);
         assert!(config.routes.is_empty());
 
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(sender).await;
         let text = "Survey complete.\n".repeat(1024);
@@ -1752,7 +1786,7 @@ mod tests {
         route.user_id = Some("{actor}".into());
         route.idempotency_header = Some("X-Fixture-Id".into());
         route.rate_limit = Some(1);
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(8);
         adapter.set_inbound_sender(sender).await;
 
@@ -1829,7 +1863,7 @@ mod tests {
         route.event_types = vec!["checked_in".into()];
         route.prompt = Some("{event_type} on {route_name}".into());
         route.rate_limit = Some(0);
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(sender).await;
 
@@ -1850,7 +1884,7 @@ mod tests {
     async fn outbound_poll_needs_the_global_secret() {
         for host in ["0.0.0.0", "127.0.0.1"] {
             let config = config_with_route_secret(host, "route-secret");
-            let adapter = make_adapter(config);
+            let (_dir, adapter) = make_adapter(config);
             adapter.send_message("chat-1", "reply", None).await.unwrap();
             for headers in [
                 String::new(),
@@ -1884,7 +1918,7 @@ mod tests {
     async fn outbound_poll_supports_repeated_polls_when_inbound_scheme_is_non_timestamped() {
         let mut config = config_with_route_secret("127.0.0.1", "route-secret");
         config.signature_scheme = WebhookSignatureScheme::Github;
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         adapter.send_message("chat-1", "m1", None).await.unwrap();
 
         // Properly formatted inbound GitHub signature header is rejected on the Hermes-owned outbound endpoint.
@@ -1950,7 +1984,7 @@ mod tests {
             route.deliver_extra.insert("chat_id".into(), extra.clone());
             config.routes.insert((*name).into(), route.clone());
         }
-        let adapter = make_adapter(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(4);
         adapter.set_inbound_sender(sender).await;
 
@@ -1991,7 +2025,7 @@ mod tests {
     #[tokio::test]
     async fn adapter_queues_edited_text_files_and_images_in_order() {
         let config = config_with_route_secret("127.0.0.1", "route-fixture");
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         adapter
             .edit_message("workshop", "first-message", "Schedule updated")
             .await
@@ -2049,7 +2083,8 @@ mod tests {
         let ticks = Arc::new(AtomicI64::new(TEST_NOW));
         let ticks_ref = Arc::clone(&ticks);
         // Clock advances by 500s on every call; if admission sampled twice, verify & store would desync.
-        let adapter = WebhookAdapter::new(config).with_clock(Arc::new(move || {
+        let (_dir, adapter) = make_adapter(config);
+        let adapter = adapter.with_clock(Arc::new(move || {
             Some(ticks_ref.fetch_add(500, Ordering::SeqCst))
         }));
         let (sender, mut received) = tokio::sync::mpsc::channel(4);
@@ -2080,8 +2115,7 @@ mod tests {
         assert_eq!(received.try_recv().unwrap().text, "hi");
 
         // Adapter with missing replay store fails closed with 404 and zero side effects.
-        let mut no_store_cfg = config_with_route_secret("127.0.0.1", "route-secret");
-        no_store_cfg.replay_store_path = None;
+        let no_store_cfg = config_with_route_secret("127.0.0.1", "route-secret");
         let no_store = WebhookAdapter::new(no_store_cfg).with_clock(test_clock());
         let (s2, mut r2) = tokio::sync::mpsc::channel(2);
         no_store.set_inbound_sender(s2).await;
@@ -2100,11 +2134,8 @@ mod tests {
             r#"{"event":"created"}"#,
             "X-Webhook-Event: a\r\nX-Webhook-Event: b\r\n",
         );
-        let dup_ev_reply = request_reply(
-            &make_adapter(config_with_route_secret("127.0.0.1", "route-secret")),
-            &dup_ev,
-        )
-        .await;
+        let (_dir, adapter) = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        let dup_ev_reply = request_reply(&adapter, &dup_ev).await;
         assert!(dup_ev_reply.starts_with("HTTP/1.1 400 "), "{dup_ev_reply}");
 
         let dup_del = signed_post_at(
@@ -2114,11 +2145,8 @@ mod tests {
             r#"{"event":"created"}"#,
             "X-Webhook-Delivery: d1\r\nX-Webhook-Delivery: d2\r\n",
         );
-        let dup_del_reply = request_reply(
-            &make_adapter(config_with_route_secret("127.0.0.1", "route-secret")),
-            &dup_del,
-        )
-        .await;
+        let (_dir, adapter) = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        let dup_del_reply = request_reply(&adapter, &dup_del).await;
         assert!(
             dup_del_reply.starts_with("HTTP/1.1 400 "),
             "{dup_del_reply}"
@@ -2129,7 +2157,7 @@ mod tests {
     async fn fragmented_tcp_request_head_is_accumulated_and_admitted() {
         use tokio::io::AsyncReadExt;
 
-        let adapter = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        let (_dir, adapter) = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
         let (sender, mut received) = tokio::sync::mpsc::channel(2);
         adapter.set_inbound_sender(sender).await;
 
@@ -2170,7 +2198,7 @@ mod tests {
 
     #[tokio::test]
     async fn webhook_accessors_bind_error_delivery_id_and_reason_phrases() {
-        let adapter = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        let (_dir, adapter) = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
         assert_eq!(adapter.config().host, "127.0.0.1");
         assert_eq!(PlatformAdapter::platform_name(&adapter), "webhook");
 
@@ -2197,8 +2225,19 @@ mod tests {
         };
         assert_eq!(delivery_id(&headers, &route).as_deref(), Some("custom-99"));
 
+        let (_, _, blank_headers) =
+            ParsedHeaders::parse_strict(b"POST / HTTP/1.1\r\nX-Custom-Id:   ")
+                .expect("blank headers");
+        assert_eq!(delivery_id(&blank_headers, &route), None);
+
         // reason_phrase 403 and fallback arm
         assert_eq!(reason_phrase(403), "Forbidden");
         assert_eq!(reason_phrase(418), "OK");
+
+        // first_bind_addr empty slice + webhook connection/accept error loggers
+        assert!(first_bind_addr("empty.test", &[]).is_err());
+        let peer: SocketAddr = "127.0.0.1:9999".parse().unwrap();
+        log_webhook_connection_result(peer, Err(std::io::Error::other("conn boom").into()));
+        log_webhook_accept_error(&std::io::Error::other("accept boom"));
     }
 }

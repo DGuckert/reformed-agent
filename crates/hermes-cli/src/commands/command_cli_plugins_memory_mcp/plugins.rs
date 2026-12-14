@@ -530,96 +530,19 @@ fn short_sha(sha: &str) -> String {
     sha.chars().take(8).collect()
 }
 
+#[path = "plugin_security_scan_io.rs"]
+mod plugin_security_scan_io;
+#[path = "plugin_security_scan.rs"]
+mod plugin_security_scan;
+
 fn inspect_plugin_install(root: &std::path::Path) -> (Vec<String>, bool) {
-    let warnings = scan_plugin_security(root);
-    let hard_block = warnings.iter().any(|warning| {
-        warning.contains("curl piped to shell")
-            || warning.contains("wget piped to shell")
-            || warning.contains("curl|sh style install")
-    });
-    (warnings, hard_block)
+    plugin_security_scan::inspect_plugin_install(root)
 }
 
 /// Static scan of a cloned plugin tree: risky patterns in scripts/config.
+#[cfg(test)]
 fn scan_plugin_security(root: &std::path::Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let manifest = root.join("plugin.yaml");
-    if manifest.exists() {
-        if let Ok(text) = std::fs::read_to_string(&manifest) {
-            if text.contains("post_install") || text.contains("postInstall") {
-                out.push(
-                    "plugin.yaml declares post_install / postInstall — review before running the plugin"
-                        .into(),
-                );
-            }
-            if Regex::new(r"(?i)curl\s+[^|\n]*\|\s*(ba)?sh")
-                .ok()
-                .and_then(|re| re.find(&text))
-                .is_some()
-            {
-                out.push("plugin.yaml references curl|sh style install — high risk".into());
-            }
-        }
-    }
-
-    let risky_file_patterns: &[(&str, &[(&str, &str)])] = &[(
-        r"\.(sh|bash|zsh|py|rb|ps1|fish)$",
-        &[
-            (r"(?i)\bcurl\s+[^|\n]*\|\s*(ba)?sh", "curl piped to shell"),
-            (r"(?i)\bwget\s+[^|\n]*\|\s*(ba)?sh", "wget piped to shell"),
-            (r"(?i)\beval\s*\(", "eval("),
-            (r"(?i)\bexec\s*\(", "exec("),
-            (r"(?i)(base64[._-]?decode|atob)\s*\(", "base64 decode"),
-            (r"(?i)\brm\s+-rf\s+/", "rm -rf on absolute path"),
-        ],
-    )];
-
-    fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
-        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if dir.is_dir() && (name == ".git" || name == "target" || name == "node_modules") {
-            return;
-        }
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, files);
-                } else if p.is_file() {
-                    files.push(p);
-                }
-            }
-        }
-    }
-
-    let mut files = Vec::new();
-    walk(root, &mut files);
-
-    for fp in files {
-        let fname = fp.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if fname == ".DS_Store" {
-            continue;
-        }
-        let rel = fp.strip_prefix(root).unwrap_or(&fp).display().to_string();
-        let Ok(content) = std::fs::read_to_string(&fp) else {
-            continue;
-        };
-        for (ext_re, rules) in risky_file_patterns {
-            let re_ext = Regex::new(ext_re).expect("valid plugin extension regex");
-            if !re_ext.is_match(fname) {
-                continue;
-            }
-            for (pat, label) in *rules {
-                let re = Regex::new(pat).expect("valid plugin security rule regex");
-                if re.is_match(&content) {
-                    out.push(format!("{}: {}", rel, label));
-                }
-            }
-        }
-    }
-
-    out.sort();
-    out.dedup();
-    out
+    inspect_plugin_install(root).0
 }
 
 /// The `origin` URL in a plugin checkout's own config file, read without
@@ -849,3 +772,11 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
 #[cfg(test)]
 #[path = "plugins_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_plugins_memory_mcp_plugins;
+
+#[cfg(test)]
+#[path = "plugins_security_scan_tests.rs"]
+mod plugins_security_scan_tests;
+
+#[cfg(test)]
+#[path = "plugins_security_scan_platform_tests.rs"]
+mod plugins_security_scan_platform_tests;

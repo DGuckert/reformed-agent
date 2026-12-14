@@ -137,6 +137,44 @@ struct SetupModelOption {
     label: &'static str,
 }
 
+enum SetupOAuth {
+    Nous,
+    OpenAiCodex,
+    OpenAi,
+    Anthropic,
+    Qwen,
+    GeminiCli,
+}
+
+impl SetupModelOption {
+    fn oauth_flow(&self) -> Option<SetupOAuth> {
+        match self.provider {
+            "nous" => Some(SetupOAuth::Nous),
+            "openai-codex" => Some(SetupOAuth::OpenAiCodex),
+            "openai" => Some(SetupOAuth::OpenAi),
+            "anthropic" => Some(SetupOAuth::Anthropic),
+            "qwen-oauth" => Some(SetupOAuth::Qwen),
+            "google-gemini-cli" => Some(SetupOAuth::GeminiCli),
+            _ => None,
+        }
+    }
+
+    fn prompt_oauth_flow(&self, reader: &mut dyn std::io::BufRead) -> Option<SetupOAuth> {
+        use std::io::Write;
+
+        let flow = self.oauth_flow()?;
+        print!(
+            "\nAuthenticate with {} OAuth flow now? [Y/n]: ",
+            setup_provider_display(self.provider)
+        );
+        std::io::stdout().flush().ok();
+        let mut answer = String::new();
+        reader.read_line(&mut answer).ok();
+        let declined = matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no");
+        (!declined).then_some(flow)
+    }
+}
+
 const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     SetupModelOption {
         provider: "openai",
@@ -911,7 +949,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     let provider_labels: Vec<String> = provider_defaults
         .iter()
         .map(|option| {
-            let auth_label = if provider_supports_oauth(option.provider) {
+            let auth_label = if option.oauth_flow().is_some() {
                 "OAuth/API key"
             } else if option.provider == "bedrock" {
                 "AWS credentials"
@@ -960,19 +998,12 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     let mut selected_nous_managed_tools_enabled: Option<bool> = None;
     let mut selected_vertex_config: Option<hermes_config::VertexConfig> = None;
 
-    if provider_supports_oauth(&selected_provider) {
-        print!(
-            "\nAuthenticate with {} OAuth flow now? [Y/n]: ",
-            selected_provider_label
-        );
-        io::stdout().flush().ok();
-        let mut answer = String::new();
-        stdin.read_line(&mut answer).ok();
-        let use_oauth = !matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no");
-        if use_oauth {
-            let store = FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
-            let manager = AuthManager::new(store);
-            if selected_provider == "nous" {
+    let oauth_flow = selected_option.prompt_oauth_flow(&mut stdin.lock());
+    if let Some(flow) = oauth_flow {
+        let store = FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
+        let manager = AuthManager::new(store);
+        match flow {
+            SetupOAuth::Nous => {
                 let (resolved, auth_path, _imported_existing, state) =
                     resolve_or_fresh_login_nous(&manager, true).await?;
                 println!("  ✓ Saved Nous OAuth state: {}", auth_path.display());
@@ -985,9 +1016,9 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(DEFAULT_NOUS_CLIENT_ID);
                 selected_oauth_client_id = Some(client_id.to_string());
-                stored_provider_secret_in_vault = true;
                 selected_nous_oauth_authenticated = true;
-            } else if selected_provider == "openai-codex" {
+            }
+            SetupOAuth::OpenAiCodex => {
                 let imported = discover_existing_openai_codex_oauth()?;
                 let state = if let Some(imported) = imported {
                     println!(
@@ -1020,8 +1051,8 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 selected_oauth_token_url = Some(CODEX_OAUTH_TOKEN_URL.to_string());
                 selected_oauth_client_id = Some(CODEX_OAUTH_CLIENT_ID.to_string());
                 selected_base_url_override = Some(DEFAULT_CODEX_BASE_URL.to_string());
-                stored_provider_secret_in_vault = true;
-            } else if selected_provider == "openai" {
+            }
+            SetupOAuth::OpenAi => {
                 let imported = discover_existing_openai_oauth()?;
                 let state = if let Some(imported) = imported {
                     println!(
@@ -1051,8 +1082,8 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 selected_oauth_token_url = Some(CODEX_OAUTH_TOKEN_URL.to_string());
                 selected_oauth_client_id = Some(CODEX_OAUTH_CLIENT_ID.to_string());
                 selected_base_url_override = Some(DEFAULT_CODEX_BASE_URL.to_string());
-                stored_provider_secret_in_vault = true;
-            } else if selected_provider == "anthropic" {
+            }
+            SetupOAuth::Anthropic => {
                 let imported = discover_existing_anthropic_oauth()?;
                 let (source_label, state) = if let Some(imported) = imported {
                     println!(
@@ -1086,8 +1117,8 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                     .await?;
                 selected_oauth_token_url = Some(ANTHROPIC_OAUTH_TOKEN_URL.to_string());
                 selected_oauth_client_id = Some(ANTHROPIC_OAUTH_CLIENT_ID.to_string());
-                stored_provider_secret_in_vault = true;
-            } else if selected_provider == "qwen-oauth" {
+            }
+            SetupOAuth::Qwen => {
                 let creds = resolve_qwen_runtime_credentials(
                     false,
                     true,
@@ -1111,8 +1142,8 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 selected_base_url_override = Some(creds.base_url.clone());
                 selected_oauth_token_url = Some(QWEN_OAUTH_TOKEN_URL.to_string());
                 selected_oauth_client_id = Some(QWEN_OAUTH_CLIENT_ID.to_string());
-                stored_provider_secret_in_vault = true;
-            } else if selected_provider == "google-gemini-cli" {
+            }
+            SetupOAuth::GeminiCli => {
                 let creds =
                     login_google_gemini_cli_oauth(GeminiOAuthLoginOptions::default()).await?;
                 let auth_state = serde_json::json!({
@@ -1139,9 +1170,9 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                     })
                     .await?;
                 selected_base_url_override = Some(creds.base_url.clone());
-                stored_provider_secret_in_vault = true;
             }
         }
+        stored_provider_secret_in_vault = true;
     }
 
     if selected_provider == "nous" {
@@ -1457,6 +1488,49 @@ mod setup_flow_cov_tests {
     use super::*;
 
     #[test]
+    fn setup_offers_a_login_flow_for_every_oauth_provider() {
+        let defaults = setup_provider_defaults();
+        for option in &defaults {
+            assert_eq!(
+                option.oauth_flow().is_some(),
+                provider_supports_oauth(option.provider),
+                "{}",
+                option.provider
+            );
+        }
+        let offered: std::collections::BTreeSet<_> = defaults
+            .into_iter()
+            .filter(|option| option.oauth_flow().is_some())
+            .map(|option| option.provider)
+            .collect();
+        let supported: std::collections::BTreeSet<_> =
+            hermes_cli::providers::OAUTH_CAPABLE_PROVIDERS
+                .iter()
+                .copied()
+                .collect();
+        assert_eq!(offered, supported);
+    }
+
+    #[test]
+    fn setup_oauth_prompt_only_consumes_an_answer_for_supported_providers() {
+        let providers = setup_provider_defaults();
+        let option = |name| {
+            providers
+                .iter()
+                .find(|option| option.provider == name)
+                .unwrap()
+        };
+        let mut input = &b"No\n\nnext\n"[..];
+        assert!(option("openrouter").prompt_oauth_flow(&mut input).is_none());
+        assert!(option("nous").prompt_oauth_flow(&mut input).is_none());
+        assert!(matches!(
+            option("google-gemini-cli").prompt_oauth_flow(&mut input),
+            Some(SetupOAuth::GeminiCli)
+        ));
+        assert_eq!(input, b"next\n");
+    }
+
+    #[test]
     fn env_helpers_and_nous_default_pick_cover_edge_cases() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.env");
@@ -1573,78 +1647,95 @@ mod setup_flow_cov_tests {
         }
 
         let openrouter_idx = provider_idx("openrouter");
-        let home = tempfile::tempdir().unwrap();
-        let config_dir = home.path().join(".hermes");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        std::fs::write(
-            config_dir.join("SOUL.md"),
-            "# Hermes Agent Persona\n\n<!--\nCustomize this file to control how Hermes communicates.\nThis file is loaded every message; no restart needed.\nDelete this file (or leave it empty) to use the default personality.\n-->",
-        )
-        .unwrap();
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
-        cmd.arg("--exact")
-            .arg(format!(
-                "{module}::run_setup_oauth_fallbacks_env_key_custom_model_and_legacy_soul"
-            ))
-            .arg("--nocapture")
-            .env_clear()
-            .current_dir(home.path())
-            .env(MODE, "run-ok")
-            .env("HOME", home.path())
-            .env("HERMES_HOME", &config_dir)
-            .env("XDG_CONFIG_HOME", home.path().join("config"))
-            .env("XDG_DATA_HOME", home.path().join("data"))
-            .env("XDG_STATE_HOME", home.path().join("state"))
-            .env("XDG_CACHE_HOME", home.path().join("cache"))
-            .env("HTTPS_PROXY", "http://127.0.0.1:9")
-            .env("ALL_PROXY", "http://127.0.0.1:9")
-            .env("OPENROUTER_API_KEY", "sk-test-env")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-            cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
-        }
-        let mut child = cmd.spawn().unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let stdout_pipe = child.stdout.take().unwrap();
-        let stderr_pipe = child.stderr.take().unwrap();
-        let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let res: std::io::Result<Vec<u8>> = (|| {
-                use std::io::{BufRead, Write};
-                writeln!(stdin, "1\n{openrouter_idx}\n")?;
-                stdin.flush()?;
-                let mut reader = std::io::BufReader::new(stdout_pipe);
-                let mut line = String::new();
-                let mut captured = String::new();
-                let mut sent_custom = false;
-                while reader.read_line(&mut line)? > 0 {
-                    captured.push_str(&line);
-                    if !sent_custom && line.contains("Custom model ID") {
-                        let num = line.trim().split(')').next().unwrap();
-                        writeln!(stdin, "{num}\nopenrouter:custom-1")?;
-                        stdin.flush()?;
-                        sent_custom = true;
+        let default_model = setup_provider_defaults()[openrouter_idx - 1].model;
+        for (custom_input, expected_model) in [
+            (Some("openrouter:custom-1"), "openrouter:custom-1"),
+            (Some(""), default_model),
+            (None, default_model),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let config_dir = home.path().join(".hermes");
+            std::fs::create_dir_all(&config_dir).unwrap();
+            std::fs::write(
+                config_dir.join("SOUL.md"),
+                "# Hermes Agent Persona\n\n<!--\nCustomize this file to control how Hermes communicates.\nThis file is loaded every message; no restart needed.\nDelete this file (or leave it empty) to use the default personality.\n-->",
+            )
+            .unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+            cmd.arg("--exact")
+                .arg(format!(
+                    "{module}::run_setup_oauth_fallbacks_env_key_custom_model_and_legacy_soul"
+                ))
+                .arg("--nocapture")
+                .env_clear()
+                .current_dir(home.path())
+                .env(MODE, "run-ok")
+                .env("HOME", home.path())
+                .env("HERMES_HOME", &config_dir)
+                .env("XDG_CONFIG_HOME", home.path().join("config"))
+                .env("XDG_DATA_HOME", home.path().join("data"))
+                .env("XDG_STATE_HOME", home.path().join("state"))
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("HTTPS_PROXY", "http://127.0.0.1:9")
+                .env("ALL_PROXY", "http://127.0.0.1:9")
+                .env("OPENROUTER_API_KEY", "sk-test-env")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+                cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
+            }
+            let mut child = cmd.spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let stdout_pipe = child.stdout.take().unwrap();
+            let stderr_pipe = child.stderr.take().unwrap();
+            let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let res: std::io::Result<Vec<u8>> = (|| {
+                    use std::io::{BufRead, Write};
+                    writeln!(stdin, "1\n{openrouter_idx}\n")?;
+                    stdin.flush()?;
+                    let mut reader = std::io::BufReader::new(stdout_pipe);
+                    let mut line = String::new();
+                    let mut captured = String::new();
+                    while reader.read_line(&mut line)? > 0 {
+                        captured.push_str(&line);
+                        if let Some(num) = line.trim().strip_suffix(". Custom model ID…") {
+                            if let Some(model) = custom_input {
+                                let index =
+                                    num.trim().parse::<usize>().map_err(std::io::Error::other)?;
+                                writeln!(stdin, "{index}\n{model}")?;
+                            } else {
+                                writeln!(stdin, "invalid")?;
+                            }
+                            stdin.flush()?;
+                        }
+                        line.clear();
                     }
-                    line.clear();
-                }
-                drop(stdin);
-                Ok(captured.into_bytes())
-            })();
-            let _ = stdout_tx.send(res);
-        });
-        let stderr_rx = crate::test_subprocess_helpers::spawn_pipe_reader(stderr_pipe);
-        let (status, stdout, stderr) = crate::test_subprocess_helpers::wait_bounded(
-            child,
-            std::time::Duration::from_secs(15),
-            "mode=run-ok",
-            stdout_rx,
-            stderr_rx,
-        );
-        assert!(
-            status.success() && stdout.contains(PASS),
-            "mode=run-ok failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        );
+                    drop(stdin);
+                    Ok(captured.into_bytes())
+                })();
+                let _ = stdout_tx.send(res);
+            });
+            let stderr_rx = crate::test_subprocess_helpers::spawn_pipe_reader(stderr_pipe);
+            let (status, stdout, stderr) = crate::test_subprocess_helpers::wait_bounded(
+                child,
+                std::time::Duration::from_secs(15),
+                "mode=run-ok",
+                stdout_rx,
+                stderr_rx,
+            );
+            assert!(
+                status.success() && stdout.contains(PASS),
+                "mode=run-ok failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            assert_eq!(
+                stdout.contains("Custom model ID for OpenRouter"),
+                custom_input.is_some(),
+                "{stdout}"
+            );
+            let config = load_user_config_file(&config_dir.join("config.yaml")).unwrap();
+            assert_eq!(config.model.as_deref(), Some(expected_model));
+        }
     }
 }

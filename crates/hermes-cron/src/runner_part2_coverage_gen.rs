@@ -384,6 +384,8 @@ async fn deliver_result_handles_all_target_kinds_and_silence() {
     }
 
     let r = runner();
+    let owner = crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]);
+    let job = CronJob::new("* * * * *", "report").with_owner(owner.clone());
     let result = AgentResult {
         messages: vec![
             Message::assistant("report ready"),
@@ -393,25 +395,35 @@ async fn deliver_result_handles_all_target_kinds_and_silence() {
     };
 
     let origin = deliver_config(DeliverTarget::Origin);
-    r.deliver_result(&result, &origin).await;
+    r.deliver_result(&job, "run-origin", &result, &origin, Some(&owner))
+        .await
+        .unwrap();
 
     let local = deliver_config(DeliverTarget::Local);
-    r.deliver_result(&result, &local).await;
+    r.deliver_result(&job, "run-local", &result, &local, Some(&owner))
+        .await
+        .unwrap();
 
     let telegram = deliver_config(DeliverTarget::Telegram);
-    r.deliver_result(&result, &telegram).await;
+    r.deliver_result(&job, "run-tg", &result, &telegram, Some(&owner))
+        .await
+        .unwrap();
 
     let silent = AgentResult {
         messages: vec![Message::assistant("[SILENT] nothing new")],
         ..AgentResult::default()
     };
-    r.deliver_result(&silent, &local).await;
+    r.deliver_result(&job, "run-silent", &silent, &local, Some(&owner))
+        .await
+        .unwrap();
 
     let no_assistant = AgentResult {
         messages: vec![Message::user("only user".to_string())],
         ..AgentResult::default()
     };
-    r.deliver_result(&no_assistant, &local).await;
+    r.deliver_result(&job, "run-none", &no_assistant, &local, Some(&owner))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -421,13 +433,18 @@ async fn deliver_error_handles_all_target_kinds() {
     }
 
     let r = runner();
+    let owner = crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]);
+    let job = CronJob::new("* * * * *", "report").with_owner(owner.clone());
     for target in [
         DeliverTarget::Origin,
         DeliverTarget::Local,
         DeliverTarget::Telegram,
     ] {
         let cfg = deliver_config(target);
-        assert!(r.deliver_error("  boom  ", &cfg).await.is_ok());
+        assert!(r
+            .deliver_error(&job, "run-err", "  boom  ", &cfg, Some(&owner))
+            .await
+            .is_ok());
     }
 }
 

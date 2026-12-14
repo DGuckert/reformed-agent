@@ -1021,6 +1021,7 @@ mod tests {
         assert!(is_local_endpoint("192.168.1.999"));
         assert!(is_local_endpoint("100.64.0.999"));
         assert!(!is_local_endpoint("8.8.8.999"));
+        assert!(!is_local_endpoint("a.b.c.d"));
     }
 
     #[test]

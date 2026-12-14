@@ -133,9 +133,11 @@ fn active_provider(config: &GatewayConfig) -> Option<String> {
     }
 
     if config.llm_providers.len() == 1 {
-        if let Some((provider, _)) = config.llm_providers.iter().next() {
-            return normalize_provider_with_credentials_marker(provider);
-        }
+        return config
+            .llm_providers
+            .keys()
+            .next()
+            .and_then(|provider| normalize_provider_with_credentials_marker(provider));
     }
 
     None
@@ -444,6 +446,16 @@ mod tests {
             detect_provider_from_config(&single).as_deref(),
             Some("openrouter")
         );
+
+        let unmatched = GatewayConfig {
+            model: Some("unmatched-model".to_string()),
+            llm_providers: HashMap::from([
+                ("openrouter".to_string(), LlmProviderConfig::default()),
+                ("anthropic".to_string(), LlmProviderConfig::default()),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(detect_provider_from_config(&unmatched), None);
     }
 
     #[test]

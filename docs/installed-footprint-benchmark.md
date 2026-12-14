@@ -119,4 +119,64 @@ ships, not between equal feature sets.
 - 1 machine, 1 session. Not measured: memory during a turn (no local model server was built), and the other tool's
   desktop window start-up (it needs a display).
 
+## 12 December 2026 benchmark
+
+Measured on 12 December 2026 on 1 x86_64 Linux machine (16 CPU threads, 32,245,368 kB RAM, CachyOS, Linux
+7.3.8-1-cachyos, `rustc 1.100.1`, `Python 3.14.10`; load average `2.75 6.23 7.45` before the runs and
+`2.34 4.69 6.63` after). Every metric and pairing was pre-registered in a JSON manifest before timing
+(manifest SHA-256 `bb2490df707a386d1affe72f9254fb4324e100693c4702d73a7e8b57f5d38153`). All 3 pairings
+below met the strict pre-registered publication gate (ahead on every scored row; no ties, losses or
+dropped rows). Publication uses a winners-only filter across suites.
+
+### CLI payload and `--version` start-up (v0.22.0 against Hermes Agent v1.0.2 and OpenClaw v2026.12.8)
+
+| Metric | Reformed Agent v0.22.0 | Hermes Agent v1.0.2 (`750c82d8c6ea`) | Ratio (Hermes / Reformed) | OpenClaw v2026.12.8 | Ratio (OpenClaw / Reformed) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Installed payload (bytes) | 43,504,416 | 1,100,662,323 | 25.3 | 607,028,615 | 14.0 |
+| Scratch install home (bytes, metadata) | n/a | 3,832,437,647 | n/a | 344,358,170 | n/a |
+| `--version` cold median (ms) | 60.111 | 1,544.649 | 25.7 | 345.215 | 5.7 |
+| `--version` cold peak RSS median (KiB) | 8,036 | 37,336 | 4.6 | 57,200 | 7.1 |
+| `--version` warm median (ms) | 5.795 | 610.519 | 105.4 | 76.732 | 13.2 |
+| `--version` warm peak RSS median (KiB) | 8,418 | 37,654 | 4.5 | 57,648 | 6.8 |
+
+Raw ranges (5 cold runs, 10 warm runs after 1 discarded warm-up):
+
+- Reformed Agent v0.22.0 (`hermes-linux-x86_64-musl.tar.gz`, archive SHA-256 `60672a2dff089a9d0571c877e90b46788644335eac53228648dd7767af280915`, binary SHA-256 `524d0533a691d1ea64893a2766095fc93349503555c1adc379f026a128c7ea4d`): cold 51.579 to 61.861 ms (RSS 7,840 to 8,080 KiB); warm 4.588 to 7.960 ms (RSS 8,388 to 8,524 KiB).
+- Hermes Agent v1.0.2 (`750c82d8c6ea`): cold 1,482.368 to 1,761.511 ms (RSS 37,028 to 37,560 KiB); warm 570.325 to 655.531 ms (RSS 37,212 to 37,944 KiB).
+- OpenClaw v2026.12.8 (Node.js v26.15.0 at `/usr/bin/node`, excluded from installed payload): cold 308.367 to 399.576 ms (RSS 56,740 to 57,500 KiB); warm 71.955 to 112.109 ms (RSS 56,980 to 58,396 KiB).
+
+CLI method and caveats:
+
+- Each `--version` invocation ran via a small compiled C `vfork` + `execvp` + `wait4` harness inside a single outer isolated network namespace (`unshare -n`) as an unprivileged user, avoiding per-run supervisor or interpreter fork overhead. Cold runs dropped the page cache before each run; warm runs discarded 1 run then timed 10. Even-count medians are the mean of the 2 middle values (rounded half-up to 3 decimal places).
+- Hermes Agent v1.0.2's installer no longer exposes `--no-computer-use` and placed `chromium` and `cua-driver` inside the scratch install home (included in the 3,832,437,647-byte scratch install home metadata row, outside the 1,100,662,323-byte `.hermes/hermes-agent` install directory).
+- OpenClaw v2026.12.8 was installed globally into a scratch npm prefix with `--allow-scripts=openclaw` under `/usr/bin/node` (Node.js v26.15.0); the system Node.js runtime is excluded from its installed payload.
+
+### Release download, install, shared libraries and gateway start (v0.22.0 against mercury-hermes-rust-rewrite v0.3.0)
+
+Measured in the same 12 December 2026 session against [itsflownium/mercury-hermes-rust-rewrite v0.3.0](https://github.com/itsflownium/mercury-hermes-rust-rewrite/releases/tag/v0.3.0) (stable release, 10 December 2026):
+
+| Item | Archive | Bytes | Archive SHA-256 | Binary SHA-256 |
+| --- | --- | ---: | --- | --- |
+| Reformed Agent v0.22.0 | `hermes-linux-x86_64.tar.gz` | 19,111,557 | `76b1fc251a1314fc30ca9a6b78708071d214a3709fa8a563378126d70b781afc` | `83bda42dfaa5bc66390bfc163ac46d4e60a50923474ab50b9d11b53c7c41b6af` |
+| mercury-hermes-rust-rewrite v0.3.0 | `Mercury-v0.3.0-linux-x86_64.tar.gz` | 111,834,063 | `87bdb95274ffd7781262423aaf5a32de80d3972bf163a64792bf3bed42eb992e` | `b1a783082d090a00de481865daf2463d6674edb99a789aa0a1473d31a726b73f` |
+
+| Row | Reformed Agent v0.22.0 | mercury-hermes-rust-rewrite v0.3.0 | Ratio (other / Reformed) | Ahead |
+| --- | ---: | ---: | ---: | --- |
+| Download, `.tar.gz` bytes | 19,111,557 | 111,834,063 | 5.9 | Reformed Agent |
+| Installed bytes, extracted `.tar.gz` | 43,238,136 | 271,535,217 | 6.3 | Reformed Agent |
+| Files installed | 1 | 2,979 | 2,979.0 | Reformed Agent |
+| Distinct external recursive shared libraries | 3 (0 GUI/audio) | 69 (26 GUI/audio) | 23.0 | Reformed Agent |
+| Gateway start to first HTTP 200, cold, median (range), s | 0.1465 (0.1226 to 0.1881) | 0.5396 (0.4633 to 0.8294) | 3.7 | Reformed Agent |
+| Gateway start to first HTTP 200, warm, median (range), s | 0.0265 (0.0252 to 0.0523) | 0.0662 (0.0584 to 0.0804) | 2.5 | Reformed Agent |
+| Gateway RSS, whole process tree, 15 s after ready, median of 3 (range), KiB | 24,544 (24,488 to 24,716) | 50,768 (50,540 to 50,912) | 2.1 | Reformed Agent |
+| Gateway PSS, same moment, median of 3, KiB | 21,887 | 44,072 | 2.0 | Reformed Agent |
+| Gateway idle CPU over the next 10 s, median of 3 (raw runs), % of 1 core | 0.0 (0.0, 0.0, 0.0) | 0.1 (0.1, 4.29, 0.1) | n/a | Reformed Agent |
+| Processes in the tree (metadata, not scored) | 1 (1, 1, 1) | 1 (1, 1, 1) | 1.0 | Metadata |
+
+Gateway method and caveats:
+
+- Shared library count resolves distinct external recursive `DT_NEEDED` libraries (`libc.so.6`, `libgcc_s.so.1`, `libm.so.6` for Reformed Agent; 69 libraries including 26 GUI/audio libraries such as `libgtk-3.so.0`, `libasound.so.2`, `libX11.so.6` and `libwayland-client.so.0` for mercury-hermes-rust-rewrite). Verified in a minimal `ubuntu:24.04` container: Reformed Agent loaded cleanly whilst mercury-hermes-rust-rewrite failed to load missing GUI/audio libraries (`RA_OK; MC_FAIL`). The 4 December 2026 Ubuntu dpkg delta above is kept as historical context.
+- Gateway timing used 5 cold runs (page cache dropped before each) and 10 warm runs (after 1 discarded warm-up), polling `GET /api/health` (Reformed Agent, dynamic listening port) and `GET /health` (mercury-hermes-rust-rewrite, `--port 18765 --data-dir <home>/d`) every 5 ms until the first HTTP 200. Memory (`VmRSS` and `Pss`) and idle CPU used 3 separate runs per tool. Each gateway ran in a short `/tmp` scratch home so Unix socket paths stayed under Linux's 108-byte `sun_path` limit; `processes_in_tree` and health endpoints were recorded as non-scored metadata.
+- The comparison is between what each release archive ships, not equal feature sets; `--version` is omitted for mercury-hermes-rust-rewrite for the same display-requirement reason noted on 4 December 2026.
+
 These are footprint and start-up figures from 1 machine, not a general speed comparison.

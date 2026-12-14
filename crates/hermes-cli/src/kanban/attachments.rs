@@ -309,6 +309,15 @@ mod tests {
             uploaded_by: None,
             created_at: String::new(),
         });
+        task.attachments.push(crate::kanban::KanbanAttachment {
+            id: "X-9".to_string(),
+            filename: "g.txt".to_string(),
+            stored_path: "/tmp/g.txt".to_string(),
+            content_type: None,
+            size: 1,
+            uploaded_by: None,
+            created_at: String::new(),
+        });
         assert_eq!(super::next_attachment_id(&task), "A-0001");
     }
 
@@ -319,6 +328,16 @@ mod tests {
             let board = crate::kanban::KanbanStore::default().boards.remove(0);
             let root = super::attachments_root(&board);
             assert!(root.ends_with("custom-att"));
+
+            std::env::set_var(super::KANBAN_ATTACHMENTS_ENV, "   ");
+            let fallback = super::attachments_root(&board);
+            assert!(fallback.parent().unwrap().ends_with("attachments"));
+
+            std::env::remove_var("HOME");
+            assert_eq!(
+                super::expand_tilde_path("~/custom-att"),
+                std::path::PathBuf::from("~/custom-att")
+            );
             return;
         }
         let sandbox = tempfile::tempdir().unwrap();

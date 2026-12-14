@@ -458,10 +458,12 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
     let advance = |seconds| NOW.fetch_add(seconds, std::sync::atomic::Ordering::SeqCst);
     let prompt = |n: u64| Queued {
         owner: 0,
+        allow_workspace_instructions: false,
         text: format!("U{n}"),
         images: Vec::new(),
         admission: None,
         receipt: format!("a{n}"),
+        turn_config: Box::default(),
     };
     let ids = || -> Vec<String> {
         store
@@ -472,9 +474,10 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
             })
             .unwrap()
     };
-    store.insert("s", &prompt(1), 1, Some(1), None).unwrap();
+    let cfg = super::defaults::TurnModelConfig::default();
+    store.insert("s", &prompt(1), 1, Some(1), &cfg).unwrap();
     store.set("a1", "completed", None).unwrap();
-    store.insert("s", &prompt(2), 2, None, None).unwrap();
+    store.insert("s", &prompt(2), 2, None, &cfg).unwrap();
     advance(admissions::KEEP_SECONDS);
     store.prune().unwrap();
     assert_eq!(ids(), ["a1", "a2"], "kept for exactly 7 days");
@@ -542,4 +545,69 @@ async fn a_store_unreadable_at_start_up_keeps_prompts_in_memory() {
     let (conn, _events) = canonical(2);
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+}
+
+#[test]
+fn remove_session_and_schema_upgrade_propagate_non_ignored_sqlite_errors() {
+    // 1. Non-"no such table" failure deleting from desktop_session_defaults propagates.
+    let home = tempfile::tempdir().unwrap();
+    let store = admissions::Admissions::claim(home.path()).unwrap();
+    store
+        .with(|db| {
+            db.execute_batch(
+                "CREATE TRIGGER block_defaults_delete \
+                 BEFORE DELETE ON desktop_session_defaults \
+                 BEGIN SELECT RAISE(ABORT, 'delete blocked'); END;",
+            )?;
+            db.execute(
+                "INSERT INTO desktop_session_defaults (session_id, model, reasoning_effort, settings_revision, updated_at) \
+                 VALUES ('s-blocked', 'openai:gpt-5.4', NULL, 1, 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let err = crate::chat::forget_admissions(home.path(), "s-blocked").unwrap_err();
+    assert!(err.contains("delete blocked"), "unexpected error: {err}");
+
+    // 2. Non-"duplicate column name" failure during ALTER TABLE migration propagates:
+    //    pre-M1 schema (no reasoning_effort column) on a read-only database lets SCHEMA's
+    //    IF NOT EXISTS statements pass as no-ops, then fails ALTER TABLE with readonly error.
+    let ro_home = tempfile::tempdir().unwrap();
+    let db_path = ro_home.path().join("desktop_admissions.db");
+    {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE desktop_admissions (
+                admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
+                canonical INTEGER NOT NULL, sequence INTEGER NOT NULL, text TEXT NOT NULL,
+                images TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER,
+                updated_at INTEGER NOT NULL, digest TEXT NOT NULL, model TEXT, error TEXT
+            );
+            CREATE UNIQUE INDEX desktop_admissions_input
+                ON desktop_admissions (session_id, input_id);
+            CREATE TABLE desktop_session_defaults (
+                session_id TEXT PRIMARY KEY,
+                model TEXT,
+                reasoning_effort TEXT,
+                settings_revision INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+    }
+    let bad_store = admissions::Admissions::claim(ro_home.path()).unwrap();
+    let orig_perms = std::fs::metadata(&db_path).unwrap().permissions();
+    let mut ro_perms = orig_perms.clone();
+    ro_perms.set_readonly(true);
+    std::fs::set_permissions(&db_path, ro_perms).unwrap();
+    let err = bad_store.with(|_| Ok(())).unwrap_err();
+    std::fs::set_permissions(&db_path, orig_perms).unwrap();
+    assert!(
+        err.contains("readonly"),
+        "unexpected migration error: {err}"
+    );
+    // Once writable again, the same pre-M1 database upgrades cleanly via ALTER TABLE.
+    bad_store.with(|_| Ok(())).unwrap();
 }

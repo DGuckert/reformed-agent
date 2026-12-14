@@ -377,10 +377,6 @@ impl DiscordInteractionAuthPolicy {
             }
         }
 
-        if !self.has_identity_policy() {
-            return DiscordAuthDecision::Allow;
-        }
-
         self.authorize_slash_identity(subject, guild_id, is_dm, dm_role_auth_guild)
     }
 

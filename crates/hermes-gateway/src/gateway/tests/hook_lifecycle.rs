@@ -2156,16 +2156,21 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
         gateway_with_test_adapter(SessionConfig::default(), GatewayConfig::default()).await;
     let gw_drain = Arc::new(gw_drain);
     let gw_ref = gw_drain.clone();
+    let enqueued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let enq_ref = enqueued.clone();
     gw_drain
         .set_message_handler(Arc::new(move |_| {
             let gw_ref = gw_ref.clone();
+            let enq_ref = enq_ref.clone();
             Box::pin(async move {
-                let mut busy = gw_ref.busy_sessions.write().await;
-                busy.handle_busy_message(
-                    "test:chat1",
-                    Gateway::incoming_to_busy_event(&test_incoming("next"), "next"),
-                    crate::session_control::BusyInputMode::Queue,
-                );
+                if enq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 33 {
+                    let mut busy = gw_ref.busy_sessions.write().await;
+                    busy.handle_busy_message(
+                        "test:chat1",
+                        Gateway::incoming_to_busy_event(&test_incoming("next"), "next"),
+                        crate::session_control::BusyInputMode::Queue,
+                    );
+                }
                 Ok("step".into())
             })
         }))
@@ -2174,6 +2179,7 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
         .route_message(&test_incoming("start"))
         .await
         .unwrap();
+    assert_eq!(enqueued.load(std::sync::atomic::Ordering::SeqCst), 34);
 }
 
 #[tokio::test]

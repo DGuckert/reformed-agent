@@ -556,12 +556,12 @@ fn topological_ready_order(board: &AutonomyBoard, ready: &[String]) -> Option<Ve
         out.push(id.clone());
         if let Some(children) = edges.get(&id) {
             for child in children {
-                if let Some(degree) = indegree.get_mut(child) {
+                let _ = indegree.get_mut(child).map(|degree| {
                     *degree = degree.saturating_sub(1);
                     if *degree == 0 {
                         queue.push_back(child.clone());
                     }
-                }
+                });
             }
         }
     }
@@ -1522,6 +1522,26 @@ mod tests {
             .await
             .unwrap();
         assert!(updated.contains("card.updated"));
+        let updated_no_priority = handler
+            .execute(json!({
+                "action": "board_update",
+                "board_id": "b1",
+                "card_id": "c1",
+                "status": "in_progress"
+            }))
+            .await
+            .unwrap();
+        assert!(updated_no_priority.contains("card.updated"));
+        let bad_priority = handler
+            .execute(json!({
+                "action": "board_update",
+                "board_id": "b1",
+                "card_id": "c1",
+                "priority": "invalid_priority"
+            }))
+            .await
+            .unwrap_err();
+        assert!(matches!(bad_priority, ToolError::InvalidParams(_)));
 
         let rehearsal = handler
             .execute(json!({"action": "outcome_rehearsal", "objective": "ship"}))

@@ -280,6 +280,36 @@ fn executable_alias_and_network_hooks_directory_are_ambiguous() {
         .unwrap()
         .success());
     assert!(resolve_hooks_dir(ctx, repo.path(), repo.path()).is_err());
+
+    let target_dir = repo.path().join("hook-target-dir");
+    fs::create_dir(&target_dir).unwrap();
+    let junction = repo.path().join("hook-junction");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&target_dir)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+    assert!(check_hooks_dir(&junction.join("hooks")).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_symlink_hook_file_is_rejected() {
+    let repo = init_repo();
+    let real_hook = repo.path().join("real-hook");
+    write_hook(&real_hook, "#!/bin/sh\nexit 0\n");
+    let link_hook = repo.path().join("link-hook");
+    if let Err(err) = std::os::windows::fs::symlink_file(&real_hook, &link_hook) {
+        assert!(
+            err.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none(),
+            "symlink_file failed: {err}"
+        );
+        return;
+    }
+    assert!(inspect_hook_file(&link_hook, "pre-commit").is_err());
 }
 
 #[cfg(unix)]

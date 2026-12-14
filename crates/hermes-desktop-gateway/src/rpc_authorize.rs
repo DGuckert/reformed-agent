@@ -39,6 +39,7 @@ impl RpcCallerPolicy {
         ]);
         if allow_host_exec {
             scopes.insert(RpcScope::HostExec);
+            scopes.insert(RpcScope::SkillProposalManage);
         }
         Self {
             scopes,
@@ -201,14 +202,14 @@ pub fn authorize_rpc(
             required: policy.scope,
         });
     }
-    if let Some(ref allowed) = caller.allowed_sessions {
-        match policy.session_binding {
-            SessionBinding::None => {}
-            SessionBinding::RequiredParam(key) => {
-                let value = params
-                    .get(key)
-                    .ok_or_else(|| RpcAuthError::MissingSessionId(method.to_owned()))?;
-                let sid = extract_canonical_session_id(method, value)?;
+    match policy.session_binding {
+        SessionBinding::None => {}
+        SessionBinding::RequiredParam(key) => {
+            let value = params
+                .get(key)
+                .ok_or_else(|| RpcAuthError::MissingSessionId(method.to_owned()))?;
+            let sid = extract_canonical_session_id(method, value)?;
+            if let Some(ref allowed) = caller.allowed_sessions {
                 if !allowed.contains(sid) {
                     return Err(RpcAuthError::UnauthorizedSession {
                         method: method.to_owned(),
@@ -216,9 +217,11 @@ pub fn authorize_rpc(
                     });
                 }
             }
-            SessionBinding::OptionalParam(key) => {
-                if let Some(value) = params.get(key) {
-                    let sid = extract_canonical_session_id(method, value)?;
+        }
+        SessionBinding::OptionalParam(key) => {
+            if let Some(value) = params.get(key) {
+                let sid = extract_canonical_session_id(method, value)?;
+                if let Some(ref allowed) = caller.allowed_sessions {
                     if !allowed.contains(sid) {
                         return Err(RpcAuthError::UnauthorizedSession {
                             method: method.to_owned(),

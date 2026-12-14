@@ -1019,5 +1019,9 @@ mod tests {
             .send_file_bytes_with_scheduler("+1", b"x", None, &paced)
             .await
             .is_err());
+        assert!(closed
+            .send_image_url("+1", "file:///nonexistent/img%20a.png", None)
+            .await
+            .is_err());
     }
 }

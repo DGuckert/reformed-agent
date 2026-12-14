@@ -22,6 +22,7 @@ fn ready_chat() -> ChatSnapshot {
         last_error: None,
         confirmed_seq: 0,
         confirmed_prompt: None,
+        defaults: Default::default(),
     }
 }
 
@@ -115,6 +116,22 @@ fn autosizing_composer_grows_shrinks_and_caps_rendered_height_at_six_rows() {
         h_shrunk < h3,
         "expected shrunk height ({h_shrunk}) < 3-line height ({h3})"
     );
+
+    // Default show_composer wrapper delegates cleanly with no inline controls.
+    let mut plain_draft = "hello".to_owned();
+    let mut plain_focused = false;
+    let mut plain_harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+        let submitted = reformed_desktop::composer::show_composer(
+            ui,
+            &mut plain_draft,
+            &mut plain_focused,
+            false,
+            false,
+            true,
+        );
+        assert!(submitted.is_none());
+    });
+    plain_harness.run();
 }
 
 #[test]

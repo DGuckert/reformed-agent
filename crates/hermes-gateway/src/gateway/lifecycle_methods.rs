@@ -378,6 +378,14 @@ impl Gateway {
     }
 
     fn incoming_to_busy_event(incoming: &IncomingMessage, text: impl Into<String>) -> MessageEvent {
+        Self::incoming_to_busy_event_with_sender(incoming, text, IncomingSender::human())
+    }
+
+    fn incoming_to_busy_event_with_sender(
+        incoming: &IncomingMessage,
+        text: impl Into<String>,
+        sender: IncomingSender,
+    ) -> MessageEvent {
         let mut source = SessionSource::new(
             &incoming.platform,
             &incoming.chat_id,
@@ -395,11 +403,21 @@ impl Gateway {
         let mut event = MessageEvent::text(text, source);
         event.message_id = incoming.message_id.clone();
         event.message_type = MessageType::Text;
+        if sender.is_bot {
+            event
+                .metadata
+                .insert("sender_is_bot".to_string(), serde_json::Value::Bool(true));
+        }
         event
     }
 
-    fn busy_event_to_incoming(event: MessageEvent) -> IncomingMessage {
-        IncomingMessage {
+    fn busy_event_to_incoming_with_sender(event: MessageEvent) -> (IncomingMessage, IncomingSender) {
+        let is_bot = event
+            .metadata
+            .get("sender_is_bot")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let incoming = IncomingMessage {
             platform: event.source.platform,
             chat_id: event.source.chat_id,
             user_id: event
@@ -410,7 +428,8 @@ impl Gateway {
             message_id: event.message_id,
             thread_id: event.source.thread_id,
             is_dm: event.source.chat_type.eq_ignore_ascii_case("dm"),
-        }
+        };
+        (incoming, IncomingSender { is_bot })
     }
 
     /// Register a platform adapter under the given name.

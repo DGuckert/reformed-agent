@@ -22,9 +22,7 @@ use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 use hermes_tools::approval::{self, ApprovalChoice, GatewayApprovalRequest};
 
-use crate::adapter::{
-    describe_secret, platform_http_client_builder, AdapterProxyConfig, BasePlatformAdapter,
-};
+use crate::adapter::{describe_secret, AdapterProxyConfig, BasePlatformAdapter};
 use crate::commands::all_commands;
 use crate::format::to_telegram_markdown_v2;
 

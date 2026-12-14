@@ -488,6 +488,8 @@ fn build_cron_skill_prompt(identifiers: &[String]) -> Result<Option<String>, Cro
 type RunTools =
     dyn Fn() -> (Arc<ToolRegistry>, Option<Vec<ToolSchema>>, SharedBrowser) + Send + Sync;
 
+type InboxAckHook = dyn Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + Send + Sync;
+
 /// Executes cron jobs by spinning up a fresh agent loop for each invocation.
 pub struct CronRunner {
     /// LLM provider for agent completions.
@@ -496,6 +498,10 @@ pub struct CronRunner {
     tool_registry: Arc<ToolRegistry>,
     /// When set, each run uses these tools in place of `tool_registry`'s.
     run_tools: Option<Box<RunTools>>,
+    /// Optional durable Inbox delivery storage configuration.
+    inbox_config: Option<crate::inbox::InboxDeliveryConfig>,
+    /// Optional acknowledgement hook invoked during two-phase Inbox publication/replay.
+    inbox_ack: Option<Arc<InboxAckHook>>,
 }
 
 impl CronRunner {
@@ -505,7 +511,52 @@ impl CronRunner {
             llm_provider,
             tool_registry,
             run_tools: None,
+            inbox_config: None,
+            inbox_ack: None,
         }
+    }
+
+    /// Configure durable profile Inbox storage and limits for [`DeliverTarget::Inbox`].
+    pub fn with_inbox_config(mut self, config: crate::inbox::InboxDeliveryConfig) -> Self {
+        self.inbox_config = Some(config);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_inbox_ack<F>(mut self, ack: F) -> Self
+    where
+        F: Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + Send + Sync + 'static,
+    {
+        self.inbox_ack = Some(Arc::new(ack));
+        self
+    }
+
+    fn resolved_inbox_config(&self) -> crate::inbox::InboxDeliveryConfig {
+        self.inbox_config.clone().unwrap_or_else(|| {
+            crate::inbox::InboxDeliveryConfig::for_cron_dir(
+                &hermes_config::hermes_home().join("cron"),
+            )
+        })
+    }
+
+    pub(crate) fn replay_pending_inbox(&self) -> Result<usize, CronError> {
+        let config = self.resolved_inbox_config();
+        let exists = config
+            .db_path
+            .try_exists()
+            .map_err(crate::inbox::InboxError::Io)?;
+        if !exists {
+            return Ok(0);
+        }
+        let ack = self.inbox_ack.as_deref();
+        let committed = crate::inbox::replay_pending_inbox_publications_for_profile(
+            &config,
+            |item| match ack {
+                Some(cb) => cb(item),
+                None => Ok(()),
+            },
+        )?;
+        Ok(committed.len())
     }
 
     /// Give each job run its own tools and browser from `run_tools`, so no
@@ -547,24 +598,28 @@ impl CronRunner {
     /// The agent is run with a restricted tool set that excludes the
     /// `cronjob` tool to prevent recursive scheduling.
     pub async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError> {
+        let run_id = uuid::Uuid::new_v4().to_string();
+        self.run_job_with_run_id(job, &run_id).await
+    }
+
+    /// Run a cron job under a caller-allocated fire `run_id` so execution result
+    /// delivery and any failure handling share one deterministic run identifier.
+    pub async fn run_job_with_run_id(
+        &self,
+        job: &CronJob,
+        run_id: &str,
+    ) -> Result<AgentResult, CronError> {
         let job_label = job.name.as_deref().unwrap_or(&job.id);
         tracing::info!("Running cron job '{}' ({})", job_label, job.id);
 
         // Fail-closed ownership, delivery and script boundary checks run first
         // before touching workdir, scripts, config, context or model providers.
         let has_script = job.script.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let empty_tools = HashSet::new();
-        crate::owner::validate_and_intersect_owner(
+        let validated_owner = crate::owner::validate_owner_identity_and_delivery(
             job.owner.as_ref(),
-            &empty_tools,
             job.deliver.as_ref(),
         )?;
-        if (job.no_agent || has_script)
-            && !job
-                .owner
-                .as_ref()
-                .is_some_and(crate::owner::CronJobOwner::is_local_cli)
-        {
+        if (job.no_agent || has_script) && !validated_owner.is_local_cli() {
             return Err(CronError::InvalidJob(
                 "cron script execution requires trusted local_cli ownership".to_string(),
             ));
@@ -584,7 +639,10 @@ impl CronRunner {
             }
         }
         if job.no_agent {
-            return self.run_script_only_job(job).await;
+            let result = self.run_script_only_job(job).await?;
+            self.maybe_deliver_result(job, run_id, &result, validated_owner)
+                .await?;
+            return Ok(result);
         }
 
         let mut runnable_job = job.clone();
@@ -621,6 +679,7 @@ impl CronRunner {
         // so job trajectories stay deterministic and non-user-specific. Per-job
         // workdir intentionally re-enables workspace context for that directory.
         config.skip_context_files = workdir.is_none();
+        config.code_index_enabled = workdir.is_some();
         if let Some(ref model_cfg) = job.model {
             if let Some(ref model) = model_cfg.model {
                 config.model = model.clone();
@@ -675,9 +734,8 @@ impl CronRunner {
         };
 
         // Deliver results if configured
-        if let Some(ref deliver) = job.deliver {
-            self.deliver_result(&result, deliver).await;
-        }
+        self.maybe_deliver_result(job, run_id, &result, validated_owner)
+            .await?;
 
         Ok(result)
     }
@@ -746,6 +804,7 @@ impl CronRunner {
             command.env("TERMINAL_CWD", workdir);
         }
 
+        command.kill_on_drop(true);
         let timeout_secs = script_timeout_secs(job);
         let output = timeout(StdDuration::from_secs(timeout_secs), command.output())
             .await
@@ -822,10 +881,54 @@ impl CronRunner {
             .collect()
     }
 
-    /// Deliver the agent result to the configured target.
-    ///
-    /// This is a best-effort delivery; errors are logged but do not fail the job.
-    async fn deliver_result(&self, result: &AgentResult, deliver: &DeliverConfig) {
+    async fn maybe_deliver_result(
+        &self,
+        job: &CronJob,
+        run_id: &str,
+        result: &AgentResult,
+        owner: &crate::owner::CronJobOwner,
+    ) -> Result<(), CronError> {
+        if let Some(ref deliver) = job.deliver {
+            self.deliver_result(job, run_id, result, deliver, Some(owner))
+                .await
+                .map_err(|err| CronError::Delivery(err.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn publish_inbox_request(
+        &self,
+        owner: &crate::owner::CronJobOwner,
+        deliver: &DeliverConfig,
+        req: &crate::inbox::InboxDeliveryRequest,
+    ) -> Result<(), CronError> {
+        let config = self.resolved_inbox_config();
+        let ack = self.inbox_ack.as_deref();
+        crate::inbox::publish_inbox_delivery_with_ack(
+            &config,
+            Some(owner),
+            deliver,
+            req,
+            |item| match ack {
+                Some(cb) => cb(item),
+                None => Ok(()),
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Deliver the agent result to the configured target using the fire-validated
+    /// job owner. Fails closed on missing/invalid/mismatched ownership or Inbox overrides.
+    pub(crate) async fn deliver_result(
+        &self,
+        job: &CronJob,
+        run_id: &str,
+        result: &AgentResult,
+        deliver: &DeliverConfig,
+        owner: Option<&crate::owner::CronJobOwner>,
+    ) -> Result<(), CronError> {
+        let validated_owner =
+            crate::owner::validate_job_owner_for_delivery(job.owner.as_ref(), owner, deliver)?;
         // Extract the final text from the agent result
         let text = result
             .messages
@@ -839,9 +942,9 @@ impl CronRunner {
                 }
             })
             .unwrap_or_else(|| "(no output)".to_string());
-        if text.trim().is_empty() || text.trim_start().starts_with("[SILENT]") {
+        if text.trim().is_empty() || crate::has_silent_control_marker(&text) {
             tracing::debug!("Suppressing cron delivery due to silent response gate");
-            return;
+            return Ok(());
         }
 
         match deliver.target {
@@ -852,6 +955,15 @@ impl CronRunner {
             DeliverTarget::Local => {
                 // Log locally
                 tracing::info!("Cron job result (local delivery):\n{}", text);
+            }
+            DeliverTarget::Inbox => {
+                let req = crate::inbox::InboxDeliveryRequest::for_job(
+                    job,
+                    run_id,
+                    crate::inbox::InboxItemKind::Result,
+                    text,
+                );
+                self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
             DeliverTarget::Telegram
             | DeliverTarget::Discord
@@ -880,14 +992,22 @@ impl CronRunner {
                 );
             }
         }
+        Ok(())
     }
 
-    /// Deliver an explicit error payload to the configured target.
+    /// Deliver an explicit error payload to the configured target using the
+    /// fire-validated job owner. Fails closed on missing/invalid ownership or
+    /// delivery boundary violations.
     pub async fn deliver_error(
         &self,
+        job: &CronJob,
+        run_id: &str,
         error_text: &str,
         deliver: &DeliverConfig,
+        owner: Option<&crate::owner::CronJobOwner>,
     ) -> Result<(), CronError> {
+        let validated_owner =
+            crate::owner::validate_job_owner_for_delivery(job.owner.as_ref(), owner, deliver)?;
         let text = format!("Cron job failed:\n{}", error_text.trim());
         match deliver.target {
             DeliverTarget::Origin => {
@@ -895,6 +1015,15 @@ impl CronRunner {
             }
             DeliverTarget::Local => {
                 tracing::warn!("Cron job error (local delivery):\n{}", text);
+            }
+            DeliverTarget::Inbox => {
+                let req = crate::inbox::InboxDeliveryRequest::for_job(
+                    job,
+                    run_id,
+                    crate::inbox::InboxItemKind::Error,
+                    text,
+                );
+                self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
             DeliverTarget::Telegram
             | DeliverTarget::Discord
@@ -1544,19 +1673,19 @@ tools_config:
         assert!(err.to_string().contains("blocked cron skill"));
     }
 
-    pub(super) struct EnvGuard {
+    pub(crate) struct EnvGuard {
         key: &'static str,
         previous: Option<OsString>,
     }
 
     impl EnvGuard {
-        pub(super) fn set(key: &'static str, value: &str) -> Self {
+        pub(crate) fn set(key: &'static str, value: &str) -> Self {
             let previous = std::env::var_os(key);
             std::env::set_var(key, value);
             Self { key, previous }
         }
 
-        pub(super) fn remove(key: &'static str) -> Self {
+        pub(crate) fn remove(key: &'static str) -> Self {
             let previous = std::env::var_os(key);
             std::env::remove_var(key);
             Self { key, previous }

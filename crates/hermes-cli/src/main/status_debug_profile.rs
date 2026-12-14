@@ -329,13 +329,13 @@ fn capture_debug_log_snapshot(
     let mut full_raw = raw.clone();
     if truncated && full_raw.len() > max_bytes {
         let cut = full_raw.len() - max_bytes;
-        let on_boundary = cut > 0 && full_raw[cut - 1] == b'\n';
-        full_raw = full_raw[cut..].to_vec();
-        if !on_boundary {
-            if let Some(idx) = full_raw.iter().position(|b| *b == b'\n') {
-                full_raw = full_raw[idx + 1..].to_vec();
-            }
-        }
+        let on_boundary = full_raw[cut - 1] == b'\n';
+        let slice = &full_raw[cut..];
+        let skip = (!on_boundary)
+            .then(|| slice.iter().position(|b| *b == b'\n'))
+            .flatten()
+            .map_or(0, |idx| idx + 1);
+        full_raw = slice[skip..].to_vec();
     }
 
     let text = String::from_utf8_lossy(&raw);
@@ -474,12 +474,11 @@ async fn run_dashboard(
 
     if !no_open {
         let url_for_open = url.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-            if let Err(e) = try_open_url(&url_for_open) {
-                eprintln!("Dashboard auto-open failed: {}", e);
-            }
-        });
+        tokio::spawn(open_dashboard_url_after_delay(
+            url_for_open,
+            std::time::Duration::from_millis(1200),
+            try_open_url,
+        ));
     }
 
     run_gateway(
@@ -496,6 +495,17 @@ async fn run_dashboard(
         false,
     )
     .await
+}
+
+async fn open_dashboard_url_after_delay(
+    url: String,
+    delay: std::time::Duration,
+    opener: impl FnOnce(&str) -> Result<(), AgentError>,
+) {
+    tokio::time::sleep(delay).await;
+    if let Err(e) = opener(&url) {
+        eprintln!("Dashboard auto-open failed: {}", e);
+    }
 }
 
 fn debug_paste_upload_request() -> reqwest::RequestBuilder {

@@ -77,6 +77,23 @@ async fn drive_browserless_login(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        command
+            .env("USERPROFILE", home)
+            .env("TEMP", home)
+            .env("TMP", home);
+        for name in [
+            "SystemRoot",
+            "SystemDrive",
+            "ProgramData",
+            "ALLUSERSPROFILE",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
     for (name, value) in env {
         command.env(name, value);
     }

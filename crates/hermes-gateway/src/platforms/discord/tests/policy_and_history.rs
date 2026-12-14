@@ -333,6 +333,11 @@ fn bot_message_filter_matches_upstream_contract() {
         Some("self"),
         DiscordBotMessagePolicy::None
     ));
+    assert!(DiscordAdapter::should_accept_message(
+        &human,
+        None,
+        DiscordBotMessagePolicy::None
+    ));
 
     let bot = IncomingDiscordMessage {
         is_bot: true,

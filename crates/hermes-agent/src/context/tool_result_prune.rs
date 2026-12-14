@@ -68,11 +68,14 @@ pub fn archive_pointer(content: &str) -> Option<&str> {
         return None;
     }
     let path = content.rsplit_once(ARCHIVE_POINTER_SEP)?.1.trim();
+    is_archive(path).then_some(path)
+}
+
+pub(super) fn is_archive(path: &str) -> bool {
     let file = Path::new(path);
-    let in_archive = file.is_absolute()
+    file.is_absolute()
         && file.parent().is_some_and(is_real_archive_dir)
-        && fs::symlink_metadata(file).is_ok_and(|m| m.is_file());
-    in_archive.then_some(path)
+        && fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
 }
 
 /// True when `dir` is `cache/pruned` and resolves to that folder inside its
@@ -442,6 +445,21 @@ pub fn cache_expired(session_id: &str, ttl: Duration) -> bool {
         .ok()
         .and_then(|clock| clock.get(session_id).copied())
         .is_some_and(|at| at.elapsed() > ttl)
+}
+
+/// Remaining provider prompt-cache TTL for `session_id`, or `None` when unknown.
+pub fn cache_remaining_ttl(session_id: &str, ttl: Duration) -> Option<Duration> {
+    LAST_REQUEST
+        .lock()
+        .ok()
+        .and_then(|clock| clock.get(session_id).copied())
+        .map(|at| ttl.saturating_sub(at.elapsed()))
+}
+
+/// True when `session_id` has a known warm cache whose remaining TTL is at or below `lead_time`
+/// (and not yet expired), signalling that pre-expiry compaction/keepalive should run now.
+pub fn should_pre_expiry_compact(session_id: &str, ttl: Duration, lead_time: Duration) -> bool {
+    cache_remaining_ttl(session_id, ttl).is_some_and(|rem| !rem.is_zero() && rem <= lead_time)
 }
 
 #[cfg(test)]

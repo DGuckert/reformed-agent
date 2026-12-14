@@ -593,3 +593,25 @@ fn computer_use_report_falls_back_to_text_and_handles_unwrapped_reports() {
         "cua-driver unknown-version on unknown-platform: ok"
     );
 }
+
+#[test]
+fn run_config_check_reports_validation_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli_ok = <Cli as clap::Parser>::try_parse_from([
+        "reformed",
+        "-C",
+        &dir.path().display().to_string(),
+    ])
+    .unwrap();
+    run_config(cli_ok, Some("check".into()), None, None).unwrap();
+
+    std::fs::write(dir.path().join("config.yaml"), "max_turns: 0\n").unwrap();
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "reformed",
+        "-C",
+        &dir.path().display().to_string(),
+    ])
+    .unwrap();
+    let err = run_config(cli, Some("check".into()), None, None).unwrap_err();
+    assert!(err.to_string().contains("max_turns"), "{err}");
+}

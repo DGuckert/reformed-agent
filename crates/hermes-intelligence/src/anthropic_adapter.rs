@@ -403,16 +403,18 @@ pub fn convert_messages_to_anthropic(
                     cache_control: m.get("cache_control").cloned(),
                 };
 
-                if let Some(last) = result.last_mut() {
-                    if last.role == "user" {
-                        if let AnthropicContent::Blocks(ref mut blocks) = last.content {
-                            if blocks.first().is_some_and(|b| {
-                                matches!(b, AnthropicContentBlock::ToolResult { .. })
-                            }) {
-                                blocks.push(tool_result);
-                                continue;
-                            }
-                        }
+                if let Some(AnthropicMessage {
+                    role,
+                    content: AnthropicContent::Blocks(blocks),
+                }) = result.last_mut()
+                {
+                    if role == "user"
+                        && blocks
+                            .first()
+                            .is_some_and(|b| matches!(b, AnthropicContentBlock::ToolResult { .. }))
+                    {
+                        blocks.push(tool_result);
+                        continue;
                     }
                 }
 
@@ -1109,6 +1111,15 @@ mod tests {
         assert_eq!(converted.len(), 2);
         assert_eq!(converted[0].role, "user");
         assert_eq!(converted[1].role, "assistant");
+
+        let leading_tool = vec![serde_json::json!({
+            "role": "tool",
+            "tool_call_id": "first_tool",
+            "content": "ok"
+        })];
+        let (_system, converted_tool) = convert_messages_to_anthropic(&leading_tool, None);
+        assert_eq!(converted_tool.len(), 1);
+        assert_eq!(converted_tool[0].role, "user");
 
         let mut plain_assistant = vec![AnthropicMessage {
             role: "assistant".to_string(),

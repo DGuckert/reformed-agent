@@ -479,4 +479,10 @@ async fn plan_graph_and_objective_edge_branches_are_covered() {
         p = contract_path.display()
     )));
     let _ = handle_objective_command(&mut app, &["verify"]).unwrap();
+
+    assert!(handle_plan_command(&mut app, &["   "]).is_err());
+    let profile_path = alpha_dir.join("objective_profile.json");
+    let _ = std::fs::remove_file(&profile_path);
+    std::fs::create_dir_all(&profile_path).unwrap();
+    assert!(handle_objective_command(&mut app, &["profile", "me"]).is_err());
 }

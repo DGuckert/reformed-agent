@@ -1749,7 +1749,9 @@ fn loader_managed_non_mapping_and_unscannable_nan_and_skip_chmod() {
     let managed = tempfile::tempdir().unwrap();
     std::fs::write(managed.path().join("config.yaml"), "- not-a-mapping\n").unwrap();
     set_test_env(MANAGED_SCOPE_ENV, managed.path());
-    assert!(load_managed_config_yaml_value().is_none());
+    let (loaded, warnings) = count_warnings(load_managed_config_yaml_value);
+    assert!(loaded.is_none());
+    assert_eq!(warnings, 1);
     remove_test_env(MANAGED_SCOPE_ENV);
 
     let home = tempfile::tempdir().unwrap();

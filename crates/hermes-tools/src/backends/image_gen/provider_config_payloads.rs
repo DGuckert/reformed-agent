@@ -366,16 +366,13 @@ fn resolve_openai_image_tier() -> CodexImageTier {
     {
         return tier;
     }
-    if let Some(cfg) = load_image_gen_config() {
-        if let Some(tier) = yaml_get(&cfg, "openai")
+    if let Some(tier) = load_image_gen_config().and_then(|cfg| {
+        yaml_get(&cfg, "openai")
             .and_then(|section| yaml_get_str(section, "model"))
             .and_then(codex_image_tier)
-        {
-            return tier;
-        }
-        if let Some(tier) = yaml_get_str(&cfg, "model").and_then(codex_image_tier) {
-            return tier;
-        }
+            .or_else(|| yaml_get_str(&cfg, "model").and_then(codex_image_tier))
+    }) {
+        return tier;
     }
     codex_image_tier(DEFAULT_OPENAI_IMAGE_MODEL).expect("default OpenAI image model tier")
 }

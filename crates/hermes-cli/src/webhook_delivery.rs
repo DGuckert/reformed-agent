@@ -58,10 +58,8 @@ pub async fn deliver_cron_completion_to_webhooks(
         .map_err(|e| AgentError::Io(format!("parse {}: {}", webhooks_json.display(), e)))?;
 
     if store.webhooks.is_empty() {
-        tracing::debug!(
-            "no webhooks in {}; skip HTTP delivery",
-            webhooks_json.display()
-        );
+        let path = webhooks_json.display();
+        tracing::debug!("no webhooks in {path}; skip HTTP delivery");
         return Ok(());
     }
 
@@ -71,12 +69,8 @@ pub async fn deliver_cron_completion_to_webhooks(
                 tracing::info!(url = %w.url, id = %w.id, "cron completion webhook delivered");
             }
             Ok(resp) => {
-                tracing::warn!(
-                    url = %w.url,
-                    id = %w.id,
-                    status = %resp.status(),
-                    "cron completion webhook non-success response"
-                );
+                let status = resp.status();
+                tracing::warn!(url = %w.url, id = %w.id, status = %status, "cron completion webhook non-success response");
             }
             Err(e) => {
                 tracing::warn!(
@@ -123,6 +117,8 @@ mod tests {
 
     #[tokio::test]
     async fn deliver_handles_empty_non_success_and_transport_error() {
+        use tracing::instrument::WithSubscriber as _;
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webhooks.json");
         let client = reqwest::Client::builder()
@@ -131,8 +127,16 @@ mod tests {
             .unwrap();
         let event = sample_event();
 
+        let make_sub = || {
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(std::io::sink)
+                .finish()
+        };
+
         save_webhook_store(&path, &WebhookStore::default()).unwrap();
         deliver_cron_completion_to_webhooks(&path, &event, &client)
+            .with_subscriber(make_sub())
             .await
             .unwrap();
 
@@ -163,6 +167,7 @@ mod tests {
         };
         save_webhook_store(&path, &store).unwrap();
         deliver_cron_completion_to_webhooks(&path, &event, &client)
+            .with_subscriber(make_sub())
             .await
             .unwrap();
         server.verify().await;

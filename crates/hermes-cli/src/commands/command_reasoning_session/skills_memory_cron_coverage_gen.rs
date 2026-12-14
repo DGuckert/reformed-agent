@@ -112,6 +112,21 @@ fn mcp_status_reports_parallel_yaml_server_and_keepalive() {
         "{status}"
     );
     assert!(status.ends_with("Drift: config_only=[metrics] json_only=[]"));
+
+    let entry_clone: hermes_config::McpServerEntry =
+        serde_yaml::from_str("name: metrics\ncommand: metrics-client\nargs: []\nenv: {}\n")
+            .unwrap();
+    let json_entry: crate::mcp_config::McpServerEntry =
+        serde_json::from_str(r#"{"name":"metrics","command":"metrics-client"}"#).unwrap();
+    let json_cfg = crate::mcp_config::McpConfig {
+        servers: vec![json_entry],
+    };
+    let synced = render_mcp_runtime_status(
+        &[entry_clone],
+        Some(&json_cfg),
+        &root.path().join("mcp_servers.json"),
+    );
+    assert!(!synced.contains("Drift:"), "{synced}");
 }
 
 #[test]
@@ -744,4 +759,7 @@ async fn disk_cleanup_reload_blueprint_suggestions_and_agents_edges() {
     .unwrap();
     let _ = handle_agents_command(&mut app, &["status"]).unwrap();
     crate::test_env_lock::restore_var("HERMES_HOME", prev_home);
+
+    let no_drift = render_mcp_runtime_status(&[], None, std::path::Path::new("mcp_servers.json"));
+    assert!(!no_drift.contains("Drift:"));
 }

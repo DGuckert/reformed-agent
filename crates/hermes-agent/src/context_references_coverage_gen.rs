@@ -122,23 +122,67 @@ async fn folder_reference_success_and_errors() {
         .any(|w| w.starts_with("@folder:../:") && w.contains("outside the allowed workspace")));
 }
 
-#[tokio::test]
-async fn folder_reference_blocks_sensitive_home_dir() {
-    let Some(home) = home_dir() else {
-        return;
-    };
-    let home_c = canonicalize_or_normalize(&home);
-    let reference = mk_ref("folder", ".ssh/zz_coverage_missing_dir");
-    let (warning, block) = expand_folder_reference(&reference, &home_c, &home_c).await;
-    if home_dir().as_deref() != Some(home.as_path()) {
+pub(super) async fn in_isolated_env<F, Fut>(module_path: &str, test_name: &str, exercise: F)
+where
+    F: FnOnce(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    const CHILD_HOME: &str = "HERMES_CONTEXT_REFS_COVERAGE_CHILD_HOME";
+    const COMPLETED: &str = "context_references coverage child completed";
+
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        exercise(PathBuf::from(home)).await;
+        println!("{COMPLETED}");
         return;
     }
-    assert!(block.is_none());
-    let warning = warning.expect("warning expected");
+
+    let home = tempdir().unwrap();
+    let (_, module) = module_path.split_once("::").unwrap();
+    let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.arg(format!("{module}::{test_name}"))
+        .args(["--exact", "--nocapture"])
+        .kill_on_drop(true)
+        .env(CHILD_HOME, home.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("HERMES_HOME", home.path().join(".hermes"))
+        .env("USER", "cov_test_user")
+        .env_remove("LOGNAME")
+        .env_remove("USERNAME");
+
+    let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .expect("isolated child timed out")
+        .expect("run isolated child");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        warning.contains("sensitive credential or internal Hermes path"),
-        "{warning}"
+        output.status.success() && stdout.contains(COMPLETED),
+        "child status: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
+}
+
+#[tokio::test]
+async fn folder_reference_blocks_sensitive_home_dir() {
+    in_isolated_env(
+        module_path!(),
+        "folder_reference_blocks_sensitive_home_dir",
+        |home| async move {
+            let home_c = canonicalize_or_normalize(&home);
+            let reference = mk_ref("folder", ".ssh/zz_coverage_missing_dir");
+            let (warning, block) = expand_folder_reference(&reference, &home_c, &home_c).await;
+            assert!(block.is_none());
+            let warning = warning.expect("warning expected");
+            assert!(
+                warning.contains("sensitive credential or internal Hermes path"),
+                "{warning}"
+            );
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -161,9 +205,9 @@ async fn git_reference_outside_repository_warns() {
     let w = &result.warnings[0];
     assert!(w.starts_with("@staged: "), "{w}");
     assert!(
-        w.contains("git diff failed")
-            || w.contains("could not be run safely")
-            || w.contains("timed out"),
+        ["git diff failed", "could not be run safely", "timed out"]
+            .iter()
+            .any(|needle| w.contains(needle)),
         "{w}"
     );
     assert!(!result.message.contains("Attached Context"));
@@ -174,17 +218,14 @@ async fn diff_in_clean_repository_reports_no_output() {
     let td = tempdir().unwrap();
     let repo = td.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let Ok(out) = std::process::Command::new("git")
+    let out = std::process::Command::new("git")
         .arg("-C")
         .arg(&repo)
         .args(["init", "-q"])
         .output()
-    else {
-        return;
-    };
-    if !out.status.success() || read_only_git(&repo).is_none() {
-        return;
-    }
+        .expect("git init");
+    assert!(out.status.success());
+    assert!(read_only_git(&repo).is_some());
     let result = preprocess_context_references_async("@diff", &repo, 100_000, None).await;
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert!(
@@ -276,24 +317,15 @@ fn resolve_path_without_allowed_root() {
 
 #[test]
 fn expand_user_path_handles_home_forms() {
-    let before = home_dir();
-    let tilde = expand_user_path("~");
-    let slash = expand_user_path("~/");
-    let nested = expand_user_path("~/docs/notes.txt");
-    if home_dir() != before {
-        return;
-    }
-    match before {
-        Some(home) => {
-            assert_eq!(tilde, home);
-            assert_eq!(slash, home);
-            assert_eq!(nested, home.join("docs/notes.txt"));
-        }
-        None => {
-            assert_eq!(tilde, PathBuf::from("~"));
-            assert_eq!(slash, PathBuf::from("~/"));
-        }
-    }
+    let td = tempdir().unwrap();
+    let home = td.path().to_path_buf();
+    assert_eq!(expand_user_path_with_home("~", Some(home.clone())), home);
+    assert_eq!(expand_user_path_with_home("~/", Some(home.clone())), home);
+    assert_eq!(
+        expand_user_path_with_home("~/docs/notes.txt", Some(home.clone())),
+        home.join("docs/notes.txt")
+    );
+    assert_eq!(expand_user_path_with_home("~", None), PathBuf::from("~"));
 }
 
 #[test]
@@ -313,55 +345,42 @@ fn expand_user_path_rejects_invalid_and_unknown_users() {
     assert_eq!(expand_user_path("plain/path"), PathBuf::from("plain/path"));
 }
 
-#[test]
-fn expand_user_path_for_current_user() {
-    let Some(user) = current_username() else {
-        return;
-    };
-    assert!(!user.trim().is_empty());
-    if !is_valid_username(&user) {
-        return;
-    }
-    let before = home_dir();
-    let got = expand_user_path(&format!("~{user}/sub"));
-    let got_bare = expand_user_path(&format!("~{user}"));
-    if home_dir() != before || current_username().as_deref() != Some(user.as_str()) {
-        return;
-    }
-    if let Some(home) = before {
-        assert_eq!(got, home.join("sub"));
-        assert_eq!(got_bare, home);
-    }
+#[tokio::test]
+async fn expand_user_path_for_current_user() {
+    in_isolated_env(
+        module_path!(),
+        "expand_user_path_for_current_user",
+        |home| async move {
+            let user = current_username().expect("current_username");
+            assert_eq!(user, "cov_test_user");
+            assert!(is_valid_username(&user));
+            assert_eq!(expand_user_path(&format!("~{user}/sub")), home.join("sub"));
+            assert_eq!(expand_user_path(&format!("~{user}")), home);
+            assert_eq!(lookup_home_for_username(&user), Some(home));
+        },
+    )
+    .await;
 }
 
 #[cfg(unix)]
 #[test]
 fn expand_user_path_reads_passwd_entry() {
-    let Ok(passwd) = std::fs::read_to_string("/etc/passwd") else {
-        return;
-    };
-    let Some(line) = passwd
-        .lines()
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-    else {
-        return;
-    };
-    let fields: Vec<&str> = line.split(':').collect();
-    if fields.len() < 6 {
-        return;
-    }
-    let user = fields[0];
-    if !is_valid_username(user) || current_username().as_deref() == Some(user) {
-        return;
-    }
+    let fixture = "\
+# comment line
+
+alice:x:1000:1000:Alice:/home/alice:/bin/sh
+bob:x:1001:1001:Bob:/home/bob:/bin/zsh
+";
     assert_eq!(
-        expand_user_path(&format!("~{user}/abc")),
-        PathBuf::from(fields[5]).join("abc")
+        lookup_home_in_passwd(fixture, "alice"),
+        Some(PathBuf::from("/home/alice"))
     );
     assert_eq!(
-        lookup_home_for_username(user),
-        Some(PathBuf::from(fields[5]))
+        lookup_home_in_passwd(fixture, "bob"),
+        Some(PathBuf::from("/home/bob"))
     );
+    assert_eq!(lookup_home_in_passwd(fixture, "charlie"), None);
+    assert_eq!(lookup_home_in_passwd("malformed:line", "alice"), None);
 }
 
 #[test]

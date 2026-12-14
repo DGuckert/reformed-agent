@@ -201,18 +201,16 @@ fn balance_json_delimiters(raw: &str) -> String {
                 in_string = true;
                 out.push(ch);
             }
-            '{' | '[' => {
-                stack.push(ch);
+            '{' => {
+                stack.push('}');
                 out.push(ch);
             }
-            '}' => {
-                if matches!(stack.last(), Some('{')) {
-                    stack.pop();
-                    out.push(ch);
-                }
+            '[' => {
+                stack.push(']');
+                out.push(ch);
             }
-            ']' => {
-                if matches!(stack.last(), Some('[')) {
+            '}' | ']' => {
+                if stack.last() == Some(&ch) {
                     stack.pop();
                     out.push(ch);
                 }
@@ -225,12 +223,8 @@ fn balance_json_delimiters(raw: &str) -> String {
         return raw.to_string();
     }
 
-    while let Some(ch) = stack.pop() {
-        out.push(match ch {
-            '{' => '}',
-            '[' => ']',
-            _ => unreachable!(),
-        });
+    while let Some(close) = stack.pop() {
+        out.push(close);
     }
     out
 }
@@ -341,6 +335,15 @@ mod tests {
         assert_eq!(
             parsed(r#"{"command": "ls -la", "timeout": 30"#),
             json!({"command": "ls -la", "timeout": 30})
+        );
+        assert_eq!(parsed(r#"{"items": [1, 2"#), json!({"items": [1, 2]}));
+        assert_eq!(
+            arguments_value_to_string(None),
+            ("{}".to_string(), ToolArgumentRepair::EmptyInput)
+        );
+        assert_eq!(
+            arguments_value_to_string(Some(&Value::Null)),
+            ("{}".to_string(), ToolArgumentRepair::EmptyInput)
         );
     }
 

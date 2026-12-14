@@ -342,6 +342,19 @@ mod tests {
             ))
             .expect_err("missing interpreter should fail to spawn");
         assert!(err.to_string().contains("Failed to spawn"));
+
+        let err = runtime
+            .block_on(backend.execute_in("x", Some("cobol"), Some(1), real.path(), None))
+            .expect_err("unsupported language should fail");
+        assert!(err.to_string().contains("Unsupported language: cobol"));
+
+        #[cfg(unix)]
+        {
+            let err = runtime
+                .block_on(backend.execute_in("sleep 2", Some("sh"), Some(0), real.path(), None))
+                .expect_err("zero-second timeout should expire");
+            assert!(err.to_string().contains("timed out"));
+        }
     }
 
     struct EnvGuard {

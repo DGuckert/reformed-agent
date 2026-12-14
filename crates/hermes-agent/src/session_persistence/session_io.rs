@@ -485,6 +485,24 @@ impl SessionPersistence {
         let mut conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
+        Self::rewind_active_user_turns_on_conn(
+            &mut conn,
+            session_id,
+            expected_active_user_turns,
+            expected_target_content,
+            user_turns_back,
+            record,
+        )
+    }
+
+    pub(super) fn rewind_active_user_turns_on_conn(
+        conn: &mut rusqlite::Connection,
+        session_id: &str,
+        expected_active_user_turns: Option<usize>,
+        expected_target_content: Option<Option<&str>>,
+        user_turns_back: usize,
+        record: impl FnOnce(&rusqlite::Transaction<'_>, &str, i64) -> Result<(), AgentError>,
+    ) -> Result<Option<RewindOutcome>, AgentError> {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| AgentError::Io(format!("Failed to open rewind transaction: {e}")))?;

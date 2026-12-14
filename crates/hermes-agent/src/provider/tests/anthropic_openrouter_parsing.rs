@@ -504,7 +504,11 @@ async fn anthropic_provider_covers_rate_limit_stale_refresh_messages_and_parse_e
     let provider = AnthropicProvider::new("k").with_rate_limiter(tracker);
     provider.update_rate_limit(&headers);
     provider.check_rate_limit().await;
-    provider.check_rate_limit().await;
+    // Fresh tracker with no active rate limit takes the no-wait branch.
+    AnthropicProvider::new("k")
+        .with_rate_limiter(Arc::new(RateLimitTracker::new()))
+        .check_rate_limit()
+        .await;
 
     // Stale client refresh on recoverable connect error.
     let closed_addr = {

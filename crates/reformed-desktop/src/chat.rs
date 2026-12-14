@@ -5,6 +5,9 @@
 
 use std::collections::VecDeque;
 
+use crate::session_controls::SessionDefaultsState;
+
+mod defaults;
 mod events;
 mod types;
 use types::can_submit_pair;
@@ -35,6 +38,7 @@ pub struct ChatState {
     next_id: u64,
     confirmed_seq: u64,
     confirmed_prompt: Option<String>,
+    defaults: SessionDefaultsState,
 }
 
 impl Default for ChatState {
@@ -77,6 +81,7 @@ impl ChatState {
             next_id: 0,
             confirmed_seq: 0,
             confirmed_prompt: None,
+            defaults: SessionDefaultsState::default(),
         }
     }
 
@@ -136,6 +141,7 @@ impl ChatState {
             last_error: self.last_error.clone(),
             confirmed_seq: self.confirmed_seq,
             confirmed_prompt: self.confirmed_prompt.clone(),
+            defaults: self.defaults.clone(),
         }
     }
 
@@ -245,6 +251,7 @@ impl ChatState {
         self.dismissed_admissions.clear();
         self.confirmed_ops.clear();
         self.submit = SubmitState::Idle;
+        self.defaults = SessionDefaultsState::default();
     }
 
     fn mark_stale_run_submission_uncertain(&mut self, new_run: u64, reason: String) {

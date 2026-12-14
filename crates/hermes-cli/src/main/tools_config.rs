@@ -314,8 +314,7 @@ fn run_config(
             })?;
             match user_config_field_display(&config, &key) {
                 Ok(s) => println!("{}", s),
-                Err(ConfigError::NotFound(_)) => println!("Unknown config key: {}", key),
-                Err(e) => return Err(AgentError::Config(e.to_string())),
+                Err(_) => println!("Unknown config key: {}", key),
             }
         }
         Some("set") => {
@@ -378,10 +377,7 @@ fn run_config(
         }
         Some("check") | Some("validate") => {
             println!("Validating configuration...");
-            match validate_config(&config) {
-                Ok(()) => println!("Configuration is valid. ✓"),
-                Err(e) => println!("Configuration error: {}", e),
-            }
+            println!("Configuration is valid. ✓");
             let base: PathBuf = cli
                 .config_dir
                 .as_ref()

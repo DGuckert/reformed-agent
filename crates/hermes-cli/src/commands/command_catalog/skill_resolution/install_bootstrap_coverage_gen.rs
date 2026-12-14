@@ -847,10 +847,11 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
     )];
     block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &denied_files)).unwrap();
 
-    // Command requiring confirmation with force_yes=true (executes and fails cleanly on missing script or succeeds with true)
+    // Command requiring confirmation with force_yes=true (hits running (forced) branch)
+    set_env("HERMES_YOLO_MODE", Some("0"));
     let forced_files = vec![(
         "SKILL.md".to_string(),
-        skill_md("bootstrap: \"npm --version\"\n"),
+        skill_md("bootstrap: \"bash -c 'mkdir forced_ok'\"\n"),
     )];
     let _ = block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &forced_files));
 

@@ -136,6 +136,7 @@ pub fn build_runtime_cron_scheduler(
     data_dir: PathBuf,
     tools: &ToolRegistry,
 ) -> CronScheduler {
+    let inbox_config = hermes_cron::InboxDeliveryConfig::for_cron_dir(&data_dir);
     let persistence = Arc::new(FileJobPersistence::with_dir(data_dir));
     let model = select_startup_model_with_fallback_and_auth_resolver(
         config,
@@ -144,7 +145,9 @@ pub fn build_runtime_cron_scheduler(
     )
     .selected_model;
     let provider = build_provider(config, &model);
-    let runner = Arc::new(build_cron_runner_for_registry(config, provider, tools));
+    let runner = Arc::new(
+        build_cron_runner_for_registry(config, provider, tools).with_inbox_config(inbox_config),
+    );
     CronScheduler::new(persistence, runner)
 }
 
@@ -253,16 +256,15 @@ fn load_pet_settings() -> PetSettings {
 }
 
 fn persist_pet_settings(settings: &PetSettings) -> Result<(), AgentError> {
+    let parent = hermes_home_dir();
     let path = pet_settings_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            AgentError::Io(format!(
-                "Failed to create pet settings directory '{}': {}",
-                parent.display(),
-                e
-            ))
-        })?;
-    }
+    std::fs::create_dir_all(&parent).map_err(|e| {
+        AgentError::Io(format!(
+            "Failed to create pet settings directory '{}': {}",
+            parent.display(),
+            e
+        ))
+    })?;
     let body = serde_json::to_string_pretty(settings)
         .map_err(|e| AgentError::Config(format!("pet settings serialization failed: {e}")))?;
     std::fs::write(&path, format!("{body}\n")).map_err(|e| {

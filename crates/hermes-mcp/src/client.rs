@@ -172,11 +172,6 @@ pub struct PromptMessage {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PromptsListResponse {
-    pub prompts: Vec<PromptInfo>,
-}
-
 // ---------------------------------------------------------------------------
 // Status / probe types
 // ---------------------------------------------------------------------------
@@ -594,21 +589,9 @@ struct McpToolDefinition {
     pub input_schema: Value,
 }
 
-/// Response from tools/list method.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct ToolsListResponse {
-    pub tools: Vec<McpToolDefinition>,
-}
-
 fn mcp_input_schema_to_json_schema(input_schema: Value) -> JsonSchema {
     let normalized = normalize_schema_definitions_refs(&input_schema);
     serde_json::from_value(normalized).unwrap_or_else(|_| JsonSchema::new("object"))
-}
-
-/// Response from resources/list method.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct ResourcesListResponse {
-    pub resources: Vec<ResourceInfo>,
 }
 
 pub(crate) fn mcp_call_timeout_duration() -> Duration {
@@ -804,6 +787,7 @@ pub struct McpClient {
 }
 
 include!("client/client_impl.rs");
+mod listing;
 
 include!("client/manager.rs");
 

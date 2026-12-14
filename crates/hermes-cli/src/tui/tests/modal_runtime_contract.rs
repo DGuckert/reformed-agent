@@ -526,9 +526,9 @@ fn tui_state_and_run_loop_helpers_cover_remaining_branches() {
     rt.block_on(async {
         state.processing = true;
         let mut task = Some(tokio::spawn(std::future::pending::<()>()));
-        assert!(!maybe_finish_tui_quit(false, &mut app, &mut state, &mut task, "tui_quit").await);
+        assert!(!maybe_finish_tui_quit(None, &mut app, &mut state, &mut task).await);
         assert!(app.running);
-        assert!(maybe_finish_tui_quit(true, &mut app, &mut state, &mut task, "tui_quit").await);
+        assert!(maybe_finish_tui_quit(Some("tui_quit"), &mut app, &mut state, &mut task).await);
         assert!(!app.running);
         assert!(task.is_none());
 

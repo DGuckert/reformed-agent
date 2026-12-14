@@ -217,7 +217,8 @@ impl Chat {
             Some(found) => found,
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
-                let session = self.new_session();
+                let session =
+                    self.new_session_with_policy(&id, conn.allows_workspace_instructions());
                 self.lock_sessions()
                     .insert(id.clone(), Arc::clone(&session));
                 if remembered {
@@ -266,7 +267,7 @@ impl Chat {
                 None => Arc::clone(
                     sessions
                         .entry(id.clone())
-                        .or_insert_with(|| self.new_session()),
+                        .or_insert_with(|| self.restore_session(id)),
                 ),
             }
         };
@@ -448,5 +449,7 @@ mod tests {
         let mut bad = Map::new();
         bad.insert("session_id".into(), json!(""));
         assert!(chat.canonical_resume(&bad, &conn).is_err());
+        bad.insert("session_id".into(), json!(123));
+        assert_eq!(chat.canonical_resume(&bad, &conn).unwrap_err().0, REFUSED);
     }
 }

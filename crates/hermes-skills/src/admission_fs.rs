@@ -7,7 +7,6 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::AdmissionError;
-use crate::guard::MAX_SINGLE_SKILL_FILE_BYTES;
 
 #[cfg(unix)]
 #[path = "admission_fs_unix.rs"]
@@ -106,13 +105,16 @@ fn compute_bundle_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
         .collect()
 }
 
-pub(super) fn read_bounded(file: std::fs::File) -> Result<Vec<u8>, AdmissionError> {
+pub(super) fn read_bounded_limit(
+    file: std::fs::File,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AdmissionError> {
     let mut buf = Vec::new();
-    let cap = (MAX_SINGLE_SKILL_FILE_BYTES as u64).saturating_add(1);
+    let cap = (max_bytes as u64).saturating_add(1);
     file.take(cap).read_to_end(&mut buf)?;
-    if buf.len() > MAX_SINGLE_SKILL_FILE_BYTES {
+    if buf.len() > max_bytes {
         return Err(AdmissionError::BudgetExceeded(
-            "skill file exceeds byte limit".into(),
+            "anchored file exceeds byte limit".into(),
         ));
     }
     Ok(buf)
@@ -123,14 +125,20 @@ pub fn read_and_fingerprint_skill_dir(dir: &Path) -> Result<VerifiedSkillBundle,
     read_and_fingerprint_skill_under_root(dir, &[])
 }
 
-fn validate_rel_segment(seg: &str) -> Result<(), AdmissionError> {
+fn validate_segment_inner(
+    seg: &str,
+    allow_whitespace: bool,
+    allow_dot_git: bool,
+) -> Result<(), AdmissionError> {
     if seg.is_empty()
         || seg == "."
         || seg == ".."
-        || seg.eq_ignore_ascii_case(".git")
+        || (!allow_dot_git && seg.eq_ignore_ascii_case(".git"))
         || seg.ends_with('.')
         || seg.contains(['/', '\\', ':', '\0'])
-        || seg.chars().any(|c| c.is_control() || c.is_whitespace())
+        || seg
+            .chars()
+            .any(|c| c.is_control() || (!allow_whitespace && c.is_whitespace()))
     {
         return Err(AdmissionError::UnsafeFile(format!(
             "invalid relative segment '{seg}'"
@@ -151,6 +159,14 @@ fn validate_rel_segment(seg: &str) -> Result<(), AdmissionError> {
         )));
     }
     Ok(())
+}
+
+fn validate_anchored_segment(seg: &str, allow_whitespace: bool) -> Result<(), AdmissionError> {
+    validate_segment_inner(seg, allow_whitespace, false)
+}
+
+fn validate_rel_segment(seg: &str) -> Result<(), AdmissionError> {
+    validate_anchored_segment(seg, false)
 }
 
 /// Anchors traversal to a trusted `skills_root` handle and traverses `rel_segments`
@@ -175,4 +191,126 @@ pub fn read_and_fingerprint_skill_under_root(
         content_sha256,
         files,
     })
+}
+
+/// Result of inspecting an immediate `.git` entry relative to a verified [`AnchoredDir`] handle.
+pub enum GitEntry {
+    Absent,
+    Directory(AnchoredDir),
+    RegularFile(Vec<u8>),
+    Unsafe,
+}
+
+/// Verified, handle-pinned directory opened component-by-component without following symlinks
+/// or Windows reparse points.
+pub struct AnchoredDir(platform::AnchoredDirHandle);
+
+impl AnchoredDir {
+    /// Walks every component of `path` from the filesystem root or Windows volume root without
+    /// following any symlink or reparse point, returning the chain of verified handles from root
+    /// down to `path` (non-empty; last element is `path`).
+    pub fn open_verified_chain(path: &Path) -> Result<Vec<Self>, AdmissionError> {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        platform::open_verified_chain(&abs).map(|handles| handles.into_iter().map(Self).collect())
+    }
+
+    /// Opens an immediate child directory `name` relative to this handle without following links.
+    /// Rejects `.git`; use [`Self::open_gitdir_subdir`] when resolving a verified worktree gitdir.
+    pub fn open_subdir(&self, name: &str) -> Result<Self, AdmissionError> {
+        validate_anchored_segment(name, true)?;
+        self.0.open_subdir(name).map(Self)
+    }
+
+    /// Opens an immediate child directory `name` while permitting `.git` segments for verified
+    /// Git worktree gitdir resolution.
+    pub fn open_gitdir_subdir(&self, name: &str) -> Result<Self, AdmissionError> {
+        validate_segment_inner(name, true, true)?;
+        self.0.open_subdir(name).map(Self)
+    }
+
+    /// Reads an immediate regular child file `name` bounded to `max_bytes` via this handle.
+    pub fn read_regular_file(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, AdmissionError> {
+        validate_anchored_segment(name, true)?;
+        self.0.read_regular_file(name, max_bytes)
+    }
+
+    /// Lists sorted immediate regular non-symlink entry names in this directory (capped at `max_entries`).
+    pub fn list_regular_entries(&self, max_entries: usize) -> Result<Vec<String>, AdmissionError> {
+        self.0.list_regular_entries(max_entries)
+    }
+
+    /// Inspects an immediate `.git` entry relative to this handle without following symlinks or
+    /// reparse points.
+    pub fn inspect_git_entry(&self) -> GitEntry {
+        match self.0.inspect_git_entry() {
+            platform::PlatformGitEntry::Absent => GitEntry::Absent,
+            platform::PlatformGitEntry::Directory(h) => GitEntry::Directory(Self(h)),
+            platform::PlatformGitEntry::RegularFile(b) => GitEntry::RegularFile(b),
+            platform::PlatformGitEntry::Unsafe => GitEntry::Unsafe,
+        }
+    }
+}
+
+/// Anchors traversal at `root`, walks `dir_segments` without following symlinks or reparse points,
+/// and reads `file_name` as a regular file bounded to `max_bytes`.
+pub fn read_anchored_regular_file(
+    root: &Path,
+    dir_segments: &[&str],
+    file_name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AdmissionError> {
+    for seg in dir_segments {
+        validate_anchored_segment(seg, true)?;
+    }
+    validate_anchored_segment(file_name, true)?;
+    platform::read_anchored_regular_file(root, dir_segments, file_name, max_bytes)
+}
+
+/// Anchors traversal at `root`, walks `dir_segments` without following symlinks or reparse points,
+/// and returns sorted entry names (bounded to `max_entries`) for regular files in that directory.
+pub fn list_anchored_dir_entries(
+    root: &Path,
+    dir_segments: &[&str],
+    max_entries: usize,
+) -> Result<Vec<String>, AdmissionError> {
+    for seg in dir_segments {
+        validate_anchored_segment(seg, true)?;
+    }
+    platform::list_anchored_dir_entries(root, dir_segments, max_entries)
+}
+
+#[cfg(test)]
+mod anchored_dir_relative_tests {
+    use super::*;
+
+    #[test]
+    fn open_verified_chain_resolves_relative_current_dir() {
+        let chain = AnchoredDir::open_verified_chain(Path::new(".")).expect("relative path");
+        assert!(!chain.is_empty());
+    }
+
+    #[test]
+    fn list_regular_entries_repeatable_and_honours_zero_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("alpha.txt"), "a").unwrap();
+        std::fs::write(root.join("beta.txt"), "b").unwrap();
+        let chain = AnchoredDir::open_verified_chain(&root).unwrap();
+        let dir = chain.last().unwrap();
+
+        let first = dir.list_regular_entries(10).unwrap();
+        let second = dir.list_regular_entries(10).unwrap();
+        assert_eq!(first, vec!["alpha.txt", "beta.txt"]);
+        assert_eq!(second, first);
+        assert_eq!(dir.list_regular_entries(1).unwrap(), vec!["alpha.txt"]);
+        assert!(dir.list_regular_entries(0).unwrap().is_empty());
+    }
 }

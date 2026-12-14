@@ -506,7 +506,8 @@ fn handle_compress_command(app: &mut App, args: &[&str]) -> Result<CommandResult
     let before_tokens = estimate_message_tokens_for_compress(&app.messages);
     let keep = std::cmp::max(2, msg_count / 3);
     // The run loop's compressor, which keeps each tool result with its call.
-    let compressed = hermes_agent::context::ContextCompressor::new(keep).compress(&app.messages);
+    let compressed = hermes_agent::context::ContextCompressor::new(keep)
+        .compress_with_focus(&app.messages, &args.join(" "));
     if compressed == app.messages {
         emit_command_output(
             app,

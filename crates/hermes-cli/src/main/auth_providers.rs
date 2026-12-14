@@ -1358,8 +1358,12 @@ mod coverage_gen_main_auth_providers;
 
 #[cfg(test)]
 mod vault_hydration_tests {
-    use super::{hydrate_provider_env_from_vault_for_cli_with_options, hydrate_vault_env_var, Cli};
+    use super::hydrate_vault_env_var;
+    #[cfg(unix)]
+    use super::{hydrate_provider_env_from_vault_for_cli_with_options, Cli};
+    #[cfg(unix)]
     use clap::Parser;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     fn no_oauth_fallback(_: &str) -> Option<String> {
@@ -1414,6 +1418,7 @@ mod vault_hydration_tests {
         )
         .unwrap();
         std::env::set_var("ANTHROPIC_API_KEY", "stale-anthropic-token");
+        std::env::set_var("OPENROUTER_API_KEY", "existing-openrouter-key");
         std::env::remove_var("ANTHROPIC_TOKEN");
         std::env::remove_var("NOUS_API_KEY");
 

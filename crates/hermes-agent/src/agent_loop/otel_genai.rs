@@ -264,16 +264,15 @@ mod tests {
         }
 
         fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
-            if let Some(span) = ctx.span(&id) {
-                let name = span.name();
-                if matches!(name, "hermes.llm" | "hermes.tool") {
-                    let fields = span
-                        .extensions()
-                        .get::<BTreeMap<String, String>>()
-                        .cloned()
-                        .unwrap_or_default();
-                    self.0.lock().expect("lock").push((name.to_owned(), fields));
-                }
+            let span = ctx.span(&id).expect("span");
+            let name = span.name();
+            if matches!(name, "hermes.llm" | "hermes.tool") {
+                let fields = span
+                    .extensions()
+                    .get::<BTreeMap<String, String>>()
+                    .cloned()
+                    .unwrap_or_default();
+                self.0.lock().expect("lock").push((name.to_owned(), fields));
             }
         }
     }
@@ -293,6 +292,12 @@ mod tests {
 
     #[test]
     fn llm_recorder_handles_valid_invalid_overflow_and_early_drop() {
+        // Other tests can change the process-wide interest cache while a span is active.
+        if crate::agent_loop::tests::run_isolated_agent_test(
+            "agent_loop::otel_genai::tests::llm_recorder_handles_valid_invalid_overflow_and_early_drop",
+        ) {
+            return;
+        }
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let sub = tracing_subscriber::registry().with(Capture(Arc::clone(&recorded)));
         tracing::subscriber::with_default(sub, || {
@@ -442,6 +447,12 @@ mod tests {
 
     #[test]
     fn orchestrated_delegation_status_classification_and_json_export_privacy() {
+        // Other tests can change the process-wide interest cache while a span is active.
+        if crate::agent_loop::tests::run_isolated_agent_test(
+            "agent_loop::otel_genai::tests::orchestrated_delegation_status_classification_and_json_export_privacy",
+        ) {
+            return;
+        }
         assert!(!is_orchestrated_delegation_error(
             r#"{"status":"completed","summary":"ok"}"#
         ));

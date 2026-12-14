@@ -297,4 +297,15 @@ fn parse_failover_chain_dedupes_and_skips_empty() {
 
     let empty = parse_failover_chain(" , ,").unwrap();
     assert!(empty.is_empty());
+
+    let caps = ResolvedModelCapabilities {
+        supports_tools: true,
+        supports_vision: true,
+        supports_reasoning: true,
+        context_window: 8_192,
+    };
+    assert!(model_meets_requirements(
+        caps,
+        ModelCapabilityRequirements::default()
+    ));
 }

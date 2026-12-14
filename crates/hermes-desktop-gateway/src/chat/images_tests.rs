@@ -482,3 +482,20 @@ fn names_windows_reads_as_others_are_known() {
         assert!(!path::ambiguous_name(std::ffi::OsStr::new(name)), "{name}");
     }
 }
+
+#[test]
+fn session_and_path_rejects_missing_or_non_string_session_id() {
+    let empty = serde_json::Map::new();
+    assert_eq!(
+        session_and_path(&empty).unwrap_err(),
+        (INVALID_PARAMS, "session_id must be a string".to_string())
+    );
+    let non_string = json!({"session_id": 42, "path": "shot.png"})
+        .as_object()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        session_and_path(&non_string).unwrap_err(),
+        (INVALID_PARAMS, "session_id must be a string".to_string())
+    );
+}

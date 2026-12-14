@@ -767,6 +767,8 @@ mod extra_coverage_tests {
         assert!(!snap["issues"].to_string().contains("app-only credentials"));
 
         opts.action = Some("token-health".into());
+        opts.force_refresh = false;
+        handle_cli_teams_pipeline(opts.clone()).await.unwrap();
         opts.force_refresh = true;
         handle_cli_teams_pipeline(opts).await.unwrap();
         server.verify().await;

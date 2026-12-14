@@ -524,6 +524,10 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
             home.path(),
             &service,
         );
+        let mut non_callback = callback.clone();
+        non_callback.set_path("/favicon.ico");
+        non_callback.set_query(None);
+        let _ = client.get(non_callback).send().await.unwrap();
         callback
             .query_pairs_mut()
             .append_pair("code", "fixture-code");

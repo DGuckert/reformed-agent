@@ -242,10 +242,9 @@ pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File
                     cur.push(name);
                     let is_leaf = parts.peek().is_none();
                     let parent = pinned.last().expect("the root is pinned");
-                    let Some(handle) = open_windows_child(parent, name) else {
-                        return Ok(None);
-                    };
-                    let Ok(meta) = handle.metadata() else {
+                    let Some((handle, meta)) = open_windows_child(parent, name)
+                        .and_then(|h| h.metadata().ok().map(|m| (h, m)))
+                    else {
                         return Ok(None);
                     };
                     if is_reparse_point(&meta) {
@@ -436,15 +435,44 @@ mod tests {
             file.read_to_end(&mut bytes).unwrap();
             assert_eq!(bytes, want.as_bytes(), "{path}");
         }
+        let dir_suffix = folder.path().join("dir_suffix.png");
+        std::os::windows::fs::symlink_file(r"real\", &dir_suffix).unwrap();
+        assert!(open_target(&dir_suffix, "dir_suffix.png")
+            .unwrap()
+            .is_none());
     }
 
     /// A handle to a file that is no reparse point has no link target.
     #[test]
     fn a_plain_file_has_no_link_target() {
         let folder = tempfile::tempdir().unwrap();
-        std::fs::write(folder.path().join("shot.png"), b"shot").unwrap();
-        let file = std::fs::File::open(folder.path().join("shot.png")).unwrap();
+        let shot = folder.path().join("shot.png");
+        std::fs::write(&shot, b"shot").unwrap();
+        let file = std::fs::File::open(&shot).unwrap();
         assert!(reparse_target(&file).is_none());
+        let mut cur = shot;
+        let mut hops = 0;
+        assert!(
+            expand_windows_link(&file, &mut cur, "shot.png", &mut hops, Path::new(""))
+                .unwrap()
+                .is_none()
+        );
+        assert!(open_target(Path::new("shot.png"), "shot.png")
+            .unwrap()
+            .is_none());
+        let (j1, j2) = (folder.path().join("j1"), folder.path().join("j2"));
+        for (link, target) in [(&j1, &j2), (&j2, &j1)] {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+        }
+        assert!(open_target(&j1.join("shot.png"), "loop").unwrap().is_none());
+        let _ = std::fs::remove_dir(&j1);
+        let _ = std::fs::remove_dir(&j2);
     }
 
     /// `REPARSE_DATA_BUFFER` bytes with `tag`, the symbolic link `flags` when given, and `name` as

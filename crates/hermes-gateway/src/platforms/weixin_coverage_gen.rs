@@ -742,7 +742,7 @@ async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
     tokio::time::timeout(Duration::from_secs(5), exp_seen.notified())
         .await
         .expect("exp polled");
-    tokio::task::yield_now().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
     exp_adapter.stop().await.expect("stop exp");
 
     // send_ilink_file CDN PUT upload_full_url transport error (1186-1187)

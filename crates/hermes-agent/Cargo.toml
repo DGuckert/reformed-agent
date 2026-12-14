@@ -40,6 +40,9 @@ hmac = "0.12"
 jsonwebtoken = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # Commit hooks let tests refuse a commit.
 rusqlite = { workspace = true, features = ["hooks"] }

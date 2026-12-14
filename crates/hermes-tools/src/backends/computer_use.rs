@@ -299,6 +299,12 @@ mod tests {
     fn command_available_accepts_existing_absolute_path() {
         let current = std::env::current_exe().expect("current exe");
         assert!(command_available(&current.to_string_lossy()));
+        #[cfg(windows)]
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            std::fs::write(tmp.path().join("fake-cua.cmd"), "@echo off\r\n").expect("write cmd");
+            assert!(executable_candidate_exists(&tmp.path().join("fake-cua")));
+        }
     }
 
     #[test]

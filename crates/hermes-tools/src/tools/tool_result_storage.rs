@@ -18,10 +18,6 @@ pub const HEREDOC_MARKER: &str = "HERMES_PERSIST_EOF";
 pub const DEFAULT_PREVIEW_SIZE_CHARS: usize = 2_000;
 const BUDGET_ENFORCEMENT_TOOL: &str = "__budget_enforcement__";
 
-#[cfg(test)]
-pub(crate) static STORAGE_ENV_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     pub content: String,
@@ -132,9 +128,7 @@ fn persisted_file_path(tool_use_id: &str) -> PathBuf {
 }
 
 fn write_to_local_storage(content: &str, path: &Path) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    path.parent().map(fs::create_dir_all).transpose()?;
     fs::write(path, content)
 }
 
@@ -224,10 +218,11 @@ pub fn maybe_persist_tool_result(
             build_persisted_message(&preview.content, preview.has_more, content_size, &file_path)
         }
         Err(err) => {
+            let file_path_display = file_path.display();
             tracing::warn!(
                 tool_name,
                 tool_use_id,
-                path = %file_path.display(),
+                path = %file_path_display,
                 error = %err,
                 "failed to persist oversized tool result; falling back to inline truncation"
             );
@@ -388,7 +383,7 @@ mod tests {
 
     #[test]
     fn maybe_persist_writes_full_output_or_falls_back_to_inline_preview() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -422,7 +417,7 @@ mod tests {
 
     #[test]
     fn threshold_none_never_persists_and_zero_forces_persist() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -445,7 +440,7 @@ mod tests {
 
     #[test]
     fn enforce_turn_budget_spills_largest_first_and_skips_existing() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -490,12 +485,18 @@ mod tests {
         assert_eq!(safe_file_stem("..."), "tool_result");
 
         {
-            let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = crate::test_env::lock_env();
             let tmp = tempfile::tempdir().expect("tempdir");
             let blocker = tmp.path().join("not_a_dir");
             fs::write(&blocker, "file").unwrap();
             std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", &blocker);
-            let truncated = maybe_persist_tool_result("0123456789", "terminal", "id1", Some(2));
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(std::io::sink)
+                .finish();
+            let truncated = tracing::subscriber::with_default(subscriber, || {
+                maybe_persist_tool_result("0123456789", "terminal", "id1", Some(2))
+            });
             std::env::remove_var("HERMES_TOOL_RESULT_STORAGE_DIR");
             assert!(truncated.contains("[Truncated:"));
         }

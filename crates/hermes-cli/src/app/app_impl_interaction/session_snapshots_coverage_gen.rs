@@ -23,7 +23,10 @@ fn write_snapshot_fixture(dir: &Path, stem: &str) -> PathBuf {
 }
 
 fn io_message(error: AgentError) -> String {
-    assert!(matches!(error, AgentError::Io(_)), "expected Io, got {error:?}");
+    assert!(
+        matches!(error, AgentError::Io(_)),
+        "expected Io, got {error:?}"
+    );
     error
         .to_string()
         .strip_prefix("I/O error: ")
@@ -229,4 +232,11 @@ fn disk_guardrail_reports_unmet_minimum_without_pruning_current_snapshot() {
             assert_eq!(fs::read(current).unwrap(), contents);
         },
     );
+}
+
+#[test]
+fn disk_guardrail_skips_space_check_when_sessions_dir_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-sessions-dir");
+    App::enforce_session_snapshot_guardrails(&missing, &missing.join("current.json")).unwrap();
 }

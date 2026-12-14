@@ -8,7 +8,8 @@ use eframe::egui::{self, Event, FontDefinitions, ImeEvent, Key, Theme, ThemePref
 
 use crate::chat::{ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState};
 use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
-use crate::{bridge, composer, fonts, palette};
+use crate::session_controls::SessionDefaultsPatch;
+use crate::{bridge, composer, fonts, palette, session_controls};
 
 pub const TITLE: &str = "Reformed Agent Desktop";
 /// Shown on the About screen once 'semper' is typed there.
@@ -20,6 +21,7 @@ pub enum Screen {
     #[default]
     Home,
     About,
+    Proposals,
 }
 
 /// User action emitted during UI painting and executed off-paint by the shell.
@@ -30,6 +32,9 @@ pub enum UiAction {
     Reconnect,
     RestartEngine,
     VerifyProvider(ProviderVerificationInput),
+    RefreshProposals,
+    ProposalReview(crate::proposal_review::ProposalReviewAction),
+    UpdateSessionDefaults(SessionDefaultsPatch),
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +52,8 @@ pub struct AppState {
     pub composer: String,
     /// First-run provider onboarding modal state machine (Desktop D3c).
     pub onboarding: OnboardingFlow,
+    /// Pending skill proposal review panel state (PR M2).
+    pub proposals: crate::proposal_review::ProposalReviewState,
     /// Off-paint actions requested by the user on the current frame.
     pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
@@ -57,6 +64,8 @@ pub struct AppState {
     ime_composing: bool,
     /// True on any frame that started or saw IME composition, suppressing same-frame Enter-to-send.
     ime_active_this_frame: bool,
+    model_picker_open: bool,
+    effort_picker_open: bool,
     typed: String,
 }
 
@@ -99,12 +108,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         match state.screen {
             Screen::Home => home(ui, state),
             Screen::About => about(ui, state),
+            Screen::Proposals => proposals(ui, state),
         }
     });
 }
 
 fn home(ui: &mut Ui, state: &mut AppState) {
-    ui.heading(TITLE);
+    ui.horizontal(|ui| {
+        ui.heading(TITLE);
+        if button(ui, "Proposals").clicked() {
+            go(state, Screen::Proposals);
+            state.actions.push(UiAction::RefreshProposals);
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         let (name, next) = match state.theme {
             ThemePreference::System => ("Match system", ThemePreference::Light),
@@ -232,15 +248,58 @@ fn transcript_pane(ui: &mut Ui, state: &AppState) {
 fn composer_pane(ui: &mut Ui, state: &mut AppState) {
     let chat_ready =
         !state.onboarding.is_active() && state.chat.as_ref().is_some_and(ChatSnapshot::can_submit);
-    if let Some(text) = composer::show_composer(
+    let mut defaults_patch = None;
+    let controls_state = state.chat.as_ref().map(|chat| {
+        let interactive = !state.onboarding.is_active()
+            && matches!(chat.lifecycle, SessionLifecycle::Ready { .. });
+        let streaming = matches!(chat.submit, SubmitState::Streaming { .. })
+            || chat
+                .transcript
+                .iter()
+                .any(|m| m.status == MessageStatus::Streaming);
+        (&chat.defaults, interactive, streaming)
+    });
+    let submitted = composer::show_composer_with_controls(
         ui,
         &mut state.composer,
         &mut state.composer_focused,
         state.ime_composing,
         state.ime_active_this_frame,
         chat_ready,
-    ) {
+        |ui| {
+            if let Some((defaults, interactive, streaming)) = controls_state {
+                defaults_patch = session_controls::show_session_controls(
+                    ui,
+                    defaults,
+                    &mut state.model_picker_open,
+                    &mut state.effort_picker_open,
+                    interactive,
+                    streaming,
+                );
+            }
+        },
+    );
+    if let Some(patch) = defaults_patch {
+        state.actions.push(UiAction::UpdateSessionDefaults(patch));
+    }
+    if let Some(text) = submitted {
         state.actions.push(UiAction::Submit(text));
+    }
+}
+
+fn proposals(ui: &mut Ui, state: &mut AppState) {
+    ui.horizontal(|ui| {
+        let back = button(ui, "Back");
+        focus_once(state, &back);
+        if back.clicked() {
+            go(state, Screen::Home);
+        }
+        if button(ui, "Refresh").clicked() {
+            state.actions.push(UiAction::RefreshProposals);
+        }
+    });
+    if let Some(action) = crate::proposal_review::show_proposal_review_panel(ui, &state.proposals) {
+        state.actions.push(UiAction::ProposalReview(action));
     }
 }
 

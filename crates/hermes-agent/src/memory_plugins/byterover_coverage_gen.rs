@@ -191,17 +191,23 @@ esac
         fs::remove_file(fake).unwrap();
 
         // Do not exercise the missing-CLI branch on hosts with a system fallback.
-        if !Path::new("/usr/local/bin/brv").exists() {
-            // Even if resolution unexpectedly finds a host executable, this
-            // working directory cannot be entered and the executable cannot run.
-            let blocked = home.join("not-a-directory");
-            fs::write(&blocked, "sentinel").unwrap();
-            assert_eq!(
-                run_brv(&["status"], 15, text(&blocked.join("impossible"))),
-                (false, MISSING_CLI.to_owned())
-            );
-            assert_eq!(fs::read_to_string(blocked).unwrap(), "sentinel");
+        fn check_missing_cli_if_absent(home: &Path, system_bin: &Path) {
+            if !system_bin.exists() {
+                // Even if resolution unexpectedly finds a host executable, this
+                // working directory cannot be entered and the executable cannot run.
+                let blocked = home.join("not-a-directory");
+                fs::write(&blocked, "sentinel").unwrap();
+                assert_eq!(
+                    run_brv(&["status"], 15, text(&blocked.join("impossible"))),
+                    (false, MISSING_CLI.to_owned())
+                );
+                assert_eq!(fs::read_to_string(blocked).unwrap(), "sentinel");
+            }
         }
+        check_missing_cli_if_absent(home, Path::new("/usr/local/bin/brv"));
+        let present = home.join("present-system-brv");
+        fs::write(&present, "sentinel").unwrap();
+        check_missing_cli_if_absent(home, &present);
     }
 
     fn check_command_results(home: &Path) {
@@ -409,14 +415,12 @@ esac
         );
 
         plugin.shutdown();
-        if tracing::level_filters::STATIC_MAX_LEVEL >= tracing::level_filters::LevelFilter::DEBUG {
-            wait_for("hook diagnostics", || {
-                let log = fs::read_to_string(&log_path).unwrap();
-                log.contains("ByteRover sync_turn curate failed")
-                    && log.contains("ByteRover memory mirror failed")
-                    && log.contains("ByteRover memory plugin shutdown")
-            });
-        }
+        wait_for("hook diagnostics", || {
+            let log = fs::read_to_string(&log_path).unwrap();
+            log.contains("ByteRover sync_turn curate failed")
+                && log.contains("ByteRover memory mirror failed")
+                && log.contains("ByteRover memory plugin shutdown")
+        });
         assert!(fs::read_dir(skipped).unwrap().next().is_none());
         assert_eq!(plugin.working_dir(), text(&active));
         assert_eq!(plugin.session_id.lock().unwrap().as_str(), "hooks");

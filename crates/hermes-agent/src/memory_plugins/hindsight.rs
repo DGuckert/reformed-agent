@@ -118,6 +118,11 @@ struct HindsightConfig {
 
 impl HindsightConfig {
     fn load(hermes_home: &str) -> Self {
+        let legacy_path = dirs::home_dir().map(|h| h.join(".hindsight").join("config.json"));
+        Self::load_with_legacy(hermes_home, legacy_path)
+    }
+
+    fn load_with_legacy(hermes_home: &str, legacy_path: Option<std::path::PathBuf>) -> Self {
         let mut config = Self {
             api_key: std::env::var("HINDSIGHT_API_KEY").unwrap_or_default(),
             api_url: std::env::var("HINDSIGHT_API_URL").ok().unwrap_or_default(),
@@ -155,7 +160,6 @@ impl HindsightConfig {
         let profile_path = std::path::Path::new(hermes_home)
             .join("hindsight")
             .join("config.json");
-        let legacy_path = dirs::home_dir().map(|h| h.join(".hindsight").join("config.json"));
 
         let content = std::fs::read_to_string(&profile_path)
             .ok()
@@ -514,44 +518,7 @@ impl MemoryProviderPlugin for HindsightPlugin {
         let cfg = config.clone();
         let out = Arc::clone(&self.prefetch_result);
         std::thread::spawn(move || {
-            if let Ok(client) = build_hindsight_client(cfg.timeout_secs)
-                .inspect_err(|e| tracing::debug!("Hindsight prefetch client build failed: {e}"))
-            {
-                let base = cfg.api_url.trim_end_matches('/').to_string();
-                let bank = urlencode_path(&cfg.bank_id);
-                let text = if cfg.prefetch_method == "reflect" {
-                    match hindsight_reflect(&client, &base, &bank, &cfg.api_key, &q, &cfg.budget) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            tracing::debug!("Hindsight reflect prefetch failed: {}", e);
-                            return;
-                        }
-                    }
-                } else {
-                    match hindsight_recall(
-                        &client,
-                        HindsightRecallRequest {
-                            base: &base,
-                            bank: &bank,
-                            api_key: &cfg.api_key,
-                            query: &q,
-                            budget: &cfg.budget,
-                            max_tokens: cfg.recall_max_tokens,
-                            recall_types: &cfg.recall_types,
-                        },
-                    ) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            tracing::debug!("Hindsight recall prefetch failed: {}", e);
-                            return;
-                        }
-                    }
-                };
-                if !text.is_empty() {
-                    let mut lock = out.lock().unwrap();
-                    *lock = text;
-                }
-            }
+            run_hindsight_prefetch(cfg, q, out, build_hindsight_client);
         });
     }
 
@@ -1003,6 +970,52 @@ fn dispatch_hindsight_tool_call(
     }
 }
 
+fn run_hindsight_prefetch(
+    cfg: HindsightConfig,
+    q: String,
+    out: Arc<Mutex<String>>,
+    build_client: fn(u64) -> Result<Client, String>,
+) {
+    if let Ok(client) = build_client(cfg.timeout_secs)
+        .inspect_err(|e| tracing::debug!("Hindsight prefetch client build failed: {e}"))
+    {
+        let base = cfg.api_url.trim_end_matches('/').to_string();
+        let bank = urlencode_path(&cfg.bank_id);
+        let text = if cfg.prefetch_method == "reflect" {
+            match hindsight_reflect(&client, &base, &bank, &cfg.api_key, &q, &cfg.budget) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::debug!("Hindsight reflect prefetch failed: {}", e);
+                    return;
+                }
+            }
+        } else {
+            match hindsight_recall(
+                &client,
+                HindsightRecallRequest {
+                    base: &base,
+                    bank: &bank,
+                    api_key: &cfg.api_key,
+                    query: &q,
+                    budget: &cfg.budget,
+                    max_tokens: cfg.recall_max_tokens,
+                    recall_types: &cfg.recall_types,
+                },
+            ) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::debug!("Hindsight recall prefetch failed: {}", e);
+                    return;
+                }
+            }
+        };
+        if !text.is_empty() {
+            let mut lock = out.lock().unwrap();
+            *lock = text;
+        }
+    }
+}
+
 fn retain_hindsight_turns(
     cfg: &HindsightConfig,
     session_id: &str,
@@ -1010,10 +1023,28 @@ fn retain_hindsight_turns(
     turns: &[String],
     reason: &str,
 ) {
+    retain_hindsight_turns_with_client(
+        cfg,
+        session_id,
+        fallback_document_id,
+        turns,
+        reason,
+        build_hindsight_client,
+    );
+}
+
+fn retain_hindsight_turns_with_client(
+    cfg: &HindsightConfig,
+    session_id: &str,
+    fallback_document_id: &str,
+    turns: &[String],
+    reason: &str,
+    build_client: fn(u64) -> Result<Client, String>,
+) {
     if turns.is_empty() {
         return;
     }
-    if let Ok(client) = build_hindsight_client(cfg.timeout_secs)
+    if let Ok(client) = build_client(cfg.timeout_secs)
         .inspect_err(|e| tracing::debug!("Hindsight sync client: {e}"))
     {
         let base = cfg.api_url.trim_end_matches('/').to_string();

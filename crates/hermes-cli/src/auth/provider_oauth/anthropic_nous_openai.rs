@@ -254,11 +254,7 @@ pub async fn login_nous_device_code(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_NOUS_SCOPE)
         .to_string();
-    let timeout_secs = if options.timeout_seconds.is_finite() {
-        options.timeout_seconds.clamp(5.0, 120.0)
-    } else {
-        15.0
-    };
+    let timeout_secs = default_http_timeout_seconds(options.timeout_seconds, 15.0);
     let client = reqwest::Client::builder()
         .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout_secs))
@@ -458,11 +454,7 @@ pub async fn login_nous_device_code(
 pub async fn login_openai_codex_device_code(
     options: CodexDeviceCodeOptions,
 ) -> Result<CodexAuthState, AgentError> {
-    let timeout_secs = if options.timeout_seconds.is_finite() {
-        options.timeout_seconds.clamp(5.0, 120.0)
-    } else {
-        15.0
-    };
+    let timeout_secs = default_http_timeout_seconds(options.timeout_seconds, 15.0);
     let client = reqwest::Client::builder()
         .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout_secs))

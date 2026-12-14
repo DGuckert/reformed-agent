@@ -305,6 +305,10 @@ mod tests {
         #[cfg(windows)]
         let uri = immutable_uri(Path::new(r"C:\tmp\my db#1\state.db")).unwrap();
         assert!(uri.contains("%20") && uri.contains("%23"), "{uri}");
+        #[cfg(windows)]
+        assert!(immutable_uri(Path::new(r"\\server\share\state.db"))
+            .unwrap_err()
+            .contains("local drive"));
         assert_eq!(value(ValueRef::Blob(b"x")).unwrap_err(), "a binary value");
     }
 

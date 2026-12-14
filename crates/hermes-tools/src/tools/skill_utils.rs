@@ -825,5 +825,18 @@ mod tests {
             resolved.get("from_def").map(String::as_str),
             Some("fallback")
         );
+
+        let empty_skill = SkillInfo {
+            name: "empty".into(),
+            path: PathBuf::from("/tmp"),
+            content: String::new(),
+            frontmatter: HashMap::new(),
+            body: String::new(),
+        };
+        assert!(extract_skill_config_vars(&empty_skill).is_empty());
+        assert!(extract_required_environment_variables(&HashMap::new()).is_empty());
+        let mut prereq_only = HashMap::new();
+        prereq_only.insert("prerequisites".into(), serde_json::json!({}));
+        assert!(extract_required_environment_variables(&prereq_only).is_empty());
     }
 }

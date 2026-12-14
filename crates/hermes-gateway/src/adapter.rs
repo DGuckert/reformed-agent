@@ -133,7 +133,7 @@ pub fn platform_http_client_builder() -> ClientBuilder {
         .pool_max_idle_per_host(limits.max_keepalive_connections)
 }
 
-fn build(builder: ClientBuilder) -> Result<Client, GatewayError> {
+pub(crate) fn build(builder: ClientBuilder) -> Result<Client, GatewayError> {
     builder
         .build()
         .map_err(|e| GatewayError::ConnectionFailed(format!("Failed to build HTTP client: {}", e)))
@@ -181,10 +181,17 @@ impl BasePlatformAdapter {
     /// shared `url_safety` check. The platform API client follows any
     /// redirect, so it must not fetch these URLs.
     pub fn media_client(&self) -> Result<&Client, GatewayError> {
+        self.media_client_with(build)
+    }
+
+    fn media_client_with(
+        &self,
+        build_client: fn(ClientBuilder) -> Result<Client, GatewayError>,
+    ) -> Result<&Client, GatewayError> {
         if let Some(client) = self.media_client.get() {
             return Ok(client);
         }
-        let client = build(
+        let client = build_client(
             self.proxied_client_builder()?
                 .redirect(crate::media::checked_redirects()),
         )?;
@@ -346,6 +353,9 @@ mod tests {
             socks_proxy: None,
         });
         assert!(bad_http.media_client().is_err());
+        assert!(BasePlatformAdapter::new("tok")
+            .media_client_with(|_| Err(GatewayError::ConnectionFailed("build failed".into())))
+            .is_err());
 
         let bad_socks = BasePlatformAdapter::new("tok").with_proxy(AdapterProxyConfig {
             http_proxy: None,

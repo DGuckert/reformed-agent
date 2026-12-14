@@ -2659,3 +2659,101 @@ async fn test_app_interaction_remediation_quorum_and_lock_edge_branches() {
         None => std::env::remove_var("OPENAI_API_KEY"),
     }
 }
+
+#[tokio::test]
+async fn test_app_impl_tail_branches_autopin_process_json_moa_same_model_and_snapshot_debug() {
+    use hermes_core::ToolHandler;
+
+    let _guard = test_env_lock::lock_async().await;
+    let _env = test_env_lock::EnvGuard::capture(&[
+        "HERMES_HOME",
+        "HERMES_OBJECTIVE_CONTEXT_AUTOPIN",
+        "CONTEXTLATTICE_TOPIC_PATH",
+        "HERMES_MODEL",
+        "HERMES_INFERENCE_MODEL",
+        "HERMES_INFERENCE_PROVIDER",
+        "HERMES_TUI_PROVIDER",
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    std::env::set_var("HERMES_HOME", tmp.path());
+    std::env::set_var("HERMES_OBJECTIVE_CONTEXT_AUTOPIN", "1");
+    std::env::remove_var("CONTEXTLATTICE_TOPIC_PATH");
+
+    let mut app = build_minimal_test_app();
+    app.state_root = tmp.path().to_path_buf();
+
+    // lifecycle_streams.rs:183: sanitized objective id is empty -> early return.
+    let mut contract = upsert_objective_contract("empty sanitized id", false).unwrap();
+    contract.id = "---".to_string();
+    let contract_path = crate::alpha_runtime::alpha_state_dir().join("objective_contract.json");
+    std::fs::write(&contract_path, serde_json::to_string(&contract).unwrap()).unwrap();
+    app.maybe_autopin_contextlattice_topic_from_objective();
+    assert!(std::env::var_os("CONTEXTLATTICE_TOPIC_PATH").is_none());
+
+    // objective_runtime.rs:233: non-JSON response from process tool returns false.
+    struct BadJsonProcessTool;
+    #[async_trait::async_trait]
+    impl ToolHandler for BadJsonProcessTool {
+        async fn execute(&self, _params: Value) -> Result<String, hermes_core::ToolError> {
+            Ok("not-json".to_string())
+        }
+        fn schema(&self) -> ToolSchema {
+            ToolSchema::new(
+                "process",
+                "bad json",
+                hermes_core::JsonSchema::new("object"),
+            )
+        }
+    }
+    let bad_tool = Arc::new(BadJsonProcessTool);
+    app.tool_registry.register(
+        "process",
+        "fixture",
+        bad_tool.schema(),
+        bad_tool,
+        Arc::new(|| true),
+        Vec::new(),
+        true,
+        "bad json",
+        "T",
+        None,
+    );
+    assert!(!app.process_session_is_running("s-bad-json").await);
+
+    // ui_state.rs:77: submit_moa_oneshot when already on moa:default skips model restore.
+    app.current_model = format!("{MOA_PROVIDER}:{MOA_DEFAULT_PRESET}");
+    app.agent.interrupt.interrupt(None);
+    let _ = app.submit_moa_oneshot("hi").await;
+    assert_eq!(
+        app.current_model,
+        format!("{MOA_PROVIDER}:{MOA_DEFAULT_PRESET}")
+    );
+
+    // app_impl/session_snapshots.rs:59, 69: DB error and snapshot removal error debug logs.
+    let sessions_dir = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let snap = sessions_dir.join("s-empty.json");
+    std::fs::write(
+        &snap,
+        r#"{"session_info":{"session_id":"s-empty"},"messages":[]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(tmp.path().join("sessions.db")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sessions_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = sessions_dir.join(".probe");
+        let write_blocked = std::fs::write(&probe, b"x").is_err();
+        let _ = std::fs::remove_file(&probe);
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::io::sink)
+            .finish();
+        let discarded = tracing::subscriber::with_default(subscriber, || {
+            app.discard_session_if_empty("s-empty", 0, false)
+        });
+        std::fs::set_permissions(&sessions_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!write_blocked || !discarded);
+    }
+}

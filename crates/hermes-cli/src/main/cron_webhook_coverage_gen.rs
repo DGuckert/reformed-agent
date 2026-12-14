@@ -147,6 +147,7 @@ mod cron_webhook {
             for (raw, target, platform) in [
                 ("origin", Target::Origin, None),
                 ("local", Target::Local, None),
+                ("inbox", Target::Inbox, None),
                 ("telegram", Target::Telegram, Some("telegram")),
                 ("discord", Target::Discord, Some("discord")),
                 ("slack", Target::Slack, Some("slack")),

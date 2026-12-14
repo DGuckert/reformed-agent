@@ -345,13 +345,17 @@ mod windows {
             .as_os_str()
             .encode_wide()
             .collect();
+        wide_from_absolute(&full)
+    }
+
+    pub(super) fn wide_from_absolute(full: &[u16]) -> io::Result<Vec<u16>> {
         let starts = |prefix: &str| full.starts_with(&prefix.encode_utf16().collect::<Vec<_>>());
         let (prefix, rest) = if starts(r"\\?\") || starts(r"\\.\") {
-            ("", &full[..])
+            ("", full)
         } else if starts(r"\\") {
             (r"\\?\UNC\", &full[2..])
         } else {
-            (r"\\?\", &full[..])
+            (r"\\?\", full)
         };
         let mut name: Vec<u16> = prefix.encode_utf16().chain(rest.iter().copied()).collect();
         if name.contains(&0) {
@@ -607,6 +611,15 @@ fn get_acl(path: &Path, script: &str) -> String {
 
 #[cfg(all(test, windows))]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod win_wide_tests {
+    #[test]
+    fn wide_from_absolute_rejects_embedded_nul() {
+        let err = super::windows::wide_from_absolute(&[b'C' as u16, b':' as u16, 0]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+}
 
 #[cfg(all(test, unix))]
 mod unix_tests {

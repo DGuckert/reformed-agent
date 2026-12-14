@@ -132,6 +132,24 @@ async fn run_gateway_incoming_loop(
     }
 }
 
+#[cfg(feature = "gateway-homeassistant")]
+async fn register_homeassistant_adapter<E: std::fmt::Display>(
+    gateway: &Arc<Gateway>,
+    sidecar_tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+    adapter_res: Result<HomeAssistantAdapter, E>,
+) {
+    if let Some(adapter) = log_adapter_init_result("HomeAssistant", adapter_res) {
+        let adapter = Arc::new(adapter);
+        let (tx, rx) = mpsc::channel::<GatewayIncomingMessage>(512);
+        adapter.set_inbound_sender(tx).await;
+        gateway.register_adapter("homeassistant", adapter).await;
+        spawn_sidecar(
+            sidecar_tasks,
+            run_gateway_incoming_loop(gateway.clone(), rx, "homeassistant"),
+        );
+    }
+}
+
 async fn register_gateway_adapters(
     config: &hermes_config::GatewayConfig,
     gateway: Arc<Gateway>,
@@ -625,17 +643,13 @@ async fn register_gateway_adapters(
             println!(
                 "HomeAssistant is enabled but the token (HASS_TOKEN) is missing; skipping homeassistant adapter."
             );
-        } else if let Some(adapter) =
-            log_adapter_init_result("HomeAssistant", HomeAssistantAdapter::new(ha_cfg))
-        {
-            let adapter = Arc::new(adapter);
-            let (tx, rx) = mpsc::channel::<GatewayIncomingMessage>(512);
-            adapter.set_inbound_sender(tx).await;
-            gateway.register_adapter("homeassistant", adapter).await;
-            spawn_sidecar(
+        } else {
+            register_homeassistant_adapter(
+                &gateway,
                 sidecar_tasks,
-                run_gateway_incoming_loop(gateway.clone(), rx, "homeassistant"),
-            );
+                HomeAssistantAdapter::new(ha_cfg),
+            )
+            .await;
         }
     }
 

@@ -207,6 +207,26 @@ pub fn capture_checkpoint(
     explicit_paths: &[PathBuf],
     limits: &CheckpointLimits,
 ) -> Result<CheckpointRecord, CheckpointError> {
+    capture_checkpoint_preserving(
+        worktree_root,
+        session_id,
+        turn_id,
+        explicit_paths,
+        limits,
+        &[],
+    )
+}
+
+/// Captures a bounded workspace snapshot whilst guaranteeing that every ref in
+/// `preserve_refs` is exempt from `max_retained_turns` pruning.
+pub fn capture_checkpoint_preserving(
+    worktree_root: &Path,
+    session_id: &str,
+    turn_id: &str,
+    explicit_paths: &[PathBuf],
+    limits: &CheckpointLimits,
+    preserve_refs: &[&str],
+) -> Result<CheckpointRecord, CheckpointError> {
     let deadline = Instant::now() + limits.command_timeout;
     let session = validate_identifier(session_id)?;
     let turn = validate_identifier(turn_id)?;
@@ -315,7 +335,10 @@ pub fn capture_checkpoint(
     run_git_checked(ur, None, deadline, MAX_META_STDOUT_BYTES)?;
 
     let hd = hooks_dir.path();
-    prune_session_refs(&info.top, hd, session, &ref_name, limits, deadline)?;
+    let mut keep_refs: Vec<&str> = Vec::with_capacity(preserve_refs.len() + 1);
+    keep_refs.push(&ref_name);
+    keep_refs.extend_from_slice(preserve_refs);
+    prune_session_refs(&info.top, hd, session, &keep_refs, limits, deadline)?;
 
     Ok(CheckpointRecord {
         repo_common_dir: info.common_dir,
@@ -343,6 +366,28 @@ pub fn list_session_checkpoints(
     let hooks_dir = empty_hooks_dir()?;
     let info = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
     list_refs_chronological(&info.top, hooks_dir.path(), session, deadline)
+}
+
+/// Prunes excess hidden checkpoint refs for `session_id` beyond `limits.max_retained_turns`
+/// whilst preserving every ref listed in `keep_refs`.
+pub fn prune_session_checkpoints(
+    worktree_root: &Path,
+    session_id: &str,
+    keep_refs: &[&str],
+    limits: &CheckpointLimits,
+) -> Result<(), CheckpointError> {
+    let deadline = Instant::now() + limits.command_timeout;
+    let session = validate_identifier(session_id)?;
+    let hooks_dir = empty_hooks_dir()?;
+    let info = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
+    prune_session_refs(
+        &info.top,
+        hooks_dir.path(),
+        session,
+        keep_refs,
+        limits,
+        deadline,
+    )
 }
 
 fn list_refs_chronological(
@@ -374,7 +419,7 @@ fn prune_session_refs(
     top: &Path,
     hooks_dir: &Path,
     session: &str,
-    keep_ref: &str,
+    keep_refs: &[&str],
     limits: &CheckpointLimits,
     deadline: Instant,
 ) -> Result<(), CheckpointError> {
@@ -386,7 +431,11 @@ fn prune_session_refs(
         return Ok(());
     }
     let excess = refs.len() - limits.max_retained_turns;
-    for old_ref in refs.into_iter().filter(|r| r != keep_ref).take(excess) {
+    for old_ref in refs
+        .into_iter()
+        .filter(|r| !keep_refs.iter().any(|k| k == r))
+        .take(excess)
+    {
         reject_symbolic_ref(top, hooks_dir, &old_ref, deadline)?;
         let mut del = hardened_git_cmd(top, hooks_dir, None)?;
         del.args(["update-ref", "--no-deref", "-d", &old_ref]);

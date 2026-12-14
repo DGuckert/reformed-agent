@@ -315,12 +315,13 @@ impl AgentLoop {
                 .as_deref()
                 .map(|u| u.starts_with("acp+tcp://"))
                 .unwrap_or(false)
+            && command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|cmd| which::which(cmd).is_err())
         {
-            if let Some(cmd) = command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if which::which(cmd).is_err() {
-                    return Err(());
-                }
-            }
+            return Err(());
         }
         Ok(ResolvedCheapRuntime {
             model: model_full.to_string(),
@@ -1162,12 +1163,12 @@ impl AgentLoop {
                 .iter()
                 .any(|n| n == "skill_manage")
         {
-            if let Ok(mut c) = self.evolution_counters.lock() {
+            let _ = self.evolution_counters.lock().map(|mut c| {
                 if c.iters_since_skill >= self.config.skill_creation_nudge_interval {
                     review_skills = true;
                     c.iters_since_skill = 0;
                 }
-            }
+            });
         }
         let review_memory = review_memory_at_end;
         let prompt: &'static str = match (review_memory, review_skills) {

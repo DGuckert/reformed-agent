@@ -236,6 +236,18 @@ fn cli_runtime_overrides_and_cron_bridge_cover_remaining_branches() {
     )
     .is_none());
     let _ = bridge_tool_registry_for_cron(&cfg, &tools, hermes_tools::ToolOverrides::new());
+    let browser =
+        hermes_tools::SharedBrowser::lazy(hermes_tools::isolated_browser_backend_from_env);
+    let dummy_handler = hermes_tools::browser_overrides(&browser)
+        .into_values()
+        .next()
+        .expect("browser override handler");
+    let mut preset_overrides = hermes_tools::ToolOverrides::new();
+    preset_overrides.insert(
+        hermes_tools::mcp_gateway::MCP_GATEWAY_TOOL.to_string(),
+        dummy_handler,
+    );
+    let _ = bridge_tool_registry_for_cron(&cfg, &tools, preset_overrides);
 
     // Weak ToolRegistry dropped before cron run falls back to schemas_for_run.
     let provider = build_provider(&cfg, "openai:gpt-5.5");
@@ -244,6 +256,73 @@ fn cli_runtime_overrides_and_cron_bridge_cover_remaining_branches() {
         build_cron_runner_for_registry(&cfg, provider, &ephemeral)
     };
     drop(runner);
+}
+
+#[tokio::test]
+async fn dropped_tool_registry_falls_back_to_cron_schemas_during_run() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _guard = crate::test_env_lock::lock_async().await;
+    let _env = crate::test_env_lock::EnvGuard::capture(&["HERMES_HOME"]);
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("HERMES_HOME", home.path());
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "cmpl-cron-fallback",
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop"
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cfg = GatewayConfig::default();
+    cfg.llm_providers
+        .entry("ollama-local".to_string())
+        .or_default()
+        .base_url = Some(format!("{}/v1", server.uri()));
+    let provider = build_provider(&cfg, "ollama-local:fixture");
+    let runner = {
+        let ephemeral = ToolRegistry::new();
+        let browser =
+            hermes_tools::SharedBrowser::lazy(hermes_tools::isolated_browser_backend_from_env);
+        let dummy = hermes_tools::browser_overrides(&browser)
+            .into_values()
+            .next()
+            .expect("browser override handler");
+        ephemeral.register(
+            "read_file",
+            "file",
+            hermes_core::ToolSchema::new(
+                "read_file",
+                "read file",
+                hermes_core::JsonSchema::new("object"),
+            ),
+            dummy,
+            Arc::new(|| true),
+            Vec::new(),
+            true,
+            "read file",
+            "F",
+            None,
+        );
+        build_cron_runner_for_registry(&cfg, provider, &ephemeral)
+    };
+    let owner = hermes_cron::CronJobOwner::local_cli(hermes_cron::configured_cron_tool_scope(&cfg));
+    let job = hermes_cron::CronJob::new("0 * * * *", "ping").with_owner(owner);
+    let out = runner.run_job(&job).await.expect("cron run succeeds");
+    assert!(out.finished_naturally);
+    let reqs = server.received_requests().await.unwrap();
+    let body = String::from_utf8_lossy(&reqs[0].body);
+    assert!(body.contains("read_file"), "{body}");
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,

@@ -133,4 +133,11 @@ async fn run_gateway_unknown_action_returns_ok_without_touching_state() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(!after.iter().any(|k| k.ends_with(".pid")));
+
+    let mut cfg = GatewayConfig {
+        home_dir: Some(dir.path().display().to_string()),
+        ..Default::default()
+    };
+    cfg.sessions.auto_prune = true;
+    run_sessions_db_auto_maintenance(&cfg);
 }

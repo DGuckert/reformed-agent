@@ -8,10 +8,120 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
+use crate::proposal_review::{
+    ProposalDetailView, ProposalReviewAction, ProposalReviewState, ProposalSummaryItem,
+};
 use crate::ui::UiAction;
 use crate::{bridge, ui};
 
 const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// Outcome of an off-paint `skills.proposals.*` JSON-RPC call tagged with its monotonic sequence
+/// number so late responses from earlier selections never overwrite a newer selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalRpcOutcome {
+    List {
+        req_seq: u64,
+        append: bool,
+        result: Result<(Vec<ProposalSummaryItem>, Option<String>), String>,
+    },
+    Get {
+        req_seq: u64,
+        append_diff: bool,
+        expected_revision_sha256: Option<String>,
+        result: Result<ProposalDetailView, String>,
+    },
+    Mutated {
+        req_seq: u64,
+        proposal_id: String,
+        result: Result<(), String>,
+    },
+}
+
+/// Applies `outcome` to `state` only if its `req_seq` matches `latest_seq`, preventing stale
+/// out-of-order responses from overwriting a newer selection or list page.
+pub fn apply_proposal_outcome(
+    state: &mut ProposalReviewState,
+    latest_seq: u64,
+    outcome: ProposalRpcOutcome,
+) -> bool {
+    let seq = match &outcome {
+        ProposalRpcOutcome::List { req_seq, .. }
+        | ProposalRpcOutcome::Get { req_seq, .. }
+        | ProposalRpcOutcome::Mutated { req_seq, .. } => *req_seq,
+    };
+    if seq != latest_seq {
+        return false;
+    }
+    state.busy = false;
+    match outcome {
+        ProposalRpcOutcome::List {
+            append,
+            result: Ok((items, next_cursor)),
+            ..
+        } => {
+            state.last_error = None;
+            if append {
+                state.items.extend(items);
+            } else {
+                state.items = items;
+            }
+            state.next_cursor = next_cursor;
+        }
+        ProposalRpcOutcome::Get {
+            append_diff: true,
+            expected_revision_sha256,
+            result: Ok(detail),
+            ..
+        } => {
+            state.last_error = None;
+            let rev = expected_revision_sha256
+                .as_deref()
+                .unwrap_or(&detail.summary.revision_sha256);
+            state.append_diff_chunk(
+                rev,
+                &detail.unified_diff,
+                detail.truncated,
+                detail.next_offset,
+            );
+        }
+        ProposalRpcOutcome::Get {
+            append_diff: false,
+            result: Ok(detail),
+            ..
+        } => {
+            state.last_error = None;
+            state.selected = Some(detail);
+        }
+        ProposalRpcOutcome::Mutated {
+            proposal_id,
+            result: Ok(()),
+            ..
+        } => {
+            state.last_error = None;
+            state.items.retain(|i| i.proposal_id != proposal_id);
+            if state
+                .selected
+                .as_ref()
+                .is_some_and(|s| s.summary.proposal_id == proposal_id)
+            {
+                state.selected = None;
+            }
+        }
+        ProposalRpcOutcome::List {
+            result: Err(err), ..
+        }
+        | ProposalRpcOutcome::Get {
+            result: Err(err), ..
+        }
+        | ProposalRpcOutcome::Mutated {
+            result: Err(err), ..
+        } => {
+            state.last_error = Some(err);
+        }
+    }
+    true
+}
 
 /// Off-paint provider verification handler invoked on a background thread.
 pub type ProviderVerifier =
@@ -23,6 +133,9 @@ pub struct DesktopApp {
     provider_verifier: Option<ProviderVerifier>,
     verify_tx: mpsc::Sender<(u64, Result<(), String>)>,
     verify_rx: mpsc::Receiver<(u64, Result<(), String>)>,
+    proposal_tx: mpsc::Sender<ProposalRpcOutcome>,
+    proposal_rx: mpsc::Receiver<ProposalRpcOutcome>,
+    proposal_req_seq: u64,
     verify_timeout: Duration,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     last_confirmed_seq: u64,
@@ -54,12 +167,16 @@ pub fn native_options() -> eframe::NativeOptions {
 impl DesktopApp {
     pub fn new(state: ui::AppState, exit_after_first_frame: bool) -> Self {
         let (verify_tx, verify_rx) = mpsc::channel();
+        let (proposal_tx, proposal_rx) = mpsc::channel();
         Self {
             state,
             bridge: None,
             provider_verifier: None,
             verify_tx,
             verify_rx,
+            proposal_tx,
+            proposal_rx,
+            proposal_req_seq: 0,
             verify_timeout: DEFAULT_VERIFY_RPC_TIMEOUT,
             wake: None,
             last_confirmed_seq: 0,
@@ -175,6 +292,9 @@ impl DesktopApp {
                 .onboarding
                 .apply_verification_result(request_id, outcome);
         }
+        while let Ok(outcome) = self.proposal_rx.try_recv() {
+            apply_proposal_outcome(&mut self.state.proposals, self.proposal_req_seq, outcome);
+        }
         let Some(bridge) = &self.bridge else {
             return;
         };
@@ -252,9 +372,290 @@ impl DesktopApp {
                         let _ = bridge.restart_engine();
                     }
                 }
+                UiAction::RefreshProposals => {
+                    self.dispatch_proposal_list(None, false);
+                }
+                UiAction::ProposalReview(act) => {
+                    self.dispatch_proposal_action(act);
+                }
+                UiAction::UpdateSessionDefaults(patch) => {
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.update_session_defaults(patch);
+                    }
+                }
             }
         }
     }
+
+    fn dispatch_proposal_list(&mut self, cursor: Option<String>, append: bool) {
+        self.proposal_req_seq = self.proposal_req_seq.saturating_add(1);
+        let req_seq = self.proposal_req_seq;
+        let params = match cursor {
+            Some(c) => serde_json::json!({ "cursor": c }),
+            None => serde_json::json!({}),
+        };
+        let Some(reply) = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.request::<serde_json::Value>("skills.proposals.list", params))
+        else {
+            apply_proposal_outcome(
+                &mut self.state.proposals,
+                req_seq,
+                ProposalRpcOutcome::List {
+                    req_seq,
+                    append,
+                    result: Err("Gateway is not connected.".into()),
+                },
+            );
+            return;
+        };
+        self.state.proposals.busy = true;
+        let tx = self.proposal_tx.clone();
+        let wake = self.wake.clone();
+        let timeout = self.verify_timeout;
+        std::thread::spawn(move || {
+            let result = wait_rpc_reply(reply, timeout).and_then(parse_proposal_list_response);
+            let _ = tx.send(ProposalRpcOutcome::List {
+                req_seq,
+                append,
+                result,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    fn dispatch_proposal_action(&mut self, action: ProposalReviewAction) {
+        match action {
+            ProposalReviewAction::LoadMore { cursor } => {
+                self.dispatch_proposal_list(Some(cursor), true);
+            }
+            ProposalReviewAction::Select {
+                proposal_id,
+                revision_sha256,
+            } => {
+                self.dispatch_proposal_get(proposal_id, revision_sha256, 0, false);
+            }
+            ProposalReviewAction::LoadMoreDiff {
+                proposal_id,
+                revision_sha256,
+                offset,
+            } => {
+                self.dispatch_proposal_get(proposal_id, revision_sha256, offset, true);
+            }
+            ProposalReviewAction::Approve {
+                proposal_id,
+                revision_sha256,
+            } => {
+                self.dispatch_proposal_mutate(
+                    "skills.proposals.approve",
+                    proposal_id,
+                    revision_sha256,
+                );
+            }
+            ProposalReviewAction::Reject {
+                proposal_id,
+                revision_sha256,
+            } => {
+                self.dispatch_proposal_mutate(
+                    "skills.proposals.reject",
+                    proposal_id,
+                    revision_sha256,
+                );
+            }
+        }
+    }
+
+    fn dispatch_proposal_get(
+        &mut self,
+        proposal_id: String,
+        revision_sha256: String,
+        diff_offset: usize,
+        append_diff: bool,
+    ) {
+        self.proposal_req_seq = self.proposal_req_seq.saturating_add(1);
+        let req_seq = self.proposal_req_seq;
+        let params = proposal_get_rpc_params(&proposal_id, &revision_sha256, diff_offset);
+        let Some(reply) = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.request::<serde_json::Value>("skills.proposals.get", params))
+        else {
+            apply_proposal_outcome(
+                &mut self.state.proposals,
+                req_seq,
+                ProposalRpcOutcome::Get {
+                    req_seq,
+                    append_diff,
+                    expected_revision_sha256: Some(revision_sha256),
+                    result: Err("Gateway is not connected.".into()),
+                },
+            );
+            return;
+        };
+        self.state.proposals.busy = true;
+        let tx = self.proposal_tx.clone();
+        let wake = self.wake.clone();
+        let timeout = self.verify_timeout;
+        std::thread::spawn(move || {
+            let result = wait_rpc_reply(reply, timeout).and_then(parse_proposal_detail_response);
+            let _ = tx.send(ProposalRpcOutcome::Get {
+                req_seq,
+                append_diff,
+                expected_revision_sha256: Some(revision_sha256),
+                result,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    fn dispatch_proposal_mutate(
+        &mut self,
+        method: &'static str,
+        proposal_id: String,
+        revision_sha256: String,
+    ) {
+        self.proposal_req_seq = self.proposal_req_seq.saturating_add(1);
+        let req_seq = self.proposal_req_seq;
+        let params = proposal_mutation_rpc_params(&proposal_id, &revision_sha256);
+        let Some(reply) = self
+            .bridge
+            .as_ref()
+            .and_then(|b| b.request::<serde_json::Value>(method, params))
+        else {
+            apply_proposal_outcome(
+                &mut self.state.proposals,
+                req_seq,
+                ProposalRpcOutcome::Mutated {
+                    req_seq,
+                    proposal_id,
+                    result: Err("Gateway is not connected.".into()),
+                },
+            );
+            return;
+        };
+        self.state.proposals.busy = true;
+        let tx = self.proposal_tx.clone();
+        let wake = self.wake.clone();
+        let timeout = self.verify_timeout;
+        std::thread::spawn(move || {
+            let result = wait_rpc_reply(reply, timeout).map(|_| ());
+            let _ = tx.send(ProposalRpcOutcome::Mutated {
+                req_seq,
+                proposal_id,
+                result,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+}
+
+/// Builds `skills.proposals.get` JSON-RPC params mapping `revision_sha256` to
+/// `expected_revision_sha256` and including `diff_offset`.
+pub fn proposal_get_rpc_params(
+    proposal_id: &str,
+    revision_sha256: &str,
+    diff_offset: usize,
+) -> serde_json::Value {
+    serde_json::json!({
+        "proposal_id": proposal_id,
+        "expected_revision_sha256": revision_sha256,
+        "diff_offset": diff_offset,
+    })
+}
+
+/// Builds `skills.proposals.approve` / `skills.proposals.reject` JSON-RPC params mapping
+/// `revision_sha256` to `expected_revision_sha256`.
+pub fn proposal_mutation_rpc_params(proposal_id: &str, revision_sha256: &str) -> serde_json::Value {
+    serde_json::json!({
+        "proposal_id": proposal_id,
+        "expected_revision_sha256": revision_sha256,
+    })
+}
+
+fn wait_rpc_reply(
+    mut reply: crate::client::Reply<serde_json::Value>,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(result) = reply.poll() {
+            return result.map_err(|e| e.to_string());
+        }
+        if Instant::now() >= deadline {
+            return Err("Timed out waiting for gateway response.".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn parse_summary_item(v: &serde_json::Value) -> Result<ProposalSummaryItem, String> {
+    let str_field = |k: &str| {
+        v.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("missing string field '{k}'"))
+    };
+    Ok(ProposalSummaryItem {
+        proposal_id: str_field("proposal_id")?,
+        target_skill_id: str_field("target_skill_id")?,
+        revision_sha256: str_field("revision_sha256")?,
+        original_sha256: v
+            .get("original_sha256")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        proposed_sha256: str_field("proposed_sha256")?,
+    })
+}
+
+fn parse_proposal_list_response(
+    val: serde_json::Value,
+) -> Result<(Vec<ProposalSummaryItem>, Option<String>), String> {
+    let items_arr = val
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "missing 'items' array in skills.proposals.list response".to_owned())?;
+    let mut items = Vec::with_capacity(items_arr.len());
+    for entry in items_arr {
+        items.push(parse_summary_item(entry)?);
+    }
+    let next_cursor = val
+        .get("next_cursor")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Ok((items, next_cursor))
+}
+
+fn parse_proposal_detail_response(val: serde_json::Value) -> Result<ProposalDetailView, String> {
+    let summary = val
+        .get("summary")
+        .ok_or_else(|| "missing 'summary' in skills.proposals.get response".to_owned())
+        .and_then(parse_summary_item)?;
+    let unified_diff = val
+        .get("unified_diff")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "missing 'unified_diff' in skills.proposals.get response".to_owned())?
+        .to_owned();
+    let truncated = val
+        .get("truncated")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let next_offset = val
+        .get("next_offset")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok());
+    Ok(ProposalDetailView {
+        summary,
+        unified_diff,
+        truncated,
+        next_offset,
+    })
 }
 
 impl eframe::App for DesktopApp {

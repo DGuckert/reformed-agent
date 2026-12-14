@@ -283,15 +283,16 @@ mod model_harness_extra_cov_tests {
         let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
         let mut app = App::new(cli).await.unwrap();
 
-        // Empty current_model -> /model refresh prints usage.
-        app.current_model.clear();
-        handle_model_refresh_command(&mut app, &[]).await.unwrap();
+        // Colon-only target resolves to empty provider -> /model refresh prints usage.
+        handle_model_refresh_command(&mut app, &[":"])
+            .await
+            .unwrap();
 
-        // OpenRouter explain without API key -> openrouter_hint.
+        // OpenRouter harness without API key -> openrouter_hint.
         std::sync::Arc::make_mut(&mut app.config)
             .llm_providers
             .remove("openrouter");
-        handle_model_explain_command(&mut app, &["openrouter:openai/gpt-4o"], false)
+        handle_model_harness_command(&mut app, &["openrouter:openai/gpt-4o"])
             .await
             .unwrap();
 

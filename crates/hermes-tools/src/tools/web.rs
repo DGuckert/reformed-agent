@@ -1306,7 +1306,7 @@ mod tests {
         // Active blocklist with multi-page results where all pages are allowed.
         std::fs::write(
             _home._dir.path().join("config.yaml"),
-            "website_blocklist:\n  enabled: true\n  domains:\n    - blocked.example\n",
+            "security:\n  website_blocklist:\n    enabled: true\n    domains: [blocked.example]\n",
         )
         .unwrap();
         let clean = r#"{"results":[{"url":"https://1.1.1.1/ok","content":"safe"}]}"#;

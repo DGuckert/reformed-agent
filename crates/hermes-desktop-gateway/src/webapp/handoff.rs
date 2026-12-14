@@ -458,20 +458,24 @@ mod tests {
         );
         assert_eq!(row_address("0100007F0100007F:9C40"), None);
 
-        // Missing proc table is skipped; live loopback connection resolves to our uid.
+        // Missing proc table is skipped; live loopback connection resolves to our uid on Linux
+        // (where `/proc/net/tcp*` exists; on macOS and Windows `loopback_peer_uid` returns None).
         let dummy: SocketAddr = "127.0.0.1:1".parse().unwrap();
         assert_eq!(
             peer_uid_in_tables(&["/nonexistent/proc/net/tcp"], dummy, dummy),
             None
         );
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let server = listener.local_addr().unwrap();
-        let stream = std::net::TcpStream::connect(server).unwrap();
-        let client = stream.local_addr().unwrap();
-        // SAFETY: getuid has no preconditions and cannot fail.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let uid = unsafe { libc::getuid() };
-        assert_eq!(loopback_peer_uid(client, server), Some(uid));
+        #[cfg(target_os = "linux")]
+        {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let server = listener.local_addr().unwrap();
+            let stream = std::net::TcpStream::connect(server).unwrap();
+            let client = stream.local_addr().unwrap();
+            // SAFETY: getuid has no preconditions and cannot fail.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let uid = unsafe { libc::getuid() };
+            assert_eq!(loopback_peer_uid(client, server), Some(uid));
+        }
         assert_eq!(loopback_peer_uid(dummy, dummy), None);
     }
 

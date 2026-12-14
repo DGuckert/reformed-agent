@@ -1041,5 +1041,11 @@ async fn doctor_deep_malformed_config_and_elite_check_human_output() {
     run_doctor(cli.clone(), true, false, false, None, false)
         .await
         .unwrap();
+    let mut bad_cfg_cli = cli.clone();
+    bad_cfg_cli.config_dir = Some(root.display().to_string());
+    write_fixture(&root.join("config.yaml"), "max_turns: 0\n");
+    run_doctor(bad_cfg_cli, false, false, false, None, false)
+        .await
+        .unwrap();
     run_elite_check(cli, false, false).await.unwrap();
 }

@@ -644,14 +644,15 @@ pub fn run(args: PerformanceAutopilotArgs) -> Result<i32, String> {
         ("mcp_stale_recovery", &mcp_gate),
         ("contextlattice_preflight", &context_gate),
     ];
-    write_markdown(
+    let write_md = write_markdown(
         &output_md,
         &generated_at,
         ok,
         &adaptive,
         &gates,
         &recommendations,
-    )?;
+    );
+    write_md?;
 
     let mut applied_env_str = String::new();
     if !args.apply_env.is_empty() {

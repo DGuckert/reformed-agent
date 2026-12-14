@@ -50,7 +50,7 @@ mod coverage_agent_loop {
 
     pub(super) struct QueueProvider {
         responses: Mutex<VecDeque<Result<LlmResponse, AgentError>>>,
-        streams: Mutex<VecDeque<Vec<Result<StreamChunk, AgentError>>>>,
+        streams: Mutex<VecDeque<BoxStream<'static, Result<StreamChunk, AgentError>>>>,
     }
 
     impl QueueProvider {
@@ -85,7 +85,7 @@ mod coverage_agent_loop {
                     }
                     Err(e) => vec![Err(AgentError::LlmApi(e.to_string()))],
                 };
-                streams.push_back(chunks);
+                streams.push_back(futures::stream::iter(chunks).boxed());
             }
             Arc::new(Self {
                 responses: Mutex::new(items.into()),
@@ -94,9 +94,13 @@ mod coverage_agent_loop {
         }
 
         pub(super) fn from_streams(items: Vec<Vec<Result<StreamChunk, AgentError>>>) -> Arc<Self> {
+            Self::from_boxed_streams(items.into_iter().map(|chunks| futures::stream::iter(chunks).boxed()).collect())
+        }
+
+        pub(super) fn from_boxed_streams(streams: VecDeque<BoxStream<'static, Result<StreamChunk, AgentError>>>) -> Arc<Self> {
             Arc::new(Self {
                 responses: Mutex::new(VecDeque::new()),
-                streams: Mutex::new(items.into()),
+                streams: Mutex::new(streams),
             })
         }
 
@@ -132,13 +136,11 @@ mod coverage_agent_loop {
             _model: Option<&str>,
             _extra_body: Option<&Value>,
         ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-            let chunks = self
-                .streams
+            self.streams
                 .lock()
                 .unwrap()
                 .pop_front()
-                .expect("QueueProvider queue exhausted unexpectedly");
-            futures::stream::iter(chunks).boxed()
+                .expect("QueueProvider queue exhausted unexpectedly")
         }
     }
 

@@ -36,11 +36,11 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 app.quorum_armed_once
             );
             let _ = writeln!(out, "latest_artifact={}", artifact_path);
-            if !runtime.notes.is_empty() {
-                let _ = writeln!(out, "notes:");
-                for note in runtime.notes {
-                    let _ = writeln!(out, "- {}", note);
+            for (index, note) in runtime.notes.iter().enumerate() {
+                if index == 0 {
+                    let _ = writeln!(out, "notes:");
                 }
+                let _ = writeln!(out, "- {}", note);
             }
             emit_command_output(app, out.trim_end());
         }
@@ -340,14 +340,21 @@ async fn count_git_tracked_files(repo_root: &Path) -> Result<usize, AgentError> 
     Ok(count)
 }
 
-async fn handle_heatmap_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let repo_root = if let Some(path) = args.first() {
+fn resolve_heatmap_repo_root(
+    arg: Option<&str>,
+    discover: impl FnOnce() -> Option<PathBuf>,
+) -> PathBuf {
+    if let Some(path) = arg {
         PathBuf::from(path)
-    } else if let Some(root) = discover_repo_root_for_about() {
+    } else if let Some(root) = discover() {
         root
     } else {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-    };
+    }
+}
+
+async fn handle_heatmap_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    let repo_root = resolve_heatmap_repo_root(args.first().copied(), discover_repo_root_for_about);
     if !repo_root.exists() {
         emit_command_output(
             app,
@@ -620,6 +627,12 @@ mod swarm_git_tests {
             .await
             .expect("the tracked file count hung");
         assert_eq!(count.unwrap(), 0);
+    }
+
+    #[test]
+    fn resolve_heatmap_repo_root_falls_back_to_current_dir() {
+        let fallback = resolve_heatmap_repo_root(None, || None);
+        assert!(fallback.exists());
     }
 }
 

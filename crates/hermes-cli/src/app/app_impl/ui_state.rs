@@ -166,15 +166,13 @@ impl App {
             return Ok(());
         }
 
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                AgentError::Io(format!(
-                    "Failed to create composer draft dir {}: {}",
-                    parent.display(),
-                    err
-                ))
-            })?;
-        }
+        std::fs::create_dir_all(&self.state_root).map_err(|err| {
+            AgentError::Io(format!(
+                "Failed to create composer draft dir {}: {}",
+                self.state_root.display(),
+                err
+            ))
+        })?;
         let raw = serialize_composer_drafts(store)?;
         hermes_config::atomic_write_bytes(&path, raw.as_bytes()).map_err(|err| {
             AgentError::Io(format!(

@@ -88,6 +88,11 @@ use hermes_config::{find_node_executable, set_user_config_value, GatewayConfig};
 mod audit;
 pub use audit::run_verify_ledger;
 mod backup_command;
+mod bench_command;
+pub use bench_command::{
+    format_bench_report, format_governance_diagnostics, format_governance_doctor_line,
+    run_offline_bench, OfflineBenchReport, DEFAULT_BENCH_ITERATIONS, MAX_BENCH_ITERATIONS,
+};
 mod diff_command;
 mod hermes_history;
 pub use hermes_history::{import_hermes_sessions, HermesHistorySummary};

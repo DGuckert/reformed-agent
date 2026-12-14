@@ -718,6 +718,7 @@ fn telegram_group_accepts_caption_mentions_addressed_commands_and_replies() {
     for (command, expected) in [
         ("/status@Fixture_Helper", true),
         ("/status@Other_Helper", false),
+        ("/status", false),
     ] {
         message.text = Some(command.into());
         message.entities = vec![MessageEntity {

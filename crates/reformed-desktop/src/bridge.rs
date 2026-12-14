@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::chat::{ChatEffect, ChatSnapshot, ChatState, SessionLifecycle, SubmitRejected};
 use crate::client::{self, Client, Event, Events, Notification, Options, Reply};
 use crate::engine::{self, AttachLoop, EngineState, GatewayOwnership, SharedProvider, Supervisor};
+use crate::session_controls::SessionDefaultsPatch;
 
 mod dispatch;
 mod shared;
@@ -470,6 +471,21 @@ impl Bridge {
     pub fn resolve_uncertainty(&self) {
         self.state.lock().unwrap().chat.resolve_uncertainty();
         (self.dispatcher.wake)();
+    }
+
+    /// Updates session model/reasoning defaults off-paint without interrupting a streaming turn.
+    pub fn update_session_defaults(&self, patch: SessionDefaultsPatch) -> bool {
+        let effect = {
+            let mut guard = self.state.lock().unwrap();
+            guard.chat.request_defaults_update(patch)
+        };
+        if let Some(effect) = effect {
+            self.dispatcher.dispatch(effect);
+            (self.dispatcher.wake)();
+            true
+        } else {
+            false
+        }
     }
 
     /// Closes the current gateway session without stopping the I/O thread.

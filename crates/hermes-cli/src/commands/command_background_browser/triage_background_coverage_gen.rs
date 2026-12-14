@@ -172,16 +172,19 @@ fn relaxed_mode_and_subconscious_scoring() {
     .expect("seed objective contract");
     let mut prompt = "VERIFY WALLET".to_owned();
     let mut overlap = 0.0_f64;
-    if let Ok(terms) = utility_terms_from_contract() {
-        for (term, weight) in terms {
-            prompt.push(' ');
-            prompt.push_str(&term);
-            overlap += weight.max(0.0);
-        }
+    for (term, weight) in utility_terms_from_contract().expect("utility terms") {
+        prompt.push(' ');
+        prompt.push_str(&term);
+        overlap += weight.max(0.0);
     }
     let expected = 3.0 + overlap.min(2.5);
     assert!((score_subconscious_task(&prompt) - expected).abs() < 1e-10);
     assert!((score_subconscious_task(&prompt.to_ascii_lowercase()) - expected).abs() < 1e-10);
+
+    // Corrupt objective contract so utility_terms_from_contract() returns Err (line 345).
+    let contract_path = crate::alpha_runtime::alpha_state_dir().join("objective_contract.json");
+    fs::write(&contract_path, "{invalid json").expect("corrupt contract");
+    assert!((score_subconscious_task("verify wallet") - 3.0).abs() < 1e-10);
 }
 
 #[tokio::test]
@@ -200,6 +203,7 @@ async fn triage_background_terminate_finish_and_subconscious_clear_edges() {
     fs::create_dir_all(&sub_path).unwrap();
     assert!(handle_subconscious_command(&mut app, &["clear"]).is_err());
     fs::remove_dir_all(&sub_path).unwrap();
+    assert!(handle_subconscious_command(&mut app, &["clear"]).is_ok());
 
     // terminate_background_job on empty JSON map + terminate_pid error branch
     let jobs_dir = home.join("background_jobs");

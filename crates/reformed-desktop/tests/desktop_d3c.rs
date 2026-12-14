@@ -30,6 +30,7 @@ fn ready_chat() -> ChatSnapshot {
         last_error: None,
         confirmed_seq: 0,
         confirmed_prompt: None,
+        defaults: Default::default(),
     }
 }
 
@@ -432,4 +433,21 @@ fn desktop_app_validates_dispatch_policy_and_connects_off_paint_verifier() {
         assert!(flow.show(ui).is_none());
     });
     output.textures_delta.clear();
+
+    // UpdateSessionDefaults action routes cleanly through the attached bridge.
+    let mut defaults_app = Harness::builder()
+        .allow_missing_glyphs()
+        .build_eframe(|cc| {
+            let mut app = DesktopApp::new(ui::setup(&cc.egui_ctx, None), false)
+                .with_bridge(reformed_desktop::bridge::Bridge::stopped("offline".into()));
+            app.state_mut()
+                .actions
+                .push(UiAction::UpdateSessionDefaults(
+                    reformed_desktop::session_controls::SessionDefaultsPatch::set_effort(Some(
+                        "high".into(),
+                    )),
+                ));
+            app
+        });
+    defaults_app.step();
 }

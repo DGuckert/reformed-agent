@@ -13,6 +13,7 @@ mod tests {
 
     #[test]
     fn context_firewall_blocks_secret_and_untrusted_instruction_lanes() {
+        assert_eq!(TrustLevel::Authoritative.rank(), 5);
         let t = now();
         let items = vec![
             ContextItem::new(

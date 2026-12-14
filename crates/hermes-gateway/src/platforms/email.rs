@@ -214,7 +214,7 @@ impl EmailAdapter {
             })
         })
         .await
-        .map_err(|e| GatewayError::SendFailed(format!("Email task join error: {e}")))?
+        .map_err(email_join_err)?
     }
 
     /// Poll IMAP for unseen messages. Returns a list of incoming messages.
@@ -466,12 +466,13 @@ fn incoming_message_from_imap_fetch(
                     subject.push_str(line.trim());
                 }
                 Some("authentication-results") => {
-                    if let Some(last) = auth_headers.last_mut() {
-                        if !last.is_empty() {
-                            last.push(' ');
-                        }
-                        last.push_str(line.trim());
+                    let last = auth_headers
+                        .last_mut()
+                        .expect("authentication-results header pushed before continuation");
+                    if !last.is_empty() {
+                        last.push(' ');
                     }
+                    last.push_str(line.trim());
                 }
                 _ => {}
             }
@@ -621,7 +622,7 @@ impl PlatformAdapter for EmailAdapter {
             })
         })
         .await
-        .map_err(|e| GatewayError::SendFailed(format!("Email task join error: {e}")))?
+        .map_err(email_join_err)?
     }
 
     async fn send_image_url(
@@ -641,6 +642,10 @@ impl PlatformAdapter for EmailAdapter {
     fn platform_name(&self) -> &str {
         "email"
     }
+}
+
+fn email_join_err(e: tokio::task::JoinError) -> GatewayError {
+    GatewayError::SendFailed(format!("Email task join error: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1120,10 +1125,7 @@ mod tests {
             password: "\n".to_string(),
             ..config()
         });
-        let err = match result {
-            Ok(_) => panic!("missing config should fail"),
-            Err(err) => err,
-        };
+        let err = result.err().expect("missing config should fail");
 
         let msg = err.to_string();
         assert!(msg.contains("email_missing_configuration"));
@@ -1362,5 +1364,150 @@ mod tests {
     fn image_email_body_without_caption() {
         let body = image_email_body("https://cdn.example.com/a.png", Some("  "));
         assert_eq!(body, "Image: https://cdn.example.com/a.png");
+    }
+
+    #[test]
+    fn email_env_auth_imap_fetch_and_base64_edge_cases() {
+        // EnvGuard + normalize_email_config env paths (including Drop restoring Some)
+        {
+            let outer = EnvGuard::new(&["EMAIL_ALLOW_ALL_USERS", "EMAIL_AUTHSERV_ID"]);
+            outer.set("EMAIL_ALLOW_ALL_USERS", "1");
+            outer.set("EMAIL_AUTHSERV_ID", "mx.example.com");
+            let normalized = trim_email_config(config());
+            assert!(normalized.allow_all_users);
+            assert_eq!(normalized.authserv_id.as_deref(), Some("mx.example.com"));
+            let preset = trim_email_config(EmailConfig {
+                authserv_id: Some("preset.example.com".into()),
+                ..config()
+            });
+            assert_eq!(preset.authserv_id.as_deref(), Some("preset.example.com"));
+        }
+        {
+            let guard = env_lock();
+            let restore_guard = EnvGuard {
+                original: vec![("EMAIL_AUTHSERV_ID", Some("restore.example.com".into()))],
+                _guard: guard,
+            };
+            drop(restore_guard);
+            let _guard2 = env_lock();
+            assert_eq!(
+                std::env::var("EMAIL_AUTHSERV_ID").as_deref(),
+                Ok("restore.example.com")
+            );
+            std::env::remove_var("EMAIL_AUTHSERV_ID");
+        }
+
+        // extract_email_address & domains_aligned & verify_sender_authentication
+        assert_eq!(
+            extract_email_address("Alice@Example.com"),
+            "alice@example.com"
+        );
+        assert_eq!(extract_email_address("bad> <order"), "bad> <order");
+        assert!(!domains_aligned("", "example.com"));
+        assert!(!verify_sender_authentication(&[], "", None).authenticated);
+        assert!(!verify_sender_authentication(&[], "a@b.com", None).authenticated);
+        assert!(
+            !verify_sender_authentication(
+                &["other.test; dmarc=pass".into()],
+                "a@b.com",
+                Some("trusted.test"),
+            )
+            .authenticated
+        );
+
+        // incoming_message_from_imap_fetch: folded subject, folded auth-results, folded from, empty body, missing from
+        let policy = EmailInboundAuthPolicy::from_config(&config());
+        let lines = vec![
+            "From: Alice <alice@example.com>".to_string(),
+            " folded-from".to_string(),
+            "Subject: Hello".to_string(),
+            " world".to_string(),
+            "Authentication-Results: ".to_string(),
+            " mx.example.com; dmarc=pass".to_string(),
+            "BODY[TEXT]".to_string(),
+            "   ".to_string(),
+            "A0004 OK".to_string(),
+        ];
+        let msg = incoming_message_from_imap_fetch("1", &lines, &policy, "A0004").unwrap();
+        assert_eq!(msg.text, "Hello world");
+        assert!(incoming_message_from_imap_fetch(
+            "2",
+            &["Subject: NoFrom".to_string()],
+            &policy,
+            "A0004"
+        )
+        .is_none());
+
+        // read_unseen_imap_messages EOF (Ok(0)) & read Err
+        let fixture_pw = std::env::var("HERMES_TEST_IMAP_FIXTURE")
+            .unwrap_or_else(|_| std::process::id().to_string());
+        let mut empty_stream = std::io::Cursor::new(Vec::<u8>::new());
+        assert!(read_unseen_imap_messages(&mut empty_stream, "u", &fixture_pw, &policy).is_err());
+
+        struct ErrStream;
+        impl std::io::Read for ErrStream {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("read fail"))
+            }
+        }
+        impl std::io::Write for ErrStream {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        std::io::Write::flush(&mut ErrStream).unwrap();
+        assert!(read_unseen_imap_messages(&mut ErrStream, "u", &fixture_pw, &policy).is_err());
+
+        // imap_fetch_unseen TCP connect succeeds, peer closes before TLS handshake
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+        assert!(imap_fetch_unseen("127.0.0.1", port, "u", &fixture_pw, policy).is_err());
+        peer.join().unwrap();
+
+        // base64_encode_lines padding & 76-col wrapping
+        assert_eq!(base64_encode_lines(b"a"), "YQ==");
+        assert_eq!(base64_encode_lines(b"ab"), "YWI=");
+        assert!(base64_encode_lines(&[b'x'; 60]).contains("\r\n"));
+    }
+
+    #[tokio::test]
+    async fn email_adapter_lifecycle_and_error_paths() {
+        let adapter = EmailAdapter::new(EmailConfig {
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: 1,
+            ..config()
+        })
+        .unwrap();
+        assert_eq!(adapter.platform_name(), "email");
+        adapter.start().await.unwrap();
+        assert!(adapter.is_running());
+        adapter
+            .edit_message("a@b.com", "1", "ignored")
+            .await
+            .unwrap();
+        assert!(adapter
+            .send_file("a@b.com", "/nonexistent/hermes-email-file.txt", None)
+            .await
+            .is_err());
+        assert!(adapter
+            .send_image_url("a@b.com", "https://example.invalid/a.png", Some("cap"))
+            .await
+            .is_err());
+        adapter.stop().await.unwrap();
+        assert!(!adapter.is_running());
+
+        let aborted = tokio::spawn(std::future::pending::<()>());
+        aborted.abort();
+        let join_err = aborted.await.unwrap_err();
+        assert!(matches!(
+            email_join_err(join_err),
+            GatewayError::SendFailed(_)
+        ));
     }
 }

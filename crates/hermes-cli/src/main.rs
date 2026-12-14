@@ -41,15 +41,15 @@ use hermes_cli::auth::{
     QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, QWEN_OAUTH_CLIENT_ID, QWEN_OAUTH_TOKEN_URL,
 };
 use hermes_cli::cli::{
-    AcpArgs, AuditArgs, AuditSubcommand, AuthArgs, BackupArgs, BillingArgs, ChatArgs, ClawArgs,
-    Cli, CliCommand, CloudflareArgs, CompletionArgs, ComputerUseArgs, ConfigArgs, CronArgs,
-    DashboardArgs, DebugArgs, DoctorArgs, DumpArgs, EliteCheckArgs, GatewayArgs, ImportAgentArgs,
-    ImportArgs, ImportHermesSessionsArgs, IncidentPackArgs, InsightsArgs, KanbanArgs, LoginArgs,
-    LogoutArgs, LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs, ModelArgs, PairingArgs,
-    PluginsArgs, PolicyArgs, PortalArgs, ProfileArgs, ResumeArgs, RotateProvenanceKeyArgs,
-    RouteAutotuneArgs, RouteHealthArgs, RouteLearningArgs, SecretsArgs, SessionsArgs, SetupArgs,
-    SkillsArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs, UpArgs, UpdateArgs,
-    VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
+    AcpArgs, AuditArgs, AuditSubcommand, AuthArgs, BackupArgs, BenchArgs, BillingArgs, ChatArgs,
+    ClawArgs, Cli, CliCommand, CloudflareArgs, CompletionArgs, ComputerUseArgs, ConfigArgs,
+    CronArgs, DashboardArgs, DebugArgs, DoctorArgs, DumpArgs, EliteCheckArgs, GatewayArgs,
+    ImportAgentArgs, ImportArgs, ImportHermesSessionsArgs, IncidentPackArgs, InsightsArgs,
+    KanbanArgs, LoginArgs, LogoutArgs, LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs,
+    ModelArgs, PairingArgs, PluginsArgs, PolicyArgs, PortalArgs, ProfileArgs, ResumeArgs,
+    RotateProvenanceKeyArgs, RouteAutotuneArgs, RouteHealthArgs, RouteLearningArgs, SecretsArgs,
+    SessionsArgs, SetupArgs, SkillsArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs,
+    UpArgs, UpdateArgs, VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
 };
 use hermes_cli::commands::render_qr_to_terminal;
 use hermes_cli::config_env::hydrate_env_from_config;
@@ -69,8 +69,8 @@ use hermes_cli_ui::tool_preview::{
 };
 use hermes_config::{
     gateway_pid_path_in, hermes_home, load_config, load_user_config_file, save_config_yaml,
-    set_user_config_value, state_dir, user_config_field_display, validate_config, ConfigError,
-    GatewayConfig, PlatformConfig, UnauthorizedDmBehavior,
+    set_user_config_value, state_dir, user_config_field_display, validate_config, GatewayConfig,
+    PlatformConfig, UnauthorizedDmBehavior,
 };
 use hermes_core::AgentError;
 use hermes_core::ParseMode;
@@ -272,6 +272,17 @@ mod test_subprocess_helpers {
             }
         }
         wait_bounded(child, timeout, label, stdout_rx, stderr_rx)
+    }
+
+    #[test]
+    fn bounded_child_collects_the_test_listing() {
+        let name = "test_subprocess_helpers::subprocess_helpers_cover_drain_and_timeout_paths";
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--list", "--exact", name]);
+        let (status, stdout, stderr) =
+            run_bounded(&mut cmd, None, Duration::from_secs(10), "list tests");
+        assert!(status.success(), "{stderr}");
+        assert!(stdout.contains(name), "{stdout}");
     }
 
     #[test]

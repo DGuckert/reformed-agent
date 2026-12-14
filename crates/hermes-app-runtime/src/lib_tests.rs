@@ -977,6 +977,36 @@ mod tests {
     }
 
     #[test]
+    fn build_agent_config_with_reasoning_merges_and_overrides_extra_body() {
+        let mut config = GatewayConfig::default();
+        config.llm_providers.insert(
+            "openai".to_string(),
+            hermes_config::LlmProviderConfig {
+                extra_body: Some(serde_json::json!({
+                    "reasoning_effort": "low",
+                    "custom": true
+                })),
+                ..Default::default()
+            },
+        );
+        let default_cfg = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", None);
+        assert_eq!(
+            default_cfg.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "low", "custom": true}))
+        );
+        let overridden = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", Some(" high "));
+        assert_eq!(
+            overridden.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "high", "custom": true}))
+        );
+        let blank = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", Some("   "));
+        assert_eq!(
+            blank.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "low", "custom": true}))
+        );
+    }
+
+    #[test]
     fn provider_override_keeps_model_slug() {
         let resolved = resolve_cli_chat_provider_model_with(
             Some("original: catalogue/model"),

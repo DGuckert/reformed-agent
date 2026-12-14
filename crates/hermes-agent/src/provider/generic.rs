@@ -41,9 +41,11 @@ impl GenericProvider {
             base_url: base_url.into(),
             api_key: api_key.into(),
             model: model.into(),
-            client: Arc::new(Mutex::new(build_provider_http_client(request_timeout))),
+            client: Arc::new(Mutex::new(build_same_origin_provider_http_client(
+                request_timeout,
+            ))),
             request_timeout,
-            transport_policy: HttpTransportPolicy::Default,
+            transport_policy: HttpTransportPolicy::SameOriginRedirect,
             direct_endpoint: false,
             completion_response_limit: None,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
@@ -269,15 +271,21 @@ impl GenericProvider {
             .clone()
     }
 
-    fn build_client(&self) -> Result<Client, AgentError> {
-        let policy = if self.transport_policy == HttpTransportPolicy::LocalOnly {
+    fn effective_transport_policy(&self) -> HttpTransportPolicy {
+        if self.transport_policy == HttpTransportPolicy::LocalOnly {
             HttpTransportPolicy::LocalOnly
         } else if self.direct_endpoint {
             HttpTransportPolicy::NoRedirectNoProxy
         } else {
             self.transport_policy
-        };
-        build_provider_http_client_with_policy(self.request_timeout, policy)
+        }
+    }
+
+    fn build_client(&self) -> Result<Client, AgentError> {
+        build_provider_http_client_with_policy(
+            self.request_timeout,
+            self.effective_transport_policy(),
+        )
     }
 
     fn refresh_client(&self, reason: &str) {
@@ -324,6 +332,9 @@ impl GenericProvider {
     }
 
     fn is_connection_recoverable(err: &reqwest::Error) -> bool {
+        if err.is_redirect() {
+            return false;
+        }
         if err.is_connect() || err.is_timeout() || err.is_request() {
             return true;
         }
@@ -626,7 +637,10 @@ impl GenericProvider {
             Ok(resp) => Ok(resp),
             Err(e) => {
                 if !Self::is_connection_recoverable(&e) {
-                    return Err(AgentError::LlmApi(format!("HTTP request failed: {e}")));
+                    return Err(AgentError::LlmApi(format!(
+                        "HTTP request failed: {}",
+                        format_reqwest_error(&e)
+                    )));
                 }
                 self.refresh_client(&format!("recoverable transport error: {e}"));
                 let retry_client = self.current_client();
@@ -635,7 +649,8 @@ impl GenericProvider {
                     .await
                     .map_err(|e2| {
                         AgentError::LlmApi(format!(
-                            "HTTP request failed after reconnect retry: {e2}"
+                            "HTTP request failed after reconnect retry: {}",
+                            format_reqwest_error(&e2)
                         ))
                     })
             }

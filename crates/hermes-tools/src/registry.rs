@@ -804,17 +804,11 @@ fn evaluate_dispatch_policy(
 
 fn maybe_log_audit(tool_name: &str, decision: &ToolPolicyDecision) {
     if decision.audited_only {
-        warn!(
-            "Tool policy audit-only violation for '{}': {}",
-            tool_name,
-            decision.reason.as_deref().unwrap_or("no reason supplied")
-        );
+        let reason = decision.reason.as_deref().unwrap_or("no reason supplied");
+        warn!("Tool policy audit-only violation for '{tool_name}': {reason}");
     } else if decision.simulated {
-        warn!(
-            "Tool policy simulation for '{}': {}",
-            tool_name,
-            decision.reason.as_deref().unwrap_or("simulation"),
-        );
+        let reason = decision.reason.as_deref().unwrap_or("simulation");
+        warn!("Tool policy simulation for '{tool_name}': {reason}");
     }
 }
 

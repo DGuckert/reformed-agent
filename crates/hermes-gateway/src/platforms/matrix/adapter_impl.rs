@@ -493,6 +493,79 @@ mod matrix_plat_b_tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(next.as_deref(), Some("b2"));
 
+        // Healthy homeserver: pre-sync outgoing, sync_changes, and post-sync outgoing all return Ok(()).
+        let ok_server = MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(
+                "/_matrix/client/v3/account/whoami",
+            ))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(json!({"device_id": "DEV_OK"})),
+            )
+            .expect(1)
+            .mount(&ok_server)
+            .await;
+        let uploaded_device = Arc::new(std::sync::Mutex::new(None));
+        let device_for_upload = Arc::clone(&uploaded_device);
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/_matrix/client/v3/keys/upload"))
+            .respond_with(move |request: &wiremock::Request| {
+                let payload: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                let mut saved = device_for_upload.lock().unwrap();
+                if let Some(device) = payload.get("device_keys") {
+                    assert_eq!(device["user_id"], "@bot:example.org");
+                    assert_eq!(device["device_id"], "DEV_OK");
+                    *saved = Some(device.clone());
+                }
+                let count = payload["one_time_keys"].as_object().map_or(0, |keys| keys.len());
+                wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "one_time_key_counts": {"signed_curve25519": count},
+                }))
+            })
+            .expect(1..=2)
+            .mount(&ok_server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/_matrix/client/v3/keys/query"))
+            .respond_with(move |_: &wiremock::Request| {
+                let device = uploaded_device.lock().unwrap().clone().unwrap();
+                wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "device_keys": {"@bot:example.org": {"DEV_OK": device}},
+                }))
+            })
+            .expect(1)
+            .mount(&ok_server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/_matrix/client/v3/sync"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "next_batch": "b_ok",
+                "to_device": {"events": []},
+                "rooms": {"join": {}},
+            })))
+            .expect(1)
+            .mount(&ok_server)
+            .await;
+        let ok_adapter = MatrixAdapter::new_with_decrypt(
+            test_config(ok_server.uri()),
+            None,
+            Some(MatrixNativeDecryptConfig {
+                device_id_override: None,
+            }),
+        )
+        .unwrap();
+        let (ok_msgs, ok_next) =
+            tokio::time::timeout(Duration::from_secs(10), ok_adapter.sync_once(None))
+                .await
+                .expect("healthy sync_once must finish")
+                .unwrap();
+        assert!(ok_msgs.is_empty());
+        assert_eq!(ok_next.as_deref(), Some("b_ok"));
+        let runtime = ok_adapter.ensure_native_runtime().await.unwrap().unwrap();
+        assert!(runtime.machine.outgoing_requests().await.unwrap().is_empty());
+        ok_server.verify().await;
+
         // sync_loop: stopped immediately, deliver + stop, and backoff interrupted by stop_signal.
         adapter.sync_loop(|_| panic!("stopped")).await.unwrap();
         adapter.start().await.unwrap();
@@ -588,6 +661,22 @@ mod matrix_plat_b_tests {
             let mut live_child = live.spawn().expect("spawn live group");
             assert!(MatrixAdapter::kill_process_tree(&mut live_child));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reaps_a_running_bridge_child() {
+        // Keep the child's input open so it waits until the bridge stops it.
+        let mut child = Command::new("cmd.exe")
+            .args(["/D", "/Q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .suppress_windows_console()
+            .spawn()
+            .unwrap();
+        assert!(MatrixAdapter::kill_process_tree(&mut child));
+        assert!(child.try_wait().unwrap().is_some());
     }
 
     #[test]

@@ -55,7 +55,12 @@ fn build_elite_doctor_diagnostics(cli: &Cli) -> serde_json::Value {
         .as_deref()
         .is_none_or(elite_gate_override_available);
 
+    let governance = hermes_cli::commands::format_governance_diagnostics(
+        hermes_config::managed_policy::load_managed_policy(),
+    );
+
     serde_json::json!({
+        "governance": governance,
         "provenance": {
             "path": provenance_path.display().to_string(),
             "exists": provenance_exists,
@@ -416,6 +421,10 @@ async fn run_doctor(
         } else {
             "✗"
         }
+    );
+    println!(
+        "  governance... {}",
+        hermes_cli::commands::format_governance_doctor_line(&elite["governance"])
     );
     checks.push(serde_json::json!({
         "name": "elite_diagnostics",

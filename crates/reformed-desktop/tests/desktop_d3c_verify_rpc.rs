@@ -291,6 +291,7 @@ fn expanded_composer_stays_visible_in_constrained_window_with_populated_transcri
             last_error: None,
             confirmed_seq: 0,
             confirmed_prompt: None,
+            defaults: Default::default(),
         });
         let mut harness = Harness::builder()
             .with_size(eframe::egui::vec2(400.0, 300.0))

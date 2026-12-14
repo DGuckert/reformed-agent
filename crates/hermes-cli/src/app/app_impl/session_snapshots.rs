@@ -56,21 +56,17 @@ impl App {
         let mut discarded = false;
         match SessionPersistence::new(&self.state_root).delete_session_if_empty(session_id) {
             Ok(deleted) => discarded |= deleted,
-            Err(err) => tracing::debug!(
-                session_id,
-                error = %err,
-                "failed to delete empty session db row"
-            ),
+            Err(err) => {
+                tracing::debug!(session_id, error = %err, "failed to delete empty session db row")
+            }
         }
 
         if message_count == 0 && !has_session_objective {
             match self.remove_empty_snapshot_file(session_id) {
                 Ok(removed) => discarded |= removed,
-                Err(err) => tracing::debug!(
-                    session_id,
-                    error = %err,
-                    "failed to remove empty session snapshot"
-                ),
+                Err(err) => {
+                    tracing::debug!(session_id, error = %err, "failed to remove empty session snapshot")
+                }
             }
         }
 

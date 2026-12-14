@@ -298,6 +298,17 @@ fn contextlattice_configuration_and_invalid_url() {
                 "{}",
                 result.detail
             );
+            env::set_var("CONTEXTLATTICE_API_KEY", "   ");
+            let blank_key = maybe_checkpoint_to_contextlattice(
+                board,
+                KanbanActionInput {
+                    action: "move".to_owned(),
+                    task_id: Some("K-0001".to_owned()),
+                    lane: Some(KanbanLane::Blocked),
+                    summary: "Blank key".to_owned(),
+                },
+            );
+            assert!(blank_key.attempted && !blank_key.succeeded);
         }
         _ => {
             run_contextlattice_case("defaults", &[]);

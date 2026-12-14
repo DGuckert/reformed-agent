@@ -93,9 +93,19 @@ pub struct SuggestionStore {
 
 impl SuggestionStore {
     pub fn new() -> Self {
-        Self {
-            path: hermes_config::cron_dir().join("suggestions.json"),
-        }
+        Self::for_cron_dir(hermes_config::cron_dir())
+    }
+
+    /// Keep using an existing catalogue, including a symlink, without moving user data.
+    pub fn for_cron_dir(dir: PathBuf) -> Self {
+        let legacy = dir.join("suggestions.json");
+        let path = match legacy.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                dir.join("suggestions").join("catalog.json")
+            }
+            _ => legacy,
+        };
+        Self { path }
     }
 
     pub fn with_path(path: PathBuf) -> Self {

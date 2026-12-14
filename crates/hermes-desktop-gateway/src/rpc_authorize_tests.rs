@@ -27,12 +27,12 @@ fn gateway_registry_and_method_policies_match_bidirectionally_without_duplicates
             entry.method
         );
     }
-    let registered_names: BTreeSet<&'static str> = crate::chat::all_registered_method_names()
+    let registered_names: BTreeSet<&'static str> = crate::chat::registered_method_names(true)
         .into_iter()
         .collect();
     assert_eq!(
         policy_names, registered_names,
-        "METHOD_POLICIES and chat::all_registered_method_names() must be bidirectionally identical"
+        "METHOD_POLICIES and the complete method registry must be bidirectionally identical"
     );
 }
 
@@ -205,7 +205,14 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
         .persist_session("also-allowed", &[], None, Some("cli"), None, None)
         .unwrap();
     store
-        .persist_session("secret-sess-2", &[], None, Some("cli"), None, None)
+        .persist_session(
+            "secret-sess-2",
+            &[hermes_core::Message::user("private")],
+            None,
+            Some("cli"),
+            None,
+            None,
+        )
         .unwrap();
 
     let config = hermes_config::load_config(home.path().to_str()).unwrap();
@@ -228,6 +235,11 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
         .unwrap();
 
     rt.block_on(async {
+        let recent = chat
+            .call(&conn, "session.most_recent", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(recent, json!({"session_id": null}));
         // Count only permitted rows, including the lookahead for the last page.
         let listed = chat
             .call(&conn, "session.list", json!({"limit": 1, "offset": 0}))
@@ -372,4 +384,43 @@ async fn batch_rechecks_expiry_and_revocation_after_awaiting_the_previous_item()
             .unwrap()
             .contains(reason));
     }
+}
+
+#[test]
+fn profile_wide_caller_still_enforces_required_and_optional_session_id_canonicality() {
+    let wide = caller(
+        &[
+            RpcScope::SessionRead,
+            RpcScope::SessionWrite,
+            RpcScope::ConfigManage,
+        ],
+        None,
+    );
+    assert_eq!(
+        authorize_rpc("session.status", &Map::new(), &wide, 500, 2),
+        Err(RpcAuthError::MissingSessionId("session.status".into()))
+    );
+    for bad in [
+        json!(null),
+        json!(42),
+        json!(""),
+        json!("   "),
+        json!(" s1 "),
+    ] {
+        let mut m = Map::new();
+        m.insert("session_id".into(), bad.clone());
+        assert!(matches!(
+            authorize_rpc("session.status", &m, &wide, 500, 2),
+            Err(RpcAuthError::InvalidSessionId { .. })
+        ));
+        assert!(matches!(
+            authorize_rpc("slash.exec", &m, &wide, 500, 2),
+            Err(RpcAuthError::InvalidSessionId { .. })
+        ));
+    }
+    let mut valid = Map::new();
+    valid.insert("session_id".into(), json!("any-valid-session"));
+    assert!(authorize_rpc("session.status", &valid, &wide, 500, 2).is_ok());
+    assert!(authorize_rpc("slash.exec", &Map::new(), &wide, 500, 2).is_ok());
+    assert!(authorize_rpc("slash.exec", &valid, &wide, 500, 2).is_ok());
 }

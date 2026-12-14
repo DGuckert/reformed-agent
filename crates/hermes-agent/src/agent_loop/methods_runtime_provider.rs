@@ -179,7 +179,9 @@ impl AgentLoop {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .or_else(|| Some("acp://copilot".to_string()))
-                } else if provider == "qwen-oauth" {
+                } else if crate::provider_profiles::canonical_store_provider_id(provider)
+                    == Some("qwen-oauth")
+                {
                     Some("https://dashscope.aliyuncs.com/compatible-mode/v1".to_string())
                 } else if matches!(
                     provider,
@@ -267,15 +269,7 @@ impl AgentLoop {
 
     /// The `tokens.json` entry that holds `provider`'s OAuth credential.
     fn oauth_store_provider_key(provider: &str) -> Option<&'static str> {
-        Some(match provider {
-            "openai" => "openai",
-            "openai-codex" | "codex" => "openai-codex",
-            "nous" => "nous",
-            "qwen-oauth" => "qwen-oauth",
-            "anthropic" | "claude" | "claude-code" => "anthropic",
-            "google-gemini-cli" | "gemini-cli" | "gemini-oauth" => "google-gemini-cli",
-            _ => return None,
-        })
+        crate::provider_profiles::canonical_store_provider_id(provider)
     }
 
     fn resolve_oauth_store_api_key(&self, provider: &str) -> Option<String> {
@@ -750,17 +744,30 @@ impl OAuthRefresher {
         Some(access_token)
     }
 
+    fn oauth_refresh_provider_config(&self, provider_key: &str) -> Option<&RuntimeProviderConfig> {
+        if let Some(cfg) = self.runtime_providers.get(provider_key) {
+            return Some(cfg);
+        }
+        let mut matched: Option<&RuntimeProviderConfig> = None;
+        for (name, cfg) in &self.runtime_providers {
+            if crate::provider_profiles::canonical_store_provider_id(name) == Some(provider_key) {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(cfg);
+            }
+        }
+        matched
+    }
+
     fn oauth_refresh_config(&self, provider_key: &str) -> Option<(String, String)> {
         // Preferred source: unified provider config centre (runtime_providers).
-        let cfg_token_url = self
-            .runtime_providers
-            .get(provider_key)
+        let cfg = self.oauth_refresh_provider_config(provider_key);
+        let cfg_token_url = cfg
             .and_then(|c| c.oauth_token_url.as_deref())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let cfg_client_id = self
-            .runtime_providers
-            .get(provider_key)
+        let cfg_client_id = cfg
             .and_then(|c| c.oauth_client_id.as_deref())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -1067,14 +1074,16 @@ impl AgentLoop {
                         .filter(|v| !v.is_empty())
                         .unwrap_or_else(|| vec!["--acp".to_string(), "--stdio".to_string()]);
                 }
-                if let Some(cmd) = command.as_deref() {
-                    if let Ok(resolved) = which::which(cmd) {
-                        command = Some(resolved.to_string_lossy().to_string());
-                    }
+                if let Some(resolved) = command.as_deref().and_then(|cmd| which::which(cmd).ok()) {
+                    command = Some(resolved.to_string_lossy().to_string());
                 }
             }
         }
         (command, args)
+    }
+
+    fn runtime_provider_dispatch_target(provider: &str) -> &str {
+        crate::provider_profiles::canonical_store_provider_id(provider).unwrap_or(provider)
     }
 
     #[allow(clippy::too_many_arguments)] // Keep endpoint, auth precedence and route overrides explicit.
@@ -1124,8 +1133,9 @@ impl AgentLoop {
             base_url,
         );
         let request_timeout_seconds = self.resolve_runtime_request_timeout_seconds(provider);
-        let use_openai_pro_backend = matches!(provider, "openai-codex" | "codex")
-            || (provider == "openai" && is_codex_chatgpt_token(&api_key));
+        let dispatch_provider = Self::runtime_provider_dispatch_target(provider);
+        let use_openai_pro_backend = dispatch_provider == "openai-codex"
+            || (dispatch_provider == "openai" && is_codex_chatgpt_token(&api_key));
         let mode = if use_openai_pro_backend {
             &ApiMode::CodexResponses
         } else {
@@ -1137,8 +1147,8 @@ impl AgentLoop {
             Self::runtime_wire_model_for_provider(provider, normalized_model_name.as_str());
         let model_name = wire_model_name.as_str();
 
-        let provider_obj: Arc<dyn LlmProvider> = match provider {
-            "openai" | "codex" | "openai-codex" => {
+        let provider_obj: Arc<dyn LlmProvider> = match dispatch_provider {
+            "openai" | "openai-codex" => {
                 if matches!(mode, ApiMode::CodexResponses) {
                     let mut p = if use_openai_pro_backend {
                         CodexProvider::openai_pro(&api_key, model_name)

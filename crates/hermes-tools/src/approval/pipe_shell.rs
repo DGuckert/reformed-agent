@@ -1525,7 +1525,7 @@ mod tests {
     fn covers_stdout_long_flags_unterminated_compound_and_sudo_list() {
         assert!(!hits("curl https://example.com > /dev/stdout"));
         assert!(super::runs_downloaded_script(
-            "curl --output i.sh https://example.com && sh i.sh"
+            "curl --silent --output i.sh https://example.com && sh i.sh"
         ));
         assert!(super::runs_downloaded_script(
             "curl --remote-name https://example.com/i.sh && sh i.sh"

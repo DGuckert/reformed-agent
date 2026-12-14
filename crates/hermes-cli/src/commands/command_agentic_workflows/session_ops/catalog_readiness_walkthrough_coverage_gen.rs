@@ -22,6 +22,17 @@ fn run_in_test_home(case: &str, boot_profile: Option<&str>, extra_env: &[(&str, 
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .envs(extra_env.iter().copied());
+    #[cfg(windows)]
+    for name in [
+        "SystemRoot",
+        "SystemDrive",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
     }
@@ -211,7 +222,7 @@ async fn check_boot_probe() {
     let url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL").unwrap();
     let result = std::env::var("HERMES_TEST_BOOT_PROBE_RESULT").unwrap();
     if result == "200" {
-        assert_eq!(probe.state, ReadinessState::Pass);
+        assert_eq!(probe.state, ReadinessState::Pass, "{}", probe.detail);
         assert_eq!(probe.detail, format!("{url}/health"));
     } else {
         assert_eq!(probe.state, ReadinessState::Warn);

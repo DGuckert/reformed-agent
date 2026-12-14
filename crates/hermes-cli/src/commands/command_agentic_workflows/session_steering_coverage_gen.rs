@@ -200,6 +200,7 @@ async fn steering_snapshot_rollback_branch_and_sethome_edge_paths() {
     // /branch empty label + /branch diff default latest + /branch merge with explicit target
     assert!(handle_branch_command(&mut app, &[]).is_ok());
     assert!(handle_branch_command(&mut app, &["diff", "alpha"]).is_ok());
+    assert!(handle_branch_command(&mut app, &["merge", "alpha"]).is_ok());
     assert!(handle_branch_command(&mut app, &["merge", "alpha", "alpha"]).is_ok());
 
     // /branch list > 25 branch-* snapshots hits break at 25

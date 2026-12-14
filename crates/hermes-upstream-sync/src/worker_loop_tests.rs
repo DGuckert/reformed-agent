@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use crate::command::Tools;
 use crate::queue::{Publisher, SqliteQueue};
 use crate::worker::{run_worker, SyncOptions, WorkerConfig};
-use crate::worker_git_tests::{blob, case, event, int, repository, work, Work};
+use crate::worker_git_tests::{blob, case, event, int, repository, work, write_script, Work};
 
 const NOW: &str = "2026-12-06T00:00:00+00:00";
 
@@ -90,9 +90,7 @@ pub(crate) fn config(root: &Path, case: &Py) -> WorkerConfig {
 /// Writes the fake `bash` and the case's sync plans; queues its events.
 pub(crate) fn prepare(work: &Work, case: &Py) -> SqliteQueue {
     let bin = work.bin();
-    fs::write(bin.join("bash"), str_of(FIXTURE.get("bash").unwrap())).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-    fs::set_permissions(bin.join("bash"), mode).unwrap();
+    write_script(&bin.join("bash"), &str_of(FIXTURE.get("bash").unwrap()));
     if let Some(Py::Dict(plans)) = case.get("bash") {
         for (n, plan) in plans {
             for (key, name) in [("stdout", "out"), ("stderr", "err"), ("report", "report")] {

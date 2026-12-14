@@ -1018,10 +1018,12 @@ pub fn parse_summary_json(content: &str) -> TeamsPipelineResult<SummaryParts> {
     if text.is_empty() {
         return Ok(heuristic_summary(""));
     }
-    if let (Some(start), Some(end)) = (text.find('{'), text.rfind('}')) {
-        if end > start {
-            text = text[start..=end].to_string();
-        }
+    let bounds = text
+        .find('{')
+        .zip(text.rfind('}'))
+        .filter(|(start, end)| end > start);
+    if let Some((start, end)) = bounds {
+        text = text[start..=end].to_string();
     }
     let payload: Value = serde_json::from_str(&text)?;
     Ok(SummaryParts {

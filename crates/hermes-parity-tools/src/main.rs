@@ -338,6 +338,7 @@ mod dispatch_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
         let cases: &[&[&str]] = &[
+            &["t", "run-upstream-slash-parity-gate", "--repo-root", root],
             &[
                 "t",
                 "run-upstream-surface-coverage-gate",

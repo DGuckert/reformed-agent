@@ -72,6 +72,35 @@ fn gateway_shutdown_signal() -> Result<impl std::future::Future<Output = ()>, Ag
 }
 
 /// Handle `reformed gateway [action]`.
+fn build_gateway_cron_scheduler(
+    cli: &Cli,
+    config: &GatewayConfig,
+    tool_registry: &ToolRegistry,
+) -> (PathBuf, CronScheduler) {
+    let cron_dir = hermes_state_root(cli).join("cron");
+    let default_model = config
+        .model
+        .clone()
+        .unwrap_or_else(|| "gpt-5.5".to_string());
+    let inbox_config = hermes_cron::InboxDeliveryConfig::for_cron_dir(&cron_dir);
+    let cron_persistence = Arc::new(FileJobPersistence::with_dir(cron_dir.clone()));
+    let cron_llm = build_provider(config, &default_model);
+    let cron_runner = Arc::new(
+        build_cron_runner_for_registry(config, cron_llm, tool_registry)
+            .with_inbox_config(inbox_config),
+    );
+    (cron_dir, CronScheduler::new(cron_persistence, cron_runner))
+}
+
+// A spawned task owns the gateway for as long as its borrowed method is running.
+async fn gateway_task<Interval, Output>(
+    gateway: Arc<Gateway>,
+    run: impl AsyncFnOnce(&Gateway, Interval) -> Output,
+    interval: Interval,
+) -> Output {
+    run(&gateway, interval).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_gateway(
     cli: Cli,
@@ -312,22 +341,11 @@ async fn run_gateway(
                 .await;
 
             // Cron: same on-disk dir as `reformed cron` + real LLM/tools as the gateway agent.
-            let cron_dir = hermes_state_root(&cli).join("cron");
+            let (cron_dir, mut cron_scheduler) =
+                build_gateway_cron_scheduler(&cli, &config, &tool_registry);
             tokio::fs::create_dir_all(&cron_dir)
                 .await
                 .map_err(|e| AgentError::Io(format!("cron dir {}: {}", cron_dir.display(), e)))?;
-            let default_model = config
-                .model
-                .clone()
-                .unwrap_or_else(|| "gpt-5.5".to_string());
-            let cron_persistence = Arc::new(FileJobPersistence::with_dir(cron_dir.clone()));
-            let cron_llm = build_provider(&config, &default_model);
-            let cron_runner = Arc::new(build_cron_runner_for_registry(
-                &config,
-                cron_llm,
-                &tool_registry,
-            ));
-            let mut cron_scheduler = CronScheduler::new(cron_persistence, cron_runner);
             let (cron_tx, cron_rx) = broadcast::channel::<CronCompletionEvent>(64);
             let cron_platform_rx = cron_tx.subscribe();
             cron_scheduler.set_completion_broadcast(cron_tx);
@@ -341,11 +359,9 @@ async fn run_gateway(
             wire_gateway_messaging_backend(&tool_registry, gateway.clone());
             wire_gateway_clarify_backend(&tool_registry, clarify_dispatcher);
             let webhooks_path = hermes_state_root(&cli).join("webhooks.json");
-            tracing::info!(
-                cron_dir = %cron_dir.display(),
-                webhooks = %webhooks_path.display(),
-                "gateway cron scheduler + HTTP webhook fan-out"
-            );
+            let cron_dir_display = cron_dir.display();
+            let webhooks_display = webhooks_path.display();
+            tracing::info!(cron_dir = %cron_dir_display, webhooks = %webhooks_display, "gateway cron scheduler + HTTP webhook fan-out");
             println!(
                 "Cron jobs: {}  |  Webhook registry: {}",
                 cron_dir.display(),
@@ -373,31 +389,28 @@ async fn run_gateway(
             }
 
             gateway.start_all().await?;
-            {
-                let gw_recovery = gateway.clone();
-                sidecar_tasks.push(tokio::spawn(async move {
-                    let recovered = gw_recovery
-                        .recover_pending_replies_with_retries(std::time::Duration::from_secs(60))
-                        .await;
-                    if recovered > 0 {
-                        tracing::info!(recovered, "Sent replies a gateway restart had cut off");
-                    }
-                }));
-            }
+            use futures::FutureExt as _;
+            spawn_sidecar(
+                &mut sidecar_tasks,
+                gateway_task(
+                    gateway.clone(),
+                    Gateway::recover_pending_replies_with_retries,
+                    std::time::Duration::from_secs(60),
+                )
+                .map(log_recovered_pending_replies),
+            );
             spawn_sidecar(
                 &mut sidecar_tasks,
                 run_cron_gateway_delivery_loop(cron_platform_rx, gateway.clone()),
             );
-            {
-                let gw_reconnect = gateway.clone();
-                sidecar_tasks.push(tokio::spawn(async move {
-                    gw_reconnect.platform_reconnect_watcher(20).await;
-                }));
-                let gw_expiry = gateway.clone();
-                sidecar_tasks.push(tokio::spawn(async move {
-                    gw_expiry.session_expiry_watcher(300).await;
-                }));
-            }
+            spawn_sidecar(
+                &mut sidecar_tasks,
+                gateway_task(gateway.clone(), Gateway::platform_reconnect_watcher, 20),
+            );
+            spawn_sidecar(
+                &mut sidecar_tasks,
+                gateway_task(gateway.clone(), Gateway::session_expiry_watcher, 300),
+            );
             // Listen before `gateway stop` can find this process through the pid file or ensure
             // can report it ready through the socket: a SIGTERM sent before the listeners exist
             // takes the default action and leaves the socket and state file behind.
@@ -408,10 +421,7 @@ async fn run_gateway(
             #[cfg(unix)]
             if let Some(runtime) = desktop.as_mut() {
                 let chat = hermes_desktop_gateway::Chat::new(config.clone());
-                if let Err(e) = runtime.serve(chat) {
-                    let _ = tokio::fs::remove_file(&pid_path).await;
-                    return Err(AgentError::Config(format!("Desktop local runtime: {e}")));
-                }
+                handle_desktop_runtime_serve_result(runtime.serve(chat), &pid_path).await?;
             }
             let idle_browsers = session_browsers.clone();
             let (stop_idle_browser_sweep, mut stop_idle) = tokio::sync::oneshot::channel();
@@ -430,13 +440,7 @@ async fn run_gateway(
             });
             println!("Gateway runtime initialized with context-aware model/provider routing.");
             println!("Gateway is ready. Press Ctrl+C to stop.");
-            let stopping = match shutdown {
-                Ok(signal) => {
-                    signal.await;
-                    Ok(())
-                }
-                Err(err) => Err(err),
-            };
+            let stopping = await_gateway_shutdown(shutdown).await;
             // Withdraw local mode before the slower shutdown below, whilst keeping the home
             // claimed until exit: the pid file goes next, and ensure must not report ready an
             // owner that `gateway stop` can no longer find.
@@ -530,14 +534,7 @@ async fn run_gateway(
                 }
                 return Ok(());
             }
-            match gateway_pid_terminate(pid) {
-                Ok(()) => {
-                    println!("Sent SIGTERM to gateway PID {}.", pid);
-                    cleanup_stale_gateway_metadata(&pid_path);
-                    println!("Removed {}.", pid_path.display());
-                }
-                Err(e) => println!("Gateway stop: failed to signal PID {}: {}", pid, e),
-            }
+            finish_gateway_pid_terminate(pid, &pid_path, gateway_pid_terminate(pid));
         }
         Some(other) => {
             println!(
@@ -547,6 +544,47 @@ async fn run_gateway(
         }
     }
     Ok(())
+}
+
+fn log_recovered_pending_replies(recovered: usize) {
+    if recovered > 0 {
+        tracing::info!(recovered, "Sent replies a gateway restart had cut off");
+    }
+}
+
+#[cfg(unix)]
+async fn handle_desktop_runtime_serve_result<E: std::fmt::Display>(
+    result: Result<(), E>,
+    pid_path: &Path,
+) -> Result<(), AgentError> {
+    if let Err(e) = result {
+        let _ = tokio::fs::remove_file(pid_path).await;
+        return Err(AgentError::Config(format!("Desktop local runtime: {e}")));
+    }
+    Ok(())
+}
+
+async fn await_gateway_shutdown<F: std::future::Future<Output = ()>>(
+    shutdown: Result<F, AgentError>,
+) -> Result<(), AgentError> {
+    match shutdown {
+        Ok(signal) => {
+            signal.await;
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn finish_gateway_pid_terminate(pid: u32, pid_path: &Path, result: std::io::Result<()>) {
+    match result {
+        Ok(()) => {
+            println!("Sent SIGTERM to gateway PID {}.", pid);
+            cleanup_stale_gateway_metadata(pid_path);
+            println!("Removed {}.", pid_path.display());
+        }
+        Err(e) => println!("Gateway stop: failed to signal PID {}: {}", pid, e),
+    }
 }
 
 fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
@@ -569,10 +607,10 @@ fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
     if let Some(err) = result.error {
         tracing::debug!("sessions db auto-maintenance skipped: {}", err);
     } else if !result.skipped && result.pruned > 0 {
+        let suffix = if result.vacuumed { " + vacuum" } else { "" };
         tracing::info!(
-            "sessions db auto-maintenance pruned {} session(s){}",
-            result.pruned,
-            if result.vacuumed { " + vacuum" } else { "" }
+            "sessions db auto-maintenance pruned {} session(s){suffix}",
+            result.pruned
         );
     }
 }
@@ -1711,5 +1749,91 @@ mod gateway_command_cov_tests {
             emitted.lock().unwrap().last().map(String::as_str),
             Some("poisoned-ok")
         );
+    }
+
+    #[test]
+    fn sessions_auto_maintenance_prunes_with_and_without_vacuum() {
+        for vacuum in [false, true] {
+            let db_dir = tempfile::tempdir().unwrap();
+            let store = SessionPersistence::new(db_dir.path());
+            store
+                .persist_session(
+                    "expired-gw",
+                    &[hermes_core::Message::user("old")],
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at = 1 WHERE id = 'expired-gw'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            let mut cfg = GatewayConfig {
+                home_dir: Some(db_dir.path().display().to_string()),
+                ..Default::default()
+            };
+            cfg.sessions.auto_prune = true;
+            cfg.sessions.retention_days = 1;
+            cfg.sessions.min_interval_hours = 0;
+            cfg.sessions.vacuum_after_prune = vacuum;
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(std::io::sink)
+                .finish();
+            tracing::subscriber::with_default(subscriber, || {
+                run_sessions_db_auto_maintenance(&cfg);
+            });
+            let verify = rusqlite::Connection::open(store.db_path()).unwrap();
+            let remaining: i64 = verify
+                .query_row(
+                    "SELECT COUNT(*) FROM sessions WHERE id = 'expired-gw'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(remaining, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_command_recovery_and_shutdown_helpers_cover_error_paths() {
+        log_recovered_pending_replies(0);
+        log_recovered_pending_replies(2);
+
+        let err = await_gateway_shutdown::<std::future::Ready<()>>(Err(AgentError::Io(
+            "signal install failed".into(),
+        )))
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, AgentError::Io(msg) if msg == "signal install failed"),
+            "{err:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_path = dir.path().join("gateway.pid");
+        std::fs::write(&pid_path, "12345").unwrap();
+        finish_gateway_pid_terminate(12345, &pid_path, Err(std::io::Error::other("EPERM")));
+        assert!(pid_path.exists());
+
+        #[cfg(unix)]
+        {
+            handle_desktop_runtime_serve_result::<&str>(Ok(()), &pid_path)
+                .await
+                .unwrap();
+            let err = handle_desktop_runtime_serve_result(Err("socket bind failed"), &pid_path)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, AgentError::Config(msg) if msg == "Desktop local runtime: socket bind failed"),
+                "{err:?}"
+            );
+            assert!(!pid_path.exists());
+        }
     }
 }

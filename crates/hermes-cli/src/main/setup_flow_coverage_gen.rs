@@ -185,4 +185,9 @@ fn maybe_import_legacy_env_respects_consent_and_retains_existing_keys() {
         maybe_import_legacy_env(&mut accept, &target).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), expected);
     }
+
+    assert_eq!(
+        setup_default_model_pick_index("nous", "nous:other", &["alpha".to_string()]),
+        0
+    );
 }

@@ -487,16 +487,10 @@ async fn guard_provider_model_selection_for_config(
         return Ok((provider_model.to_string(), None));
     }
     let Some(candidate) = resolve_catalog_model_candidate(model_id, &catalog) else {
-        let suggestions = rank_catalog_model_candidates(model_id, &catalog, 5);
         return Err(AgentError::Config(format!(
-            "Model '{}' is not available for provider '{}'. Close matches: {}. Use `/model {}` to pick a valid catalog entry.",
+            "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.",
             model_id.trim(),
             provider,
-            if suggestions.is_empty() {
-                "(none)".to_string()
-            } else {
-                suggestions.join(", ")
-            },
             provider,
         )));
     };

@@ -165,11 +165,9 @@ impl App {
                             }
                             if Self::is_provider_auth_or_session_error(&err)
                                 && attempts < max_attempts
+                                && self.force_auth_refresh_after_error().await
                             {
-                                let refreshed = self.force_auth_refresh_after_error().await;
-                                if refreshed {
-                                    continue;
-                                }
+                                continue;
                             }
                             if Self::is_transient_retryable_error(&err) && attempts < max_attempts {
                                 let backoff_ms = (attempts as u64).saturating_mul(750).max(500);

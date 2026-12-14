@@ -12,6 +12,13 @@ pub mod auth;
 pub mod boundary;
 pub mod client;
 mod http_request_headers;
+mod http_security;
+#[cfg(test)]
+mod http_security_edge_tests;
+#[cfg(test)]
+mod http_security_tests;
+#[cfg(test)]
+mod http_security_transport_tests;
 pub mod serve;
 pub mod server;
 pub mod transport;

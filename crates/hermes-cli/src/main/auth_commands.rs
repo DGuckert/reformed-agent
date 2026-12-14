@@ -433,6 +433,31 @@ async fn resolve_or_fresh_login_nous(
     Ok((resolved, auth_path, false, state))
 }
 
+async fn verify_imported_nous_state(
+    state: &NousAuthState,
+    manager: &AuthManager,
+    result: &mut AuthVerifyResult,
+    resolution: impl std::future::Future<Output = Result<NousRuntimeCredentials, AgentError>>,
+) -> Result<bool, AgentError> {
+    save_nous_auth_state_async(state).await?;
+    if let Ok(creds) = resolution.await {
+        result.source = "vault_invoke_jwt".to_string();
+        result.expires_at =
+            parse_rfc3339_utc(creds.expires_at.as_deref()).map(hermes_core::time::rfc3339);
+        result.credential_present = true;
+        match verify_nous_runtime_credentials_live(&creds).await {
+            Ok(()) => {
+                save_nous_runtime_credential(manager, &creds).await?;
+                result.outcome = AuthVerifyOutcome::ValidRefreshed;
+                return Ok(true);
+            }
+            Err(detail) => result.detail = Some(detail),
+        }
+    }
+    let _ = clear_provider_auth_state_async("nous").await;
+    Ok(false)
+}
+
 async fn verify_single_oauth_provider(
     provider: &str,
     token_store: &FileTokenStore,
@@ -468,15 +493,16 @@ async fn verify_single_oauth_provider(
         detail: None,
     };
 
-    match provider.as_str() {
-        "nous" => match resolve_nous_runtime_credentials(
+    let resolve_nous = || {
+        resolve_nous_runtime_credentials(
             false,
             true,
             NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
             DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
         )
-        .await
-        {
+    };
+    match provider.as_str() {
+        "nous" => match resolve_nous().await {
             Ok(creds) => {
                 let expires_at = parse_rfc3339_utc(creds.expires_at.as_deref());
                 if let Err(detail) = verify_nous_runtime_credentials_live(&creds).await {
@@ -514,43 +540,11 @@ async fn verify_single_oauth_provider(
                         credential.scope.clone(),
                         expires_at,
                     ) {
-                        let _ = save_nous_auth_state_async(&state).await?;
-                        if let Ok(creds) = resolve_nous_runtime_credentials(
-                            false,
-                            true,
-                            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
-                            DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
-                        )
-                        .await
+                        if verify_imported_nous_state(&state, manager, &mut result, resolve_nous())
+                            .await?
                         {
-                            let expires_at = parse_rfc3339_utc(creds.expires_at.as_deref());
-                            match verify_nous_runtime_credentials_live(&creds).await {
-                                Ok(()) => {
-                                    manager
-                                        .save_credential(OAuthCredential {
-                                            provider: "nous".to_string(),
-                                            access_token: creds.api_key.clone(),
-                                            refresh_token: creds.refresh_token.clone(),
-                                            token_type: creds.token_type.clone(),
-                                            scope: creds.scope.clone(),
-                                            expires_at,
-                                        })
-                                        .await?;
-                                    result.outcome = AuthVerifyOutcome::ValidRefreshed;
-                                    result.source = "vault_invoke_jwt".to_string();
-                                    result.expires_at = expires_at.map(hermes_core::time::rfc3339);
-                                    result.credential_present = true;
-                                    return Ok(result);
-                                }
-                                Err(detail) => {
-                                    result.source = "vault_invoke_jwt".to_string();
-                                    result.expires_at = expires_at.map(hermes_core::time::rfc3339);
-                                    result.credential_present = true;
-                                    result.detail = Some(detail);
-                                }
-                            }
+                            return Ok(result);
                         }
-                        let _ = clear_provider_auth_state_async("nous").await;
                     }
                 }
                 result.outcome = if env_present || stored_present || auth_state_present {
@@ -840,6 +834,7 @@ async fn run_auth_verify(
 mod coverage_close_auth_commands {
     use super::*;
 
+    #[cfg(unix)]
     fn fixture_nous_jwt() -> String {
         let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(br#"{"alg":"HS256","typ":"JWT"}"#);
@@ -984,6 +979,11 @@ mod coverage_close_auth_commands {
         assert!(!imported);
         assert_eq!(resolved.api_key, jwt);
 
+        let (resolved_fresh, _, imported_fresh, fresh_state) =
+            resolve_or_fresh_login_nous(&manager, false).await.unwrap();
+        assert!(!imported_fresh);
+        assert_eq!(resolved_fresh.api_key, jwt);
+
         // Clear auth.json so verify_single_oauth_provider exercises the vault_invoke_jwt fallback
         // and hits the live_probe_failed branch when /v1/chat/completions returns 503.
         let _ = clear_provider_auth_state_async("nous").await.unwrap();
@@ -992,6 +992,38 @@ mod coverage_close_auth_commands {
             .unwrap();
         assert_eq!(nous_verify.outcome, AuthVerifyOutcome::RefreshFailed);
         assert_eq!(nous_verify.source, "vault_invoke_jwt");
+
+        assert!(read_nous_auth_state().unwrap().is_none());
+        let saved = store.get("nous").await.unwrap();
+        let expires_at = saved.expires_at.map(hermes_core::time::rfc3339);
+        let mut result = AuthVerifyResult {
+            provider: "nous".into(),
+            outcome: AuthVerifyOutcome::Missing,
+            source: "token_store".into(),
+            credential_present: true,
+            oauth_state_present: false,
+            expires_at: expires_at.clone(),
+            detail: None,
+        };
+        let resolution = async {
+            let persisted =
+                read_nous_auth_state()?.expect("vault state imported before resolution");
+            assert_eq!(persisted.access_token, saved.access_token);
+            Err(AgentError::Io("fixture resolution failed".into()))
+        };
+        assert!(
+            !verify_imported_nous_state(&fresh_state, &manager, &mut result, resolution)
+                .await
+                .unwrap()
+        );
+        assert_eq!(result.source, "token_store");
+        assert_eq!(result.expires_at, expires_at);
+        assert!(result.detail.is_none());
+        assert!(read_nous_auth_state().unwrap().is_none());
+        assert_eq!(
+            store.get("nous").await.unwrap().access_token,
+            saved.access_token
+        );
 
         // Cover qwen-oauth verify with a valid non-expiring CLI token.
         let qwen_path = home.join("qwen_oauth.json");

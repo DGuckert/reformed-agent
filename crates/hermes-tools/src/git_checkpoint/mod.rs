@@ -17,10 +17,13 @@ mod tests_edge;
 #[cfg(test)]
 mod tests_security;
 
-pub use capture::{capture_checkpoint, list_session_checkpoints, CheckpointRecord};
+pub use capture::{
+    capture_checkpoint, capture_checkpoint_preserving, list_session_checkpoints,
+    prune_session_checkpoints, CheckpointRecord,
+};
 pub use diff::{diff_checkpoints, CheckpointDiffEntry, DiffStatus};
 pub use limits::{
     validate_identifier, validate_rel_path, CheckpointError, CheckpointLimits,
     CHECKPOINT_REF_PREFIX,
 };
-pub use restore::restore_checkpoint;
+pub use restore::{restore_checkpoint, rollback_pending_checkpoint};

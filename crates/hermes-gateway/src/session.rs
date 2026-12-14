@@ -279,6 +279,36 @@ pub(crate) struct SessionAdmission {
     pub(crate) generation: SessionGeneration,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ResetSessionOutcome {
+    pub old_session: Option<Session>,
+    pub reset_session: Session,
+    pub old_generation: Option<SessionGeneration>,
+    pub replacement_generation: SessionGeneration,
+}
+
+impl ResetSessionOutcome {
+    fn from_existing(entry: &mut SessionEntry) -> Self {
+        let old_generation = entry.generation.clone();
+        let old_session = entry.reset();
+        Self {
+            old_session: Some(old_session),
+            reset_session: entry.session.clone(),
+            old_generation: Some(old_generation),
+            replacement_generation: entry.generation.clone(),
+        }
+    }
+
+    fn from_new(reset_session: Session, replacement_generation: SessionGeneration) -> Self {
+        Self {
+            old_session: None,
+            reset_session,
+            old_generation: None,
+            replacement_generation,
+        }
+    }
+}
+
 struct SessionEntry {
     session: Session,
     generation: SessionGeneration,
@@ -588,7 +618,7 @@ impl SessionManager {
         chat_id: &str,
         user_id: &str,
         browsers: Option<&BrowserRetirer>,
-    ) -> Result<(Option<Session>, Session), &'static str> {
+    ) -> Result<ResetSessionOutcome, &'static str> {
         let session_key = self.compose_session_key(platform, chat_id, user_id);
         let _op = self.session_op_lock(&session_key).await.lock_owned().await;
         let mut boundary = SessionBoundary::new(browsers);
@@ -604,7 +634,7 @@ impl SessionManager {
             }
             if let Some(entry) = current {
                 if boundary.try_finish(&session_key, Some(&entry.generation))? {
-                    return Ok((Some(entry.reset()), entry.session.clone()));
+                    return Ok(ResetSessionOutcome::from_existing(entry));
                 }
                 drop(sessions);
                 boundary.wait_for_slot().await?;
@@ -622,8 +652,12 @@ impl SessionManager {
             let session_type = Self::infer_session_type(chat_id);
             let reset_policy = self.effective_reset_policy(platform, session_type);
             let session = Session::new(platform, chat_id, user_id, session_type, reset_policy);
-            Self::insert_session(&mut sessions, &mut user_sessions, &session_key, &session);
-            return Ok((None, session));
+            let replacement_generation =
+                Self::insert_session(&mut sessions, &mut user_sessions, &session_key, &session);
+            return Ok(ResetSessionOutcome::from_new(
+                session,
+                replacement_generation,
+            ));
         }
     }
 
@@ -637,6 +671,19 @@ impl SessionManager {
         let sessions = self.sessions.read().await;
         let entry = sessions.get(session_key)?;
         (entry.generation == expected?).then(action)
+    }
+
+    pub(crate) fn try_with_current_generation<T>(
+        &self,
+        session_key: &str,
+        expected: &SessionGeneration,
+        action: impl FnOnce() -> T,
+    ) -> Result<Option<T>, tokio::sync::TryLockError> {
+        let sessions = self.sessions.try_read()?;
+        Ok(sessions
+            .get(session_key)
+            .filter(|entry| &entry.generation == expected)
+            .map(|_| action()))
     }
 
     pub(crate) async fn logical_session_id(
@@ -1084,16 +1131,17 @@ impl SessionManager {
         let mut user_sessions = self.user_sessions.write().await;
         let mut expired = Vec::with_capacity(stale_ids.len());
         for id in stale_ids {
-            if let Some(entry) = sessions.remove(&id) {
-                entry.generation.retire();
-                let session = entry.session;
-                hermes_tools::approval::clear_session(&id);
-                user_sessions
-                    .get_mut(&session.user_id)
-                    .into_iter()
-                    .for_each(|ids| ids.retain(|existing| existing != &id));
-                expired.push((id, session));
-            }
+            let entry = sessions
+                .remove(&id)
+                .expect("stale id came from sessions under the same write lock");
+            entry.generation.retire();
+            let session = entry.session;
+            hermes_tools::approval::clear_session(&id);
+            user_sessions
+                .get_mut(&session.user_id)
+                .into_iter()
+                .for_each(|ids| ids.retain(|existing| existing != &id));
+            expired.push((id, session));
         }
 
         expired
@@ -2218,9 +2266,26 @@ mod tests {
                 drop(held.pop());
             }
         );
-        let (old, _new) = reset_cmd.unwrap();
-        assert!(old.is_none());
+        let reset = reset_cmd.unwrap();
+        assert!(reset.old_session.is_none());
         drop(held);
         browsers.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn session_context_without_metadata_and_retirer_without_browsers() {
+        let session = Session::new(
+            "telegram",
+            "chat-1",
+            "u1",
+            SessionType::Dm,
+            SessionResetPolicy::None,
+        );
+        let ctx = SessionContext::new(&session);
+        let prompt = ctx.build_session_context_prompt();
+        assert!(!prompt.contains("[Context metadata]"));
+
+        let mut guard = SessionBoundary::new(None);
+        guard.wait_for_slot().await.unwrap();
     }
 }

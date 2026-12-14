@@ -24,6 +24,7 @@ pub mod managed_policy;
 pub mod merge;
 pub mod owner_only;
 pub mod paths;
+pub mod pinned_dir;
 pub mod platform;
 mod python_platform_env;
 mod python_yaml_compat;

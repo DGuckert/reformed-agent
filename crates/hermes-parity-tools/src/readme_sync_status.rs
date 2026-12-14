@@ -342,7 +342,7 @@ mod tests {
         fs::create_dir(&reports).unwrap();
         fs::write(
             reports.join("upstream-sync-2026-01-02.txt"),
-            "origin_sha: fixture-origin\nbad key: ignored\n",
+            "origin_sha: fixture-origin\nbad key: ignored\nplain line without colon\n",
         )
         .unwrap();
         assert!(

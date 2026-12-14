@@ -223,6 +223,10 @@ async fn swarm_specpatch_heatmap_and_studio_cover_remaining_branches() {
     empty_msg.content = None;
     app.messages.push(empty_msg);
     assert!(handle_heatmap_command(&mut app, &[]).await.is_ok());
+    let dir_str = dir.path().display().to_string();
+    assert!(handle_heatmap_command(&mut app, &[dir_str.as_str()])
+        .await
+        .is_ok());
 
     // /studio empty, non-replay, and unknown replay action
     assert!(handle_studio_command(&mut app, &[]).await.is_ok());

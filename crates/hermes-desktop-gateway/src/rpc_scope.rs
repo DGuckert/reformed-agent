@@ -20,6 +20,7 @@ pub enum RpcScope {
     ConfigRead,
     ConfigManage,
     ProviderManage,
+    SkillProposalManage,
 }
 
 /// Whether an RPC method targets a specific session that must also be authorized.
@@ -66,11 +67,14 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     // Session lifecycle & reads
     p!("session.create", S::SessionCreate, NO_SID),
     p!("session.list", S::SessionRead, NO_SID),
+    p!("session.most_recent", S::SessionRead, NO_SID),
     p!("session.resume", S::SessionRead, REQ_SID),
     p!("session.title", S::SessionRead, REQ_SID),
     p!("session.status", S::SessionRead, REQ_SID),
     p!("session.events.since", S::SessionRead, REQ_SID),
+    p!("session.defaults.get", S::SessionRead, REQ_SID),
     // Session mutations, attachments & interrupts
+    p!("session.defaults.update", S::SessionWrite, REQ_SID),
     p!("prompt.submit", S::SessionWrite, REQ_SID),
     p!("file.attach", S::SessionWrite, REQ_SID),
     p!("image.attach_bytes", S::SessionWrite, REQ_SID),
@@ -84,6 +88,12 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     // Host command execution
     p!("shell.exec", S::HostExec, NO_SID),
     p!("cli.exec", S::HostExec, NO_SID),
+    p!("terminal.open", S::HostExec, REQ_SID),
+    p!("terminal.write", S::HostExec, REQ_SID),
+    p!("terminal.resize", S::HostExec, REQ_SID),
+    p!("terminal.read_since", S::HostExec, REQ_SID),
+    p!("terminal.detach", S::HostExec, REQ_SID),
+    p!("terminal.close", S::HostExec, REQ_SID),
     // Configuration & provider management
     p!("config.get", S::ConfigRead, NO_SID),
     p!("config.set", S::ConfigManage, OPT_SID),
@@ -94,6 +104,11 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("model.save_key", S::ProviderManage, NO_SID),
     p!("model.disconnect", S::ProviderManage, NO_SID),
     p!("provider.verify_key", S::ProviderManage, NO_SID),
+    // Local-native skill proposal review & promotion (never granted to SessionWrite/Webapp)
+    p!("skills.proposals.list", S::SkillProposalManage, NO_SID),
+    p!("skills.proposals.get", S::SkillProposalManage, NO_SID),
+    p!("skills.proposals.approve", S::SkillProposalManage, NO_SID),
+    p!("skills.proposals.reject", S::SkillProposalManage, NO_SID),
 ];
 
 /// Looks up the explicit authorization declaration for `method`, or `None` if unknown.

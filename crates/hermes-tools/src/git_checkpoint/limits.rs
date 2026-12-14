@@ -158,6 +158,7 @@ pub(crate) fn validate_checkpoint_ref_or_oid(raw: &str) -> Result<&str, Checkpoi
 
 fn is_unsafe_segment(s: &str) -> bool {
     if s.eq_ignore_ascii_case(".git")
+        || s.to_ascii_lowercase().starts_with(".hermes-cp-restore-")
         || s.contains(':')
         || s.contains('\0')
         || s.ends_with('.')

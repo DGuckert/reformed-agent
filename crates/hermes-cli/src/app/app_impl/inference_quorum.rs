@@ -509,6 +509,10 @@ impl App {
                 .find(|dir| dir.join("crates/hermes-cli/Cargo.toml").is_file())
                 .map(|root| root.join("docs/QUORUM_AGENTS.md"))
         }));
+        Self::first_non_empty_contract(candidates)
+    }
+
+    fn first_non_empty_contract(candidates: Vec<PathBuf>) -> Option<(PathBuf, String)> {
         for path in candidates {
             let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;

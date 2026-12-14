@@ -212,6 +212,17 @@ fn streaming_tracks_tools_thinking_phases_fallbacks_and_usage() {
         &mut app,
         &mut state,
         serde_json::json!({
+            "ui_event": "lifecycle", "message": "   ",
+        }),
+    );
+    state.scroll_offset = 1;
+    state.refresh_sticky_prompt(&app);
+    assert!(state.sticky_prompt.is_empty());
+    state.scroll_offset = 0;
+    send(
+        &mut app,
+        &mut state,
+        serde_json::json!({
             "ui_event": "thinking", "text": "First thought. ", "thinking": "Second thought.",
         }),
     );

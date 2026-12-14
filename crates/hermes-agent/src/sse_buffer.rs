@@ -161,9 +161,10 @@ mod tests {
     async fn an_error_status_is_reported_with_its_body() {
         let response =
             serve(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\n\r\nbusy").await;
-        let Err(error) = SseEvents::open(response).await else {
-            panic!("a 503 response opened as an event stream");
-        };
+        let error = SseEvents::open(response)
+            .await
+            .err()
+            .expect("a 503 response opened as an event stream");
         assert_eq!(
             error.to_string(),
             AgentError::LlmApi("API error 503 Service Unavailable: busy".into()).to_string()

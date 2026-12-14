@@ -267,7 +267,7 @@ impl PlatformAdapter for WeComAdapter {
         let part = reqwest::multipart::Part::bytes(file_bytes)
             .file_name(file_name.to_string())
             .mime_str(mime)
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type is valid");
         let form = reqwest::multipart::Form::new().part("media", part);
 
         let resp = self
@@ -421,19 +421,8 @@ impl PlatformAdapter for WeComAdapter {
         };
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
-        let temp_path = std::env::temp_dir().join(format!(
-            "hermes_wecom_img_{}{}",
-            uuid::Uuid::new_v4(),
-            suffix
-        ));
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
+        let temp_path =
+            super::helpers::write_temp_image_file("hermes_wecom_img", &file_name, &bytes).await?;
 
         let temp_path_str = temp_path.to_string_lossy().to_string();
         let send_result = self.send_file(chat_id, &temp_path_str, caption).await;
@@ -808,5 +797,71 @@ mod tests {
         srv.abort();
         res.expect("drop server task timed out")
             .expect("drop server task failed");
+
+        assert!(PlatformAdapter::send_image_url(
+            &adapter,
+            "u1",
+            "file:///nonexistent/img%201.png",
+            None
+        )
+        .await
+        .is_err());
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let (mut sock, _) = proxy_listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut sock);
+            let mut req = String::new();
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).await.unwrap();
+                assert!(n > 0, "unexpected EOF reading proxy headers");
+                req.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!";
+            let _ = reader.into_inner().write_all(raw.as_bytes()).await;
+            req
+        });
+        let mut proxied = WeComAdapter::new(WeComConfig {
+            corp_id: "fixture-company".into(),
+            agent_id: "42".into(),
+            secret: "fixture".into(),
+            proxy: AdapterProxyConfig {
+                http_proxy: Some(format!("http://{proxy_addr}")),
+                socks_proxy: None,
+            },
+        })
+        .unwrap();
+        proxied.api_base = "http://127.0.0.1:1".into();
+        proxied.client = Client::builder().no_proxy().build().unwrap();
+        let (send_res, req_res) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let res = PlatformAdapter::send_image_url(
+                &proxied,
+                "u1",
+                "http://93.184.216.34/pic.png",
+                None,
+            )
+            .await;
+            let req = proxy_task.await.unwrap();
+            (res, req)
+        })
+        .await
+        .expect("proxy exchange timed out");
+        assert!(
+            req_res.starts_with("GET http://93.184.216.34/pic.png "),
+            "unexpected proxy req: {req_res}"
+        );
+        assert!(
+            matches!(
+                &send_res,
+                Err(GatewayError::Auth(msg)) if msg.starts_with("WeCom auth failed:")
+            ),
+            "unexpected downstream error: {send_res:?}"
+        );
     }
 }

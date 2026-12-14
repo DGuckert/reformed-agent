@@ -233,10 +233,10 @@ impl CredentialPool {
                     failed_at: Instant::now(),
                     cooldown,
                 });
+                let cooldown_secs = cooldown.as_secs();
+                let remaining = inner.keys.len();
                 tracing::warn!(
-                    "Credential marked as failed, will recover after {}s ({} active keys remaining)",
-                    cooldown.as_secs(),
-                    inner.keys.len(),
+                    "Credential marked as failed, will recover after {cooldown_secs}s ({remaining} active keys remaining)"
                 );
             }
         }

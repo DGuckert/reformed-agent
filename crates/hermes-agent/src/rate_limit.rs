@@ -76,53 +76,50 @@ impl RateLimitTracker {
     /// - `x-ratelimit-reset-requests`: alternative reset header
     /// - `x-ratelimit-reset-tokens`: alternative reset header for token limits
     pub fn update_from_headers(&self, headers: &HeaderMap) {
-        let mut state = match self.state.lock() {
-            Ok(s) => s,
-            Err(_) => return,
-        };
+        let _ = self.state.lock().ok().map(|mut state| {
+            let now = Instant::now();
 
-        let now = Instant::now();
+            // Parse x-ratelimit-remaining
+            if let Some(remaining) = headers
+                .get("x-ratelimit-remaining")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                state.remaining = Some(remaining);
+            }
 
-        // Parse x-ratelimit-remaining
-        if let Some(remaining) = headers
-            .get("x-ratelimit-remaining")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-        {
-            state.remaining = Some(remaining);
-        }
+            // Parse x-ratelimit-reset (Unix timestamp in seconds)
+            if let Some(reset_secs) = headers
+                .get("x-ratelimit-reset")
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_reset_value)
+            {
+                state.reset_at = Some(now + Duration::from_secs_f64(reset_secs));
+            }
 
-        // Parse x-ratelimit-reset (Unix timestamp in seconds)
-        if let Some(reset_secs) = headers
-            .get("x-ratelimit-reset")
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_reset_value)
-        {
-            state.reset_at = Some(now + Duration::from_secs_f64(reset_secs));
-        }
+            // Parse retry-after (seconds)
+            if let Some(retry_secs) = headers
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<f64>().ok())
+            {
+                state.retry_after = Some(now + Duration::from_secs_f64(retry_secs));
+            }
 
-        // Parse retry-after (seconds)
-        if let Some(retry_secs) = headers
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<f64>().ok())
-        {
-            state.retry_after = Some(now + Duration::from_secs_f64(retry_secs));
-        }
-
-        // Parse x-ratelimit-reset-requests (duration string like "1s" or "200ms")
-        if let Some(reset_dur) = headers
-            .get("x-ratelimit-reset-requests")
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_duration_string)
-        {
-            // Use the shorter of existing reset_at and this value
-            let new_reset = now + reset_dur;
-            state.reset_at = Some(match state.reset_at {
-                Some(existing) if existing < new_reset => existing,
-                _ => new_reset,
-            });
-        }
+            // Parse x-ratelimit-reset-requests (duration string like "1s" or "200ms")
+            if let Some(reset_dur) = headers
+                .get("x-ratelimit-reset-requests")
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_duration_string)
+            {
+                // Use the shorter of existing reset_at and this value
+                let new_reset = now + reset_dur;
+                state.reset_at = Some(match state.reset_at {
+                    Some(existing) if existing < new_reset => existing,
+                    _ => new_reset,
+                });
+            }
+        });
     }
 
     /// Reset the rate limit state (e.g., after switching API keys).
@@ -281,5 +278,25 @@ mod tests {
     fn test_parse_reset_value_relative() {
         let val = parse_reset_value("10").unwrap();
         assert!((val - 10.0).abs() < 0.01);
+        assert!(parse_reset_value("4000000000").unwrap() > 0.0);
+        assert_eq!(parse_reset_value("1500000000"), Some(0.0));
+
+        let tracker = RateLimitTracker::default();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "2".parse().unwrap());
+        headers.insert("x-ratelimit-reset-requests", "5s".parse().unwrap());
+        tracker.update_from_headers(&headers);
+        assert!(tracker.should_wait().is_some());
+
+        headers.insert("x-ratelimit-reset-requests", "500ms".parse().unwrap());
+        tracker.update_from_headers(&headers);
+        assert!(tracker.should_wait().is_some());
+
+        let mut expired = HeaderMap::new();
+        expired.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        expired.insert("x-ratelimit-reset", "0".parse().unwrap());
+        tracker.update_from_headers(&expired);
+        assert!(tracker.should_wait().is_none());
     }
 }
