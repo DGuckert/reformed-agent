@@ -29,9 +29,10 @@ impl ChatState {
         };
         let tool_id = tool_text(&tool_id, 128);
         let tools = &mut self.ensure_assistant_message(&reply).tools;
-        match tools.iter_mut().find(|call| call.id == tool_id) {
+        match tools.iter().position(|call| call.id == tool_id) {
             // A completion that came first left the start's context (and maybe name) unset.
-            Some(call) => {
+            Some(at) => {
+                let call = &mut tools[at];
                 if call.name.is_empty() {
                     call.name = tool_text(name, 64);
                 }
