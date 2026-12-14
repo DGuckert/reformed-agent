@@ -395,16 +395,25 @@ fn in_view_load_guards_and_show_banner_and_clear_button_kill_residual_mutants() 
     // 1. Entry::in_view(Some(View::Pinned)) requires !archived && pinned
     let archived_pinned: Entry = serde_json::from_value(json!({
         "id": "p1", "title": "T", "source": "desktop", "updated_at": 0, "preview": "",
-        "pinned": true, "archived": true, "revision": 1
+        "organisation": {"pinned": true, "archived": true, "revision": 1}
     }))
     .unwrap();
     let active_unpinned: Entry = serde_json::from_value(json!({
         "id": "p2", "title": "T", "source": "desktop", "updated_at": 0, "preview": "",
-        "pinned": false, "archived": false, "revision": 1
+        "organisation": {"pinned": false, "archived": false, "revision": 1}
     }))
     .unwrap();
+    let active_pinned: Entry = serde_json::from_value(json!({
+        "id": "p3", "title": "T", "source": "desktop", "updated_at": 0, "preview": "",
+        "organisation": {"pinned": true, "archived": false, "revision": 1}
+    }))
+    .unwrap();
+    assert!(archived_pinned.organisation.is_some());
+    assert!(active_unpinned.organisation.is_some());
+    assert!(active_pinned.organisation.is_some());
     assert!(!archived_pinned.in_view(Some(View::Pinned)));
     assert!(!active_unpinned.in_view(Some(View::Pinned)));
+    assert!(active_pinned.in_view(Some(View::Pinned)));
 
     // 2. Chats::load_replies rejects duplicate through_message_id (< vs <=)
     let mut chats = Chats::default();
