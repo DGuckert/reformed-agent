@@ -18,20 +18,20 @@ impl ScriptedRequest {
     }
 }
 
+/// What a scripted provider answers a context summary request with, given its nonce.
+type Summarise = fn(&str) -> Result<String, AgentError>;
+
 /// Answers a context summary request with what `summarise` makes of its
 /// nonce, and any other request with "done", plain or streamed; with `tool`
 /// set, the first other request calls that tool instead. Records each request.
 struct SummaryScript {
-    summarise: fn(&str) -> Result<String, AgentError>,
+    summarise: Summarise,
     tool: Option<&'static str>,
     seen: Mutex<Vec<ScriptedRequest>>,
 }
 
 impl SummaryScript {
-    fn new(
-        summarise: fn(&str) -> Result<String, AgentError>,
-        tool: Option<&'static str>,
-    ) -> Arc<Self> {
+    fn new(summarise: Summarise, tool: Option<&'static str>) -> Arc<Self> {
         Arc::new(Self {
             summarise,
             tool,
@@ -305,7 +305,7 @@ fn a_model_summary_replaces_the_heuristic_text_under_the_same_header() {
 
 #[test]
 fn a_failed_summary_keeps_the_heuristic_summary_byte_for_byte() {
-    let failures: [(&str, fn(&str) -> Result<String, AgentError>); 7] = [
+    let failures: [(&str, Summarise); 7] = [
         ("error", |_| Err(AgentError::LlmApi("provider down".into()))),
         ("empty", |_| Ok(String::new())),
         ("blank", |_| Ok(" \n\t ".into())),

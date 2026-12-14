@@ -205,7 +205,9 @@ fn content_and_arguments_are_cut_at_8000_characters_on_a_character_boundary() {
             Message::assistant_with_tool_calls(None, vec![tool_call("c", &over)]),
         ],
     );
-    let result = recalled(&dir, json!({"ref": reference}));
+    // Two pages, as all 4 messages together pass the result's size.
+    let result = recalled(&dir, json!({"ref": reference, "limit": 2}));
+    let rest = recalled(&dir, json!({"ref": reference, "offset": 2}));
 
     let whole = &result["messages"][0];
     assert_eq!(whole["content"], at_cap.as_str());
@@ -215,11 +217,15 @@ fn content_and_arguments_are_cut_at_8000_characters_on_a_character_boundary() {
     assert_eq!(cut["content"], at_cap.as_str());
     assert_eq!(cut["tool_calls"][0]["arguments"], at_cap.as_str());
     assert_eq!(cut["cut"], true);
-    assert_eq!(result["messages"][2]["cut"], true, "content alone cut");
-    assert_eq!(result["messages"][3]["cut"], true, "arguments alone cut");
-    assert!(result["note"]
-        .as_str()
-        .is_some_and(|n| n.contains("offset=<its i> and from=0") && !n.contains("next_offset")));
+    assert_eq!(rest["messages"][0]["cut"], true, "content alone cut");
+    assert_eq!(rest["messages"][1]["cut"], true, "arguments alone cut");
+    for page in [&result, &rest] {
+        assert!(
+            page["note"].as_str().is_some_and(
+                |n| n.contains("offset=<its i> and from=0") && !n.contains("next_offset")
+            )
+        );
+    }
 
     let (_home, dir) = archive_home();
     let reference = put(&dir, STAMP, &[Message::user(at_cap.clone())]);
@@ -383,7 +389,7 @@ fn oversized_tool_call_arguments_read_back_whole_from_raw_slices() {
         "line \"quoted\"\n\u{fc}".repeat(1_500)
     );
     let message = Message::assistant_with_tool_calls(None, vec![tool_call("call_big", &arguments)]);
-    let reference = put(&dir, STAMP, &[message.clone()]);
+    let reference = put(&dir, STAMP, std::slice::from_ref(&message));
     assert_eq!(
         recalled(&dir, json!({"ref": reference}))["messages"][0]["cut"],
         true
