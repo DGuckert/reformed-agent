@@ -221,10 +221,26 @@ pub fn references(transport: &Transport) -> Vec<(String, Vec<String>)> {
 }
 
 /// Check a server's working folder once links are resolved: it must be in
-/// the plugin folder or its data folder. One in the data folder is created.
+/// the plugin folder or its data folder. One in the data folder is created
+/// only after verifying no existing ancestor is a symlink.
 fn ready_cwd(cwd: &Path, root: &Path, data: &Path) -> Result<(), String> {
     let shown = cwd.display();
-    if cwd.starts_with(data) {
+    let outside =
+        || format!("its working folder {shown} leads outside the plugin and its data folder");
+    if let Ok(rel) = cwd.strip_prefix(data) {
+        let mut cursor = data.to_path_buf();
+        let mut parts = rel.components();
+        loop {
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(meta) if meta.file_type().is_symlink() => return Err(outside()),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            let Some(part) = parts.next() else {
+                break;
+            };
+            cursor.push(part);
+        }
         std::fs::create_dir_all(cwd)
             .map_err(|e| format!("cannot create its working folder {shown}: {e}"))?;
     }
@@ -236,9 +252,7 @@ fn ready_cwd(cwd: &Path, root: &Path, data: &Path) -> Result<(), String> {
     if inside {
         Ok(())
     } else {
-        Err(format!(
-            "its working folder {shown} leads outside the plugin and its data folder"
-        ))
+        Err(outside())
     }
 }
 

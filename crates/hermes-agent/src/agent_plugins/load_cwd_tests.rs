@@ -65,20 +65,36 @@ fn a_working_folder_linked_out_of_the_data_folder_skips_the_server() {
     let root = install(
         home.path(),
         "demo",
-        Some(json!({"srv": with_cwd("${PLUGIN_DATA}/out")})),
+        Some(json!({
+            "srv": with_cwd("${PLUGIN_DATA}/out"),
+            "nested": with_cwd("${PLUGIN_DATA}/out/new"),
+            "rootlink": with_cwd("${PLUGIN_ROOT}/out"),
+        })),
     );
-    trusted(home.path(), &root, &["srv"]);
+    trusted(home.path(), &root, &["srv", "nested", "rootlink"]);
     let data = data_dir(home.path(), "demo");
     fs::create_dir_all(&data).unwrap();
     std::os::unix::fs::symlink(outside.path(), data.join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
     let (servers, warnings) = enabled(home.path(), &[], false);
     assert!(servers.is_empty());
+    assert!(!outside.path().join("new").exists());
     assert_eq!(
         warnings,
-        vec![format!(
-            "MCP server 'srv' of plugin package 'demo' skipped: its working folder {} leads outside the plugin and its data folder",
-            data.join("out").display()
-        )]
+        vec![
+            format!(
+                "MCP server 'nested' of plugin package 'demo' skipped: its working folder {} leads outside the plugin and its data folder",
+                data.join("out").join("new").display()
+            ),
+            format!(
+                "MCP server 'rootlink' of plugin package 'demo' skipped: its working folder {} leads outside the plugin and its data folder",
+                root.join("out").display()
+            ),
+            format!(
+                "MCP server 'srv' of plugin package 'demo' skipped: its working folder {} leads outside the plugin and its data folder",
+                data.join("out").display()
+            ),
+        ]
     );
 }
 
