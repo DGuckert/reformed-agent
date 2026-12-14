@@ -502,7 +502,7 @@ fn anthropic_oauth_discovery_paths() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(trimmed).join(".credentials.json"));
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::account_home() {
         candidates.push(home.join(".claude").join(".credentials.json"));
         candidates.push(home.join(".hermes").join(".anthropic_oauth.json"));
     }
@@ -733,7 +733,7 @@ fn nous_oauth_discovery_paths() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(trimmed));
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::account_home() {
         candidates.push(home.join(".hermes").join(".nous_oauth.json"));
     }
     existing_unique_paths(candidates)

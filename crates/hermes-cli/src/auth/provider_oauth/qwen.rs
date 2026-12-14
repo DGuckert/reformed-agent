@@ -5,7 +5,7 @@ fn qwen_cli_auth_path() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    dirs::home_dir()
+    crate::account_home()
         .unwrap_or_else(|| PathBuf::from("~"))
         .join(".qwen")
         .join("oauth_creds.json")
