@@ -1,5 +1,8 @@
 use super::*;
-use egui_kittest::{kittest::Queryable, Harness};
+use egui_kittest::{
+    kittest::{NodeT, Queryable},
+    Harness,
+};
 use serde_json::{json, Value};
 
 fn row(id: &str, name: &str) -> Value {
@@ -279,4 +282,110 @@ fn the_project_editor_shows_nothing_without_a_chat_to_edit() {
         .build_ui_state(projects::edit, AppState::default());
     h.run();
     assert!(h.query_by_label("Set project").is_none());
+}
+
+#[test]
+fn age_validate_and_load_cover_boundary_conditions() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert_eq!(age(now), "just now");
+    assert_eq!(age(now - 120), "2 min ago");
+    assert_eq!(age(now - 7200), "2 h ago");
+    assert_eq!(age(now - 90_000), "1 day ago");
+    assert_eq!(age(now - 200_000), "2 days ago");
+
+    assert!(projects::validate(&["a".repeat(64)], None, "").is_ok());
+    assert!(projects::validate(&["a".repeat(65)], None, "").is_err());
+    assert!(projects::validate(&["a".into()], Some("b"), "").is_err());
+
+    let mut chats = Chats::default();
+    // Non-catalogue page must reject chat_view even when it matches self.view.
+    assert!(chats
+        .load(
+            0,
+            page(json!({"sessions":[row("a","Plan")],"chat_view":"active"}))
+        )
+        .is_err());
+    // A fresh offset=0 load may have a cursor >= the previous page's cursor.
+    chats
+        .load(
+            0,
+            page(json!({"sessions":[row("a","Plan")],"next_offset":1,"next_cursor":["2025","a"],"projects":[]})),
+        )
+        .unwrap();
+    chats
+        .load(
+            0,
+            page(json!({"sessions":[row("b","Plan")],"next_offset":1,"next_cursor":["2026","b"],"projects":[]})),
+        )
+        .unwrap();
+    assert_eq!(chats.page.sessions[0].id, "b");
+}
+
+#[test]
+fn preview_and_busy_search_and_unchanged_project_guards_hold() {
+    // Preview label is rendered only when both title and preview are non-empty.
+    let mut state = AppState {
+        screen: Screen::Chats,
+        ..Default::default()
+    };
+    state
+        .chats
+        .load(
+            0,
+            page(json!({
+                "sessions": [
+                    {"id":"no-title","title":"","source":"desktop","updated_at":0,"preview":"fallback-preview","session_instance":"a".repeat(32)},
+                    {"id":"with-title","title":"Has title","source":"desktop","updated_at":0,"preview":"separate-preview","session_instance":"a".repeat(32)},
+                    {"id":"no-preview","title":"Only title","source":"desktop","updated_at":0,"preview":"","session_instance":"a".repeat(32)}
+                ],
+                "projects": []
+            })),
+        )
+        .unwrap();
+    state.chats.page.search_messages = Some(false);
+    state.chats.busy = true;
+    state.chats.filter = "needle".into();
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(show, state);
+    h.run_steps(2);
+    // fallback-preview appears only once (as the strong name, not duplicated as a preview label).
+    assert_eq!(h.query_all_by_label("fallback-preview").count(), 1);
+    assert_eq!(h.query_all_by_label("separate-preview").count(), 1);
+    // While busy with non-empty filter, "Find including messages" stays disabled.
+    let find_msgs = h.get_by_label("Find including messages");
+    assert!(find_msgs.accesskit_node().is_disabled());
+
+    // Pressing Enter in the project editor when the name is unchanged emits no SetProject action.
+    let entry: Entry = serde_json::from_value(json!({
+        "id": "c1",
+        "title": "Chat",
+        "source": "desktop",
+        "updated_at": 0,
+        "preview": "",
+        "project": "Work",
+        "session_instance": "a".repeat(32)
+    }))
+    .unwrap();
+    let mut edit_state = AppState {
+        screen: Screen::Chats,
+        ..Default::default()
+    };
+    edit_state.chats.editing = Some(projects::Editor::new(&entry, "Chat"));
+    let mut eh = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(projects::edit, edit_state);
+    eh.run();
+    assert!(eh
+        .get_by_label("Save project")
+        .accesskit_node()
+        .is_disabled());
+    assert!(eh.state().actions.is_empty());
+    assert!(projects::enter_saves(true, true, true));
+    assert!(!projects::enter_saves(false, true, true));
+    assert!(!projects::enter_saves(true, false, true));
+    assert!(!projects::enter_saves(true, true, false));
 }

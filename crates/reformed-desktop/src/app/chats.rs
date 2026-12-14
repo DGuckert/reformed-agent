@@ -313,12 +313,7 @@ impl DesktopApp {
                 .request(method, params)
                 .ok_or("Reconnect to open the saved chat.")?;
             self.state.chats.busy = true;
-            self.chat_request = Some(Pending {
-                phase,
-                started: Instant::now(),
-                reply,
-                ..request
-            });
+            self.chat_request = Some(advance_pending(request, phase, reply));
             return Ok(());
         }
         if request
@@ -347,16 +342,29 @@ impl DesktopApp {
             ),
             _ => None,
         };
-        match request.action {
-            UiAction::BranchChat { id, .. } => {
-                self.state.chats.retries.remove(&id);
-            }
-            UiAction::NewChat => self.state.chats.new_chat = None,
-            _ => {}
-        }
+        clear_completed_action(&mut self.state.chats, request.action);
         self.state.chats.replies = None;
         self.state.screen = Screen::Home;
         Ok(())
+    }
+}
+
+fn advance_pending(request: Pending, phase: Phase, reply: Reply<Value>) -> Pending {
+    Pending {
+        phase,
+        started: Instant::now(),
+        reply,
+        ..request
+    }
+}
+
+fn clear_completed_action(chats: &mut crate::ui::chats::Chats, action: UiAction) {
+    match action {
+        UiAction::BranchChat { id, .. } => {
+            chats.retries.remove(&id);
+        }
+        UiAction::NewChat => chats.new_chat = None,
+        _ => {}
     }
 }
 

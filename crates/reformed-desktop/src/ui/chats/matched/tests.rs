@@ -217,3 +217,15 @@ fn a_pending_result_is_polled_whilst_its_spinner_is_out_of_view() {
     h.run_steps(5);
     assert!(h.ctx.has_requested_repaint());
 }
+
+#[test]
+fn scroll_triggers_cover_first_click_and_loading_edges() {
+    assert!(should_scroll_toggle(true, false, true));
+    assert!(should_scroll_toggle(false, true, false));
+    assert!(!should_scroll_toggle(false, true, true));
+    assert!(!should_scroll_toggle(false, false, false));
+
+    assert!(should_scroll_card(true, false));
+    assert!(should_scroll_card(false, true));
+    assert!(!should_scroll_card(false, false));
+}

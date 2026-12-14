@@ -35,3 +35,30 @@ fn a_request_without_an_engine_connection_says_to_reconnect() {
         Some("The engine disconnected. Reconnect and try again.")
     );
 }
+
+#[test]
+fn advancing_pending_refreshes_start_and_new_chat_clears_retry_key() {
+    let (client, _events) = crate::client::Client::new(|| {});
+    let rx1 = client.request::<serde_json::Value>("test", serde_json::Value::Null);
+    let rx2 = client.request::<serde_json::Value>("test", serde_json::Value::Null);
+    let old = Instant::now()
+        .checked_sub(std::time::Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
+    let pending = Pending {
+        action: UiAction::NewChat,
+        phase: Phase::Action,
+        instance: None,
+        message_query: None,
+        source: SessionLifecycle::Disconnected,
+        last_seq: 0,
+        started: old,
+        reply: rx1,
+    };
+    let next = advance_pending(pending, Phase::Cursor("s1".into()), rx2);
+    assert!(next.started.elapsed() < std::time::Duration::from_secs(5));
+
+    let mut chats = crate::ui::chats::Chats::default();
+    chats.new_chat = Some("idem-key".into());
+    clear_completed_action(&mut chats, UiAction::NewChat);
+    assert!(chats.new_chat.is_none());
+}

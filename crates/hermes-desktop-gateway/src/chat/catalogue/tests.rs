@@ -469,3 +469,14 @@ async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
         Some("Draft")
     );
 }
+
+#[test]
+fn catalogue_error_and_limit_constants_match_contract() {
+    assert_eq!(
+        failed("io"),
+        (5000, "Could not access the saved chat list.".into())
+    );
+    assert!(cursor_timestamp_within_limit(&"0".repeat(100)));
+    assert!(!cursor_timestamp_within_limit(&"0".repeat(101)));
+    assert_eq!(SEARCH_BYTES, 16_777_216);
+}
