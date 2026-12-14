@@ -653,13 +653,31 @@ fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(dst).is_ok() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "destination already exists",
-        ));
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
     }
-    std::fs::rename(src, dst)
+
+    let to_wide = |path: &Path| -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let src_wide = to_wide(src);
+    let dst_wide = to_wide(dst);
+    // SAFETY: src_wide and dst_wide are NUL-terminated UTF-16 strings; flags=0 omits MOVEFILE_REPLACE_EXISTING.
+    if unsafe { MoveFileExW(src_wide.as_ptr(), dst_wide.as_ptr(), 0) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
