@@ -367,15 +367,24 @@ async fn not_found() -> Response {
     plain(StatusCode::NOT_FOUND)
 }
 
+/// Maximum `config.yaml` size the dashboard `/status` page will read (1 MiB).
+const MAX_CONFIG_BYTES: u64 = 1 << 20;
+
 /// Status: the version, the gateway and what `config.yaml` sets. Nothing secret is read into
 /// the page: no key, token or `.env` value, and no config error text (it can quote the file).
 async fn status_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap) -> Response {
     if !dashboard.signed_in(&headers) {
         return dashboard.expired();
     }
-    let config = hermes_config::load_user_config_file(&dashboard.home.join("config.yaml"));
+    let config_path = dashboard.home.join("config.yaml");
+    let config = match tokio::fs::metadata(&config_path).await {
+        Ok(meta) if meta.len() <= MAX_CONFIG_BYTES => {
+            hermes_config::load_user_config_file(&config_path).ok()
+        }
+        _ => None,
+    };
     let (model, platforms) = match &config {
-        Ok(config) => {
+        Some(config) => {
             let mut enabled: Vec<&str> = config
                 .platforms
                 .iter()
@@ -385,7 +394,7 @@ async fn status_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap
             enabled.sort_unstable();
             (config.model.as_deref(), enabled)
         }
-        Err(_) => (None, Vec::new()),
+        None => (None, Vec::new()),
     };
     dashboard.page(
         StatusCode::OK,
@@ -396,7 +405,7 @@ async fn status_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap
             version => env!("CARGO_PKG_VERSION"),
             home => dashboard.home.display().to_string(),
             gateway_pid => (dashboard.gateway)(&dashboard.home),
-            config_read => config.is_ok(),
+            config_read => config.is_some(),
             model => model,
             platforms => platforms,
         },
