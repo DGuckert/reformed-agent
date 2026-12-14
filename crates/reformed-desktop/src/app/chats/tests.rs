@@ -62,3 +62,14 @@ fn advancing_pending_refreshes_start_and_new_chat_clears_retry_key() {
     clear_completed_action(&mut chats, UiAction::NewChat);
     assert!(chats.new_chat.is_none());
 }
+
+#[test]
+fn opening_a_chat_with_a_nonempty_draft_is_refused_even_when_idle_and_ready() {
+    let mut app = browsing();
+    app.state.composer = "unsent draft".into();
+    app.request_chat(UiAction::OpenChat("other".into()));
+    assert_eq!(
+        app.state.chats.error,
+        Some("Finish the current turn and clear your draft first.")
+    );
+}

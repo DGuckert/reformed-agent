@@ -166,3 +166,23 @@ impl SavedMatch {
             && (!self.opened || matches!(chat.lifecycle, SessionLifecycle::Ready { .. }))
     }
 }
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn saved_match_debug_formats_as_saved_match() {
+        let m = SavedMatch {
+            run: 1,
+            epoch: "e".into(),
+            session_id: "s".into(),
+            seq: 1,
+            pending: None,
+            passage: None,
+            opened: false,
+            shown: false,
+        };
+        assert_eq!(format!("{m:?}"), "SavedMatch");
+    }
+}

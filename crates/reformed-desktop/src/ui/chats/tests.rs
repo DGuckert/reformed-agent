@@ -389,3 +389,116 @@ fn preview_and_busy_search_and_unchanged_project_guards_hold() {
     assert!(!projects::enter_saves(true, false, true));
     assert!(!projects::enter_saves(true, true, false));
 }
+
+#[test]
+fn in_view_load_guards_and_show_banner_and_clear_button_kill_residual_mutants() {
+    // 1. Entry::in_view(Some(View::Pinned)) requires !archived && pinned
+    let archived_pinned: Entry = serde_json::from_value(json!({
+        "id": "p1", "title": "T", "source": "desktop", "updated_at": 0, "preview": "",
+        "pinned": true, "archived": true, "revision": 1
+    }))
+    .unwrap();
+    let active_unpinned: Entry = serde_json::from_value(json!({
+        "id": "p2", "title": "T", "source": "desktop", "updated_at": 0, "preview": "",
+        "pinned": false, "archived": false, "revision": 1
+    }))
+    .unwrap();
+    assert!(!archived_pinned.in_view(Some(View::Pinned)));
+    assert!(!active_unpinned.in_view(Some(View::Pinned)));
+
+    // 2. Chats::load_replies rejects duplicate through_message_id (< vs <=)
+    let mut chats = Chats::default();
+    let digest = "a".repeat(64);
+    let dup_replies: Replies = serde_json::from_value(json!({
+        "session_id": "s1",
+        "points": [
+            {"through_message_id": 5, "prefix_sha256": digest, "number": 2, "question": "q2", "answer": "a2"},
+            {"through_message_id": 5, "prefix_sha256": digest, "number": 1, "question": "q1", "answer": "a1"}
+        ]
+    }))
+    .unwrap();
+    assert!(chats.load_replies("s1", None, dup_replies).is_err());
+
+    // 3. Chats::load rejects search_incomplete when !search_messages
+    assert!(chats
+        .load(
+            0,
+            page(json!({"sessions": [], "projects": [], "search_incomplete": true}))
+        )
+        .is_err());
+
+    // 4. Chats::load rejects chat_view when !catalogue, and mismatched chat_view when catalogue
+    assert!(chats
+        .load(0, page(json!({"sessions": [], "chat_view": "active"})))
+        .is_err());
+    assert!(chats
+        .load(
+            0,
+            page(json!({"sessions": [], "projects": [], "chat_view": "archived"}))
+        )
+        .is_err());
+
+    // 5. show() banners: ready+empty -> no banner, no Clear button when filter&query empty
+    let ready_chat = crate::chat::ChatSnapshot {
+        lifecycle: crate::chat::SessionLifecycle::Ready {
+            run: 1,
+            epoch: "e".into(),
+            session_id: "s".into(),
+        },
+        submit: crate::chat::SubmitState::Idle,
+        transcript: Vec::new(),
+        last_seq: 0,
+        last_error: None,
+        confirmed_seq: 0,
+        confirmed_prompt: None,
+        defaults: Default::default(),
+    };
+    let mut s_ready = AppState {
+        screen: Screen::Chats,
+        chat: Some(ready_chat.clone()),
+        ..Default::default()
+    };
+    s_ready.chats.page.projects = Some(vec![]);
+    let mut h_ready = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(show, s_ready);
+    h_ready.run();
+    assert!(h_ready
+        .query_by_label("Send or clear your draft before switching chats.")
+        .is_none());
+    assert!(h_ready
+        .query_by_label("Wait for the current turn to finish and the engine to connect.")
+        .is_none());
+    assert!(h_ready.query_by_label("Clear").is_none());
+
+    // 6. show() banner when defaults.updating == true (can_submit && !updating)
+    let mut updating_chat = ready_chat.clone();
+    updating_chat.defaults.updating = true;
+    let s_upd = AppState {
+        screen: Screen::Chats,
+        chat: Some(updating_chat),
+        ..Default::default()
+    };
+    let mut h_upd = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(show, s_upd);
+    h_upd.run();
+    assert!(h_upd
+        .query_by_label("Wait for the current turn to finish and the engine to connect.")
+        .is_some());
+
+    // 7. show() banner when composer is non-empty
+    let s_draft = AppState {
+        screen: Screen::Chats,
+        chat: Some(ready_chat),
+        composer: "draft".into(),
+        ..Default::default()
+    };
+    let mut h_draft = Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui_state(show, s_draft);
+    h_draft.run();
+    assert!(h_draft
+        .query_by_label("Send or clear your draft before switching chats.")
+        .is_some());
+}

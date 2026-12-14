@@ -450,4 +450,22 @@ fn unavailable_error_reports_expected_code_and_message() {
         unavailable("io"),
         (5001, "Could not access saved conversations.".into())
     );
+    assert!(hex("0a1f", 4));
+    assert!(!hex("0a1f", 2));
+    assert!(!hex("zzzz", 4));
+}
+
+#[tokio::test]
+async fn branch_points_exact_page_size_has_no_next_before_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let mut messages = Vec::new();
+    for i in 0..PAGE_SIZE {
+        messages.push(Message::user(format!("q{i}")));
+        messages.push(Message::assistant(format!("a{i}")));
+    }
+    let _store = save(home.path(), &messages);
+    let chat = gateway(home.path());
+    let page = answers(&chat).await;
+    assert_eq!(page["points"].as_array().unwrap().len(), PAGE_SIZE);
+    assert!(page["next_before"].is_null());
 }
