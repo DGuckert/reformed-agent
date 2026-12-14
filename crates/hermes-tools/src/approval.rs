@@ -1071,6 +1071,22 @@ fn read_double_quoted_token(
     }
 }
 
+fn read_unquoted_backslash(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    current: &mut String,
+) {
+    match chars.peek().copied() {
+        Some(next)
+            if next.is_whitespace()
+                || matches!(next, ';' | '&' | '|' | '(' | ')' | '\'' | '"' | '\\') =>
+        {
+            chars.next();
+            current.push(next);
+        }
+        _ => current.push('\\'),
+    }
+}
+
 fn split_shell_commands(command: &str) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut words = Vec::new();
@@ -1078,6 +1094,7 @@ fn split_shell_commands(command: &str) -> Vec<Vec<String>> {
     let mut chars = command.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
+            '\\' => read_unquoted_backslash(&mut chars, &mut current),
             '\'' => current.extend(chars.by_ref().take_while(|&inner| inner != '\'')),
             '"' => read_double_quoted_token(&mut chars, &mut current),
             ';' | '&' | '|' | '\n' | '(' | ')' => {
