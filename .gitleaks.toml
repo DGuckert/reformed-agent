@@ -117,6 +117,20 @@ paths = [
 ]
 
 [[allowlists]]
+description = "triaged synthetic credential-URL fixtures in plugin tests"
+condition = "AND"
+targetRules = ["generic-credential-uri"]
+regexTarget = "match"
+paths = [
+  '''^crates/hermes-agent/src/agent_plugins_tests\.rs$''',
+  '''^crates/hermes-cli/src/commands/command_cli_plugins_memory_mcp_catalogue_tests\.rs$''',
+]
+regexes = [
+  '''^https://:secret@example\.test/"$''',
+  '''^https://user:token@github\.com/example/tokened-portable"$''',
+]
+
+[[allowlists]]
 description = "generic-password in the files it was triaged in"
 targetRules = ["generic-password"]
 paths = [
