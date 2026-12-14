@@ -81,6 +81,19 @@ fn ensure_reports_the_verdict_the_engine_prints() {
 }
 
 #[test]
+fn an_engine_that_prints_more_than_is_kept_ends_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    // Past what is kept the runner stops reading and closes the pipe, so the engine's next write
+    // fails rather than blocks: no verdict, well before the deadline.
+    assert_eq!(
+        ensure_within(&config("ensure-flood", home.path()), Duration::from_secs(5)),
+        Err("no verdict".to_owned())
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn ensure_ends_a_command_that_never_answers() {
     let home = tempfile::tempdir().unwrap();
     let config = config("ensure-hang", home.path());

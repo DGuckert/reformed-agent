@@ -59,6 +59,17 @@ fn main() {
             std::process::exit(3)
         }
         "ensure-hang" => forever(),
+        // More than the runner keeps, then a ready verdict it never sees.
+        "ensure-flood" => {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&vec![b'x'; 1 << 20]).unwrap();
+            writeln!(
+                out,
+                r#"{{"detail":null,"reason_code":null,"state":"ready"}}"#
+            )
+            .unwrap();
+            std::process::exit(0)
+        }
         // Adds its arguments after the file's name to the file, one run a line, and stops.
         "args" => {
             let mut file = std::fs::OpenOptions::new()
