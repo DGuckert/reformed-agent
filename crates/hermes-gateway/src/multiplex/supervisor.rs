@@ -189,14 +189,13 @@ impl Watcher {
         let mut crashes = 0;
         loop {
             let config = self.config.clone();
+            // A restart asked for while no child runs is met by the next start.
+            take_restart_request(&self.home);
             let (state, delay) = if profile_is_parked(&self.home) {
-                take_restart_request(&self.home);
                 (ChildState::Parked, config.poll)
             } else if let Some(pid) = (config.lock_check)(&self.home) {
-                take_restart_request(&self.home);
                 (ChildState::Elsewhere { pid }, config.elsewhere_retry)
             } else {
-                take_restart_request(&self.home);
                 self.set(ChildState::Starting);
                 match self.run_once().await {
                     Ended::Exited { stable } => {
