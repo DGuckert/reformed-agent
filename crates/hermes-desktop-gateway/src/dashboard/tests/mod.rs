@@ -33,7 +33,9 @@ struct Served {
 impl Served {
     async fn start(config: &str, gateway: GatewayProbe) -> Served {
         let home = tempfile::tempdir().unwrap();
-        std::fs::write(home.path().join("config.yaml"), config).unwrap();
+        tokio::fs::write(home.path().join("config.yaml"), config)
+            .await
+            .unwrap();
         let listener = bind("127.0.0.1", 0).unwrap();
         let addr = listener.local_addr().unwrap();
         let dashboard = Arc::new(Dashboard::new(home.path().to_path_buf(), addr, gateway));

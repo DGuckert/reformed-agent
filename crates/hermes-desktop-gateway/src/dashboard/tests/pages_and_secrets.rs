@@ -134,10 +134,11 @@ async fn no_page_shows_a_secret_from_config_or_env() {
          platforms:\n  api_server:\n    enabled: true\n    token: {CANARY}\n"
     );
     let served = Served::start(&config, stopped).await;
-    std::fs::write(
+    tokio::fs::write(
         served.home.path().join(".env"),
         format!("OPENAI_API_KEY={CANARY}\nAPI_SERVER_KEY={CANARY}\n"),
     )
+    .await
     .unwrap();
     let ticket = served.ticket(false);
     let cookie = served.sign_in().await;
@@ -153,8 +154,13 @@ async fn no_page_shows_a_secret_from_config_or_env() {
     let mut bodies = vec![signed_in.body];
     bodies.extend(fetch_secret_paths(&served, &cookie).await);
     for body in &bodies {
-        for secret in [CANARY, ticket.as_str(), id.as_str()] {
-            assert!(!body.contains(secret), "a page showed {secret}: {body}");
+        let secrets = [
+            ("the config and env canary", CANARY),
+            ("the sign-in ticket", ticket.as_str()),
+            ("the session id", id.as_str()),
+        ];
+        for (what, secret) in secrets {
+            assert!(!body.contains(secret), "a page showed {what}");
         }
     }
     served.stop().await;
