@@ -11,6 +11,7 @@
 pub mod auth;
 pub mod boundary;
 pub mod client;
+pub mod elicitation;
 mod http_request_headers;
 mod http_security;
 #[cfg(test)]
@@ -252,6 +253,10 @@ pub use client::{
     sanitize_mcp_name_component, LlmCallback, McpClient, McpConnects, McpDiscoveryReport,
     McpManager, McpProbeResult, McpServerConfig, McpServerStatus, PromptArgument, PromptInfo,
     PromptMessage, PromptResult, ResourceInfo, SamplingConfig, SamplingMetrics,
+};
+pub use elicitation::{
+    ChoiceOption, ElicitationCallback, ElicitationField, ElicitationRequest, ElicitationResponse,
+    FieldKind, TextFormat,
 };
 pub use serve::{
     ApprovalStore as McpApprovalStore, BridgeEvent, EventBridge, HermesMcpServe,

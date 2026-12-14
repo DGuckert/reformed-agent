@@ -342,7 +342,7 @@ async fn corrupt_launch_records_are_warned_about_and_targetless_servers_are_skip
             follow.follows_from(&span);
             let _guard = span.enter();
         }
-        connect_configured_mcp_servers(&config, state.path(), &registry).await;
+        connect_configured_mcp_servers(&config, state.path(), &registry, None).await;
     }
     .with_subscriber(WarningCollector(Arc::clone(&warnings)))
     .await;

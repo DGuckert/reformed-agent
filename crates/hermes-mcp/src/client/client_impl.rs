@@ -18,6 +18,8 @@ impl McpClient {
             sampling_rate_timestamps: VecDeque::new(),
             sampling_tool_rounds: 0,
             sampling_metrics: SamplingMetrics::default(),
+            elicitation: None,
+            elicitation_declared: false,
             connected_at: None,
             ping_unsupported: false,
             modern_stdio: false,
@@ -341,6 +343,7 @@ impl McpClient {
         let config = self.config.clone();
         let sampling_config = self.sampling_config.clone();
         let sampling_callback = self.sampling_callback.clone();
+        let elicitation = self.elicitation.clone();
         if let Some(mut transport) = self.transport.take() {
             let _ = transport.close().await;
         }
@@ -356,6 +359,7 @@ impl McpClient {
         if let Some(callback) = sampling_callback {
             replacement.set_sampling_callback(callback);
         }
+        replacement.elicitation = elicitation;
         replacement.connect().await?;
         *self = replacement;
         Ok(())
@@ -379,6 +383,67 @@ impl McpClient {
     /// Return sampling audit counters for this client.
     pub fn sampling_metrics(&self) -> &SamplingMetrics {
         &self.sampling_metrics
+    }
+
+    /// Ask a person, through `callback`, to answer this server's
+    /// `elicitation/create` requests, naming the server to them as
+    /// `server_name`. Install only a callback that reaches a person. The
+    /// next connect's `initialize` declares the capability; until then
+    /// requests are refused.
+    pub fn set_elicitation_callback(
+        &mut self,
+        server_name: impl Into<String>,
+        callback: ElicitationCallback,
+    ) {
+        self.elicitation = Some((server_name.into(), callback));
+    }
+
+    /// Answer one `elicitation/create` request. A request this connection
+    /// did not declare, or whose schema is outside the restricted form, is
+    /// refused with an error; one made during a sub-agent's tool call is
+    /// declined, as no person answers for a sub-agent. A person who does not
+    /// answer within `ELICITATION_TIMEOUT_SECS` cancels it, and an accepted
+    /// answer that does not fit the request is sent as `cancel`.
+    async fn handle_elicitation_request(&mut self, params: Value) -> Result<Value, McpError> {
+        let (server_name, callback) = match &self.elicitation {
+            Some((name, callback)) if self.elicitation_declared => {
+                (name.clone(), Arc::clone(callback))
+            }
+            _ => {
+                return Err(McpError::InvalidParams(
+                    "This client did not declare the elicitation capability".to_string(),
+                ))
+            }
+        };
+        if params.get("mode").is_some_and(|mode| mode != "form") {
+            return Err(McpError::InvalidParams(
+                "This client declared only form elicitation".to_string(),
+            ));
+        }
+        let request = crate::elicitation::parse_request(&server_name, &params).map_err(|err| {
+            warn!("Refused elicitation from MCP server '{server_name}': {err}");
+            McpError::InvalidParams(format!("Elicitation refused: {err}"))
+        })?;
+        if hermes_core::traits::tool_call_delegate_depth().is_some_and(|depth| depth > 0) {
+            info!("Declined elicitation from MCP server '{server_name}' during a sub-agent's tool call");
+            return Ok(ElicitationResponse::Decline.into_result());
+        }
+        let timeout = Duration::from_secs(ELICITATION_TIMEOUT_SECS);
+        let response = tokio::time::timeout(timeout, callback(request.clone()))
+            .await
+            .unwrap_or_else(|_| {
+                warn!(
+                    "Elicitation from MCP server '{server_name}' timed out after {ELICITATION_TIMEOUT_SECS}s; cancelling it"
+                );
+                ElicitationResponse::Cancel
+            });
+        if let ElicitationResponse::Accept(content) = &response {
+            if let Err(err) = request.check_answer(content) {
+                warn!("Elicitation answer for MCP server '{server_name}' did not fit its request ({err}); cancelling it");
+                return Ok(ElicitationResponse::Cancel.into_result());
+            }
+        }
+        Ok(response.into_result())
     }
 
     // -----------------------------------------------------------------------
@@ -1212,14 +1277,13 @@ impl McpClient {
             debug!("Ignoring MCP notification from server: {}", method);
             return None;
         };
+        let params = message
+            .get("params")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
         let result = match method {
-            "sampling/createMessage" => {
-                let params = message
-                    .get("params")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}));
-                self.handle_configured_sampling_request(params).await
-            }
+            "sampling/createMessage" => self.handle_configured_sampling_request(params).await,
+            "elicitation/create" => self.handle_elicitation_request(params).await,
             _ => Err(McpError::MethodNotFound(format!(
                 "Unsupported server-initiated MCP method: {method}"
             ))),
@@ -1309,12 +1373,18 @@ impl McpClient {
     async fn initialize(&mut self) -> Result<InitializeResult, McpError> {
         const SUPPORTED_VERSIONS: &[&str] =
             &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+        let mut capabilities = serde_json::json!({
+            "tools": { "listChanged": true },
+            "resources": {},
+        });
+        // Form mode only: this client has no way to open a URL for a person.
+        self.elicitation_declared = self.elicitation.is_some();
+        if self.elicitation_declared {
+            capabilities["elicitation"] = serde_json::json!({ "form": {} });
+        }
         let params = serde_json::json!({
             "protocolVersion": SUPPORTED_VERSIONS[0],
-            "capabilities": {
-                "tools": { "listChanged": true },
-                "resources": {},
-            },
+            "capabilities": capabilities,
             "clientInfo": {
                 "name": "hermes-agent",
                 "version": env!("CARGO_PKG_VERSION"),

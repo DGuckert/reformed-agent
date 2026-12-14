@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
+mod elicitation_contract;
 mod manager_contract;
 mod security_w2_tests;
 

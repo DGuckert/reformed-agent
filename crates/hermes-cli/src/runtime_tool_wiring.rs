@@ -13,7 +13,7 @@ use hermes_gateway::tool_backends::{
     ChannelClarifyBackend, ClarifyDispatcher, GatewayMessagingBackend,
 };
 use hermes_gateway::Gateway;
-use hermes_mcp::{McpManager, McpServerConfig};
+use hermes_mcp::{ElicitationCallback, McpManager, McpServerConfig};
 use hermes_tools::tools::clarify::{ClarifyBackend, ClarifyHandler};
 use hermes_tools::tools::cronjob::CronjobHandler;
 use hermes_tools::tools::messaging::SendMessageHandler;
@@ -328,10 +328,13 @@ pub(crate) fn session_mcp_server_configs(
 ///
 /// Servers that fail or time out are logged and skipped. Each registered tool
 /// holds its own client, so connections last as long as `tool_registry`.
+/// With `elicitation`, which must reach a person, the servers may ask that
+/// person for input; without it they are told the session cannot.
 pub async fn connect_configured_mcp_servers(
     config: &GatewayConfig,
     state_root: &Path,
     tool_registry: &Arc<ToolRegistry>,
+    elicitation: Option<ElicitationCallback>,
 ) {
     if config.mcp_servers.is_empty() {
         return;
@@ -356,6 +359,9 @@ pub async fn connect_configured_mcp_servers(
         );
     }
     let mut manager = McpManager::new(Arc::clone(tool_registry));
+    if let Some(callback) = elicitation {
+        manager.set_elicitation_callback(callback);
+    }
     connect_mcp_with_timeout(&mut manager, servers, MCP_STARTUP_TIMEOUT).await;
 }
 
@@ -819,6 +825,10 @@ mod tests {
                             let message: serde_json::Value =
                                 serde_json::from_slice(&body).expect("json-rpc body");
                             let method = message["method"].as_str().unwrap_or("").to_string();
+                            if method == "initialize" {
+                                let declared = message["params"]["capabilities"].to_string();
+                                headers.insert("x-stub-capabilities".to_string(), declared);
+                            }
                             seen.lock()
                                 .expect("requests")
                                 .push((method.clone(), headers));
@@ -915,6 +925,46 @@ mod tests {
         assert!(requests.lock().expect("requests").is_empty());
     }
 
+    /// Servers in config.yaml are told the session can ask a person for
+    /// input only when the caller supplies the means to.
+    #[tokio::test]
+    async fn configured_mcp_servers_declare_elicitation_only_with_a_person_to_ask() {
+        let _env = crate::test_env_lock::lock_async().await;
+        let decline: ElicitationCallback =
+            Arc::new(|_| Box::pin(async { hermes_mcp::ElicitationResponse::Decline }));
+        for (elicitation, expected) in [
+            (
+                None,
+                json!({"tools": {"listChanged": true}, "resources": {}}),
+            ),
+            (
+                Some(decline),
+                json!({"tools": {"listChanged": true}, "resources": {}, "elicitation": {"form": {}}}),
+            ),
+        ] {
+            let (url, requests, _stub) = streamable_mcp_stub().await;
+            let home = TempDir::new().expect("home");
+            std::fs::write(
+                home.path().join("config.yaml"),
+                format!("mcp_servers:\n  - name: notes\n    url: \"{url}\"\n"),
+            )
+            .expect("write config");
+            let config =
+                hermes_config::load_config(Some(home.path().to_str().expect("utf-8 path")))
+                    .expect("config loads");
+            let registry = Arc::new(ToolRegistry::new());
+            connect_configured_mcp_servers(&config, home.path(), &registry, elicitation).await;
+            let requests = requests.lock().expect("requests");
+            let (_, headers) = requests
+                .iter()
+                .find(|(method, _)| method == "initialize")
+                .expect("initialize");
+            let declared: serde_json::Value =
+                serde_json::from_str(&headers["x-stub-capabilities"]).expect("capabilities");
+            assert_eq!(declared, expected);
+        }
+    }
+
     /// The hosted catalogue preset docs/mcp.md documents, pointed at a local
     /// Streamable HTTP server: config.yaml's header (with its `${VAR}`
     /// expanded) reaches every request, the session id comes back after
@@ -937,7 +987,7 @@ mod tests {
         let config = config.expect("config loads");
 
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         let tool = registry
             .list_tools()
             .into_iter()
@@ -1031,7 +1081,7 @@ mod tests {
             .expect("config loads");
 
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         let names: Vec<String> =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &registry)
                 .into_iter()
@@ -1084,7 +1134,7 @@ mod tests {
         let config = hermes_config::load_config(Some(home.path().to_str().expect("utf-8 path")))
             .expect("config loads");
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         let schemas =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &registry);
         let agent_tools = crate::app::bridge_offered_tools(&registry, &schemas);
@@ -1182,7 +1232,7 @@ mod tests {
         let config = hermes_config::load_config(Some(home.path().to_str().expect("utf-8 path")))
             .expect("config loads");
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         assert!(registry.get_tool("mcp").is_none());
         let agent_tools = crate::app::bridge_tool_registry(&registry);
         assert!(agent_tools

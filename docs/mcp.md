@@ -128,6 +128,7 @@ The tool list then stays byte-identical whichever servers connect in time, fail 
 - `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, and `prompts/get` client methods.
 - Parallel connection/discovery reporting through `McpManager::connect_all_parallel`.
 - Server-initiated sampling through `sampling/createMessage` with per-client policy, callback wiring, rate limits, token caps, model allowlists, tool-loop limits, and audit counters.
+- Server-initiated form elicitation through `elicitation/create`, declared only where a person can answer (see [Elicitation](#elicitation)).
 - HTTP/SSE keepalive probes using MCP `ping`, with `tools/list` fallback for servers that do not implement optional `ping`, plus reconnect on failed keepalive.
 - Stale transport detection with one reconnect attempt on tool calls.
 - Bearer/OAuth authentication providers for remote servers.
@@ -174,6 +175,39 @@ client.set_sampling_callback(callback);
 When a server interleaves `sampling/createMessage` while the client is waiting for another response, the transport loop replies to the sampling request and then continues waiting for the original response.
 
 Use `SamplingConfig { enabled: false, .. }` for untrusted servers.
+
+## Elicitation
+
+An MCP server can ask the person using Reformed Agent for a few values with `elicitation/create`. The client declares the `elicitation` capability (form mode only) in `initialize` only when an `ElicitationCallback` is installed before it connects, and a callback belongs only where a person can answer. Without one, the capability is not declared and any `elicitation/create` is refused with JSON-RPC error `-32602`.
+
+`reformed chat -q` installs a terminal prompt when standard input and standard error are both terminals. The prompt names the server as configured in `config.yaml` and shows its message, asks for each field in turn, shows the answers for review before anything is sent, and accepts `/decline` or `/cancel` at any prompt. The interactive TUI, gateways, the API server, cron jobs and ACP sessions install no callback, so their servers are told the session cannot ask.
+
+The client also:
+
+- refuses, with error `-32602` and before anyone is asked, a requested schema outside the specification's restricted form: a flat object whose properties are text (with `minLength`, `maxLength`, `pattern` and the `email`, `uri`, `date` and `date-time` formats), numbers or integers (with `minimum` and `maximum`), booleans, single choices (`enum`, `enumNames` or titled `oneOf`) or multiple choices (`array` of `enum` or titled `anyOf`, with `minItems` and `maxItems`);
+- refuses any field whose name or title looks like a secret (such as `password`, `api_key`, `accessToken` or `card number`) or whose format is `password`, as the specification forbids servers to request credentials in form mode;
+- refuses URL mode, which it does not declare;
+- declines without asking when the request arrives during a sub-agent's tool call;
+- cancels the request if the person has not answered within 120 seconds, so the tool call that triggered it carries on;
+- checks an accepted answer against the request (types, required fields, choices, formats, lengths and ranges) and sends `cancel` instead of an answer that does not fit.
+
+In Rust:
+
+```rust
+use std::sync::Arc;
+
+use hermes_mcp::{ElicitationCallback, ElicitationResponse, McpManager};
+
+let callback: ElicitationCallback = Arc::new(|request| {
+    Box::pin(async move {
+        // Show request.server_name, request.message and request.fields to the
+        // person; ElicitationField::parse_answer reads typed answers.
+        ElicitationResponse::Decline
+    })
+});
+let mut manager = McpManager::new(tool_registry);
+manager.set_elicitation_callback(callback); // before connecting
+```
 
 ## Server Mode
 

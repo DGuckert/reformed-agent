@@ -25,6 +25,7 @@ use tracing::{debug, info, warn};
 use hermes_tools::ToolRegistry;
 
 use crate::auth::McpAuthProvider;
+use crate::elicitation::{ElicitationCallback, ElicitationResponse, ELICITATION_TIMEOUT_SECS};
 use crate::transport::{HttpSseTransport, McpTransport, StdioTransport};
 use crate::McpError;
 
@@ -775,6 +776,12 @@ pub struct McpClient {
     sampling_tool_rounds: u32,
     /// Per-client sampling audit counters.
     sampling_metrics: SamplingMetrics,
+    /// Asks a person to answer `elicitation/create`, with the configured
+    /// server name shown to them. Its presence at `initialize` declares the
+    /// capability.
+    elicitation: Option<(String, ElicitationCallback)>,
+    /// Whether this connection's `initialize` declared elicitation.
+    elicitation_declared: bool,
     /// Timestamp when the client connected (for uptime tracking).
     connected_at: Option<Instant>,
     /// Latched when a server returns JSON-RPC -32601 for optional `ping`.

@@ -58,7 +58,9 @@ impl App {
         let kanban_binding = crate::kanban::KanbanWorkerBinding::from_env();
         crate::kanban::register_kanban_tools(&tool_registry, &config, kanban_binding.clone());
         wire_stdio_clarify_backend(&tool_registry);
-        connect_configured_mcp_servers(&config, &state_root, &tool_registry).await;
+        // The TUI owns the terminal and has no elicitation prompt yet, so its
+        // servers are told it cannot ask the person for input.
+        connect_configured_mcp_servers(&config, &state_root, &tool_registry, None).await;
         let cron_data_dir = state_root.join("cron");
         tokio::fs::create_dir_all(&cron_data_dir)
             .await

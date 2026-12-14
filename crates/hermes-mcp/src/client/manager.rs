@@ -78,9 +78,11 @@ fn spawn_keepalive_task(
 }
 
 fn new_client(
+    name: &str,
     config: McpServerConfig,
     sampling_config: Option<SamplingConfig>,
     sampling_callback: Option<LlmCallback>,
+    elicitation_callback: Option<ElicitationCallback>,
 ) -> McpClient {
     let mut client = McpClient::new(config);
     if let Some(config) = sampling_config {
@@ -88,6 +90,9 @@ fn new_client(
     }
     if let Some(callback) = sampling_callback {
         client.set_sampling_callback(callback);
+    }
+    if let Some(callback) = elicitation_callback {
+        client.set_elicitation_callback(name, callback);
     }
     client
 }
@@ -256,6 +261,7 @@ pub struct McpManager {
     tool_registry: Arc<ToolRegistry>,
     sampling_config: Option<SamplingConfig>,
     sampling_callback: Option<LlmCallback>,
+    elicitation_callback: Option<ElicitationCallback>,
 }
 
 impl McpManager {
@@ -266,6 +272,7 @@ impl McpManager {
             tool_registry,
             sampling_config: None,
             sampling_callback: None,
+            elicitation_callback: None,
         }
     }
 
@@ -286,9 +293,11 @@ impl McpManager {
         self.close_replaced(name).await;
 
         let mut client = new_client(
+            name,
             config,
             self.sampling_config.clone(),
             self.sampling_callback.clone(),
+            self.elicitation_callback.clone(),
         );
         client.connect().await?;
 
@@ -331,7 +340,7 @@ impl McpManager {
         transport: Box<dyn McpTransport>,
     ) -> Result<(), McpError> {
         self.close_replaced(name).await;
-        let mut client = McpClient::new(config);
+        let mut client = new_client(name, config, None, None, self.elicitation_callback.clone());
         client.finish_connect_with_transport(transport).await?;
         self.clients.insert(
             name.to_string(),
@@ -371,9 +380,16 @@ impl McpManager {
             let config = config.with_interactive_oauth_suppressed();
             let sampling_config = self.sampling_config.clone();
             let sampling_callback = self.sampling_callback.clone();
+            let elicitation_callback = self.elicitation_callback.clone();
             tasks.spawn(async move {
                 let transport_type = transport_type_for_config(&config).to_string();
-                let mut client = new_client(config, sampling_config, sampling_callback);
+                let mut client = new_client(
+                    &name,
+                    config,
+                    sampling_config,
+                    sampling_callback,
+                    elicitation_callback,
+                );
                 let result = client.connect().await;
                 match result {
                     Ok(()) => {
@@ -584,9 +600,11 @@ impl McpManager {
         };
 
         let mut new_client = new_client(
+            server_name,
             reconnect_config.clone(),
             self.sampling_config.clone(),
             self.sampling_callback.clone(),
+            self.elicitation_callback.clone(),
         );
         new_client.connect().await?;
         let tools = new_client.cached_tools().to_vec();
@@ -711,6 +729,15 @@ impl McpManager {
                 client.set_sampling_callback(callback.clone());
             }
         }
+    }
+
+    /// Ask a person, through `callback`, to answer `elicitation/create` from
+    /// servers connected after this call; servers already connected did not
+    /// declare the capability. Install it only where a person can answer,
+    /// such as an interactive terminal, never for a gateway, API server, cron
+    /// job or sub-agent.
+    pub fn set_elicitation_callback(&mut self, callback: ElicitationCallback) {
+        self.elicitation_callback = Some(callback);
     }
 
     /// Return sampling audit counters for a connected server.

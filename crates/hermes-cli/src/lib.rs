@@ -26,6 +26,7 @@ pub mod copilot_auth;
 pub mod kanban;
 pub mod lumio;
 pub mod mcp_config;
+pub(crate) mod mcp_elicitation;
 pub mod model_switch;
 pub mod pairing_store;
 pub mod platform_toolsets;

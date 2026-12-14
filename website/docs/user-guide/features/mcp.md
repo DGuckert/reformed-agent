@@ -442,6 +442,21 @@ mcp_servers:
       enabled: false
 ```
 
+## MCP Elicitation Support
+
+An MCP server can ask you for a few values during a tool call through the `elicitation/create` protocol, for example to confirm a choice or fill in a missing detail.
+
+Elicitation is offered to a server only when someone can answer. `hermes chat -q`, run in a terminal, asks at the terminal: it names the server as configured in `config.yaml`, shows its message, asks for each field in turn and lets you review your answers before they are sent. Type `/decline` to refuse or `/cancel` to dismiss at any prompt. The interactive TUI, the gateway, the API server and cron jobs do not offer elicitation, so servers there are told no one can answer, and a request made during a sub-agent's tool call is declined without asking you.
+
+Hermes protects you in several ways:
+
+- A request whose form is not the flat set of text, number, yes-or-no and choice fields that the MCP specification allows is refused without asking you.
+- A field that looks like a secret, such as a password, API key, token or card number, is refused without asking you: the specification forbids servers to request credentials this way.
+- A request you do not answer within 120 seconds is cancelled, and the tool call carries on.
+- Your answers are checked against the request before they are sent.
+
+Never type passwords, API keys or other secrets into an elicitation prompt.
+
 ## Running Hermes as an MCP server
 
 In addition to connecting **to** MCP servers, Hermes can also **be** an MCP server. This lets other MCP-capable agents (Claude Code, Cursor, Codex, or any MCP client) use Hermes's messaging capabilities — list conversations, read message history, and send messages across all your connected platforms.
