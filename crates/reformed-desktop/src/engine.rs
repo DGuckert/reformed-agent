@@ -17,6 +17,7 @@ mod job;
 mod launch;
 mod supervisor;
 mod token;
+mod update_check;
 mod words;
 
 use std::ffi::OsString;
@@ -33,6 +34,7 @@ pub use find::{child_env, locate, resolve};
 pub use job::Job;
 pub use supervisor::{Clock, Decision, Event, Policy, Supervisor, SystemClock};
 pub use token::Token;
+pub use update_check::run_update_check;
 pub use words::{judge_version, parse_ready, redact, span};
 
 /// Where the engine's own output goes, one line at a time, with nothing token-shaped in it.

@@ -422,6 +422,10 @@ pub struct UpdateArgs {
     /// `<binary>.previous`. Needs `cosign` on PATH.
     #[arg(long, conflicts_with = "check")]
     pub apply: bool,
+    /// Check only, and print one JSON line: `current`, `latest`, `url` and `newer`, or
+    /// `error` (with exit status 1) when the check fails.
+    #[arg(long, conflicts_with = "apply")]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]

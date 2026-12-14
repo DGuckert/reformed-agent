@@ -185,6 +185,15 @@ appears. If the gateway restarts, the app may have to report an unknown
 outcome. Check the gateway with `reformed gateway status` and stop it with
 `reformed gateway stop` when finished.
 
+#### Updates
+
+To check for a newer release, choose **Check for updates** on the About
+page. The app asks GitHub only when you choose it, or after you turn on
+**Check for updates automatically** there. Automatic checks are off until you
+turn them on; they then run at start-up and every 6 hours whilst the app is
+open. When a newer release exists, the app tells you and links its release
+page. It installs nothing.
+
 ### Upgrading an existing install
 
 Before installing the renamed distribution, stop any running gateway with your

@@ -41,6 +41,30 @@ async fn update_command_reports_when_the_proxy_refuses_github() {
         result,
         Err(AgentError::Io(message)) if message.starts_with("Update check HTTP error for ")
     ));
+
+    let (line, _) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(check_for_updates_json(), async {
+            let (socket, _) = proxy.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            socket.read_line(&mut request).await.unwrap();
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        })
+    })
+    .await
+    .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line.unwrap_err()).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("I/O error: Update check HTTP error for "),
+        "{reply}"
+    );
 }
 
 #[tokio::test]
@@ -108,5 +132,82 @@ async fn release_check_names_the_repository_it_checked() {
     ] {
         let error = check_release(request, repo).await.unwrap_err();
         assert!(matches!(error, AgentError::Io(message) if message.starts_with(context)));
+    }
+}
+
+fn found(tag: &str, html_url: &str) -> Result<Latest, AgentError> {
+    Ok(Latest::Found(GitHubRelease {
+        tag_name: tag.into(),
+        html_url: html_url.into(),
+        name: None,
+        prerelease: false,
+    }))
+}
+
+#[test]
+fn json_report_names_only_newer_plain_releases_and_github_pages() {
+    let page = "https://github.com/o/r/releases/tag/v1.5.0";
+    for (latest, current, expected) in [
+        (
+            found(" v1.5.0 ", page),
+            "1.4.2",
+            json!({"current": "1.4.2", "latest": "1.5.0", "url": page, "newer": true}),
+        ),
+        (
+            found("v1.4.2", page),
+            "1.4.2",
+            json!({"current": "1.4.2", "latest": "1.4.2", "url": page, "newer": false}),
+        ),
+        (
+            found("v1.4.1", page),
+            "1.4.2",
+            json!({"current": "1.4.2", "latest": "1.4.1", "url": page, "newer": false}),
+        ),
+        (
+            found("v1.5.0-rc.1", page),
+            "1.4.2",
+            json!({"current": "1.4.2", "latest": null, "url": page, "newer": false}),
+        ),
+        (
+            found("v1.5.0", page),
+            "1.4.2-dev",
+            json!({"current": "1.4.2-dev", "latest": "1.5.0", "url": page, "newer": false}),
+        ),
+        (
+            found("v1.5.0", "https://example.invalid/release"),
+            "1.4.2",
+            json!({"current": "1.4.2", "latest": "1.5.0", "url": null, "newer": true}),
+        ),
+        (
+            found("v1.5.0", "http://github.com/o/r"),
+            "1.4.2",
+            json!({"current": "1.4.2", "latest": "1.5.0", "url": null, "newer": true}),
+        ),
+    ] {
+        let line = release_json(latest, current).unwrap();
+        assert!(!line.contains('\n'), "{line}");
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply, expected);
+    }
+}
+
+#[test]
+fn json_report_of_a_failed_check_is_one_error_line() {
+    for (latest, reason) in [
+        (Ok(Latest::Missing), "no published release"),
+        (
+            Ok(Latest::Unavailable(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                "please retry".into(),
+            )),
+            "GitHub answered 503 Service Unavailable",
+        ),
+        (
+            Err(AgentError::Io("Update check parse error: bad".into())),
+            "I/O error: Update check parse error: bad",
+        ),
+    ] {
+        let line = release_json(latest, "1.4.2").unwrap_err();
+        assert_eq!(line, json!({ "error": reason }).to_string());
     }
 }

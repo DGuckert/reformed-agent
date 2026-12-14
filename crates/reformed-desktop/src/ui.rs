@@ -35,6 +35,8 @@ pub enum UiAction {
     RefreshProposals,
     ProposalReview(crate::proposal_review::ProposalReviewAction),
     UpdateSessionDefaults(SessionDefaultsPatch),
+    CheckForUpdates,
+    SetAutomaticUpdateChecks(bool),
 }
 
 #[derive(Debug, Default)]
@@ -54,6 +56,8 @@ pub struct AppState {
     pub onboarding: OnboardingFlow,
     /// Pending skill proposal review panel state (PR M2).
     pub proposals: crate::proposal_review::ProposalReviewState,
+    /// The About page's update check and the home screen's notice.
+    pub updates: crate::updates::UpdateState,
     /// Off-paint actions requested by the user on the current frame.
     pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
@@ -119,6 +123,10 @@ fn home(ui: &mut Ui, state: &mut AppState) {
         if button(ui, "Proposals").clicked() {
             go(state, Screen::Proposals);
             state.actions.push(UiAction::RefreshProposals);
+        }
+        // Truncated to one line, so a small window keeps its room for the composer.
+        if let Some(notice) = state.updates.notice() {
+            ui.add(egui::Label::new(notice).truncate());
         }
     });
     ui.horizontal_wrapped(|ui| {
@@ -304,18 +312,55 @@ fn proposals(ui: &mut Ui, state: &mut AppState) {
 }
 
 fn about(ui: &mut Ui, state: &mut AppState) {
-    ui.heading(format!("About {TITLE}"));
-    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-    ui.label(format!("Licence: {}", env!("CARGO_PKG_LICENSE")));
-    ui.label(format!("Source code: {}", env!("CARGO_PKG_REPOSITORY")));
-    listen_for_motto(ui, state);
-    if state.motto_shown {
-        ui.label(MOTTO);
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.heading(format!("About {TITLE}"));
+        ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+        ui.label(format!("Licence: {}", env!("CARGO_PKG_LICENSE")));
+        ui.label(format!("Source code: {}", env!("CARGO_PKG_REPOSITORY")));
+        listen_for_motto(ui, state);
+        if state.motto_shown {
+            ui.label(MOTTO);
+        }
+        update_controls(ui, state);
+        let back = button(ui, "Back");
+        focus_once(state, &back);
+        if back.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            go(state, Screen::Home);
+        }
+    });
+}
+
+/// The manual check, its result and the automatic-check setting. The checks themselves run
+/// off the paint thread.
+fn update_controls(ui: &mut Ui, state: &mut AppState) {
+    let updates = &mut state.updates;
+    if ui
+        .add_enabled(!updates.checking, styled_button("Check for updates"))
+        .clicked()
+    {
+        state.actions.push(UiAction::CheckForUpdates);
     }
-    let back = button(ui, "Back");
-    focus_once(state, &back);
-    if back.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-        go(state, Screen::Home);
+    if let Some(outcome) = &updates.outcome {
+        ui.label(outcome.message());
+        if let crate::updates::Outcome::Newer {
+            page: Some(page), ..
+        } = outcome
+        {
+            if button(ui, "Open release page").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+            }
+        }
+    }
+    if ui
+        .checkbox(&mut updates.automatic, "Check for updates automatically")
+        .changed()
+    {
+        state
+            .actions
+            .push(UiAction::SetAutomaticUpdateChecks(updates.automatic));
+    }
+    if let Some(error) = &updates.save_error {
+        ui.label(error);
     }
 }
 

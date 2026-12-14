@@ -16,3 +16,4 @@ pub mod session_controls;
 pub mod terminal_pane;
 pub mod token;
 pub mod ui;
+pub mod updates;

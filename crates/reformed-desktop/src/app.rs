@@ -1,7 +1,7 @@
 //! The eframe application: the screens in [`ui`], and the `--exit-after-first-frame`
 //! hook used by start-up smoke tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,7 @@ use crate::proposal_review::{
     ProposalDetailView, ProposalReviewAction, ProposalReviewState, ProposalSummaryItem,
 };
 use crate::ui::UiAction;
+use crate::updates::{self, Outcome, UpdateChecker};
 use crate::{bridge, ui};
 
 const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
@@ -136,6 +137,12 @@ pub struct DesktopApp {
     proposal_tx: mpsc::Sender<ProposalRpcOutcome>,
     proposal_rx: mpsc::Receiver<ProposalRpcOutcome>,
     proposal_req_seq: u64,
+    /// The profile home the automatic-check setting is saved in, and the checker.
+    updates: Option<(PathBuf, UpdateChecker)>,
+    update_tx: mpsc::Sender<Outcome>,
+    update_rx: mpsc::Receiver<Outcome>,
+    /// When the last update check of either kind started.
+    last_update_check: Option<Instant>,
     verify_timeout: Duration,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     last_confirmed_seq: u64,
@@ -169,6 +176,7 @@ impl DesktopApp {
     pub fn new(state: ui::AppState, exit_after_first_frame: bool) -> Self {
         let (verify_tx, verify_rx) = mpsc::channel();
         let (proposal_tx, proposal_rx) = mpsc::channel();
+        let (update_tx, update_rx) = mpsc::channel();
         Self {
             state,
             bridge: None,
@@ -178,6 +186,10 @@ impl DesktopApp {
             proposal_tx,
             proposal_rx,
             proposal_req_seq: 0,
+            updates: None,
+            update_tx,
+            update_rx,
+            last_update_check: None,
             verify_timeout: DEFAULT_VERIFY_RPC_TIMEOUT,
             wake: None,
             last_confirmed_seq: 0,
@@ -202,6 +214,14 @@ impl DesktopApp {
     /// Overrides the bounded deadline for off-paint `provider.verify_key` replies.
     pub fn with_verify_timeout(mut self, timeout: Duration) -> Self {
         self.verify_timeout = timeout;
+        self
+    }
+
+    /// Attaches the update checker, and reads from `home` whether automatic checks are on.
+    /// Without it the app never checks for updates.
+    pub fn with_updates(mut self, home: &Path, checker: UpdateChecker) -> Self {
+        self.state.updates.automatic = updates::automatic_checks(home);
+        self.updates = Some((home.to_owned(), checker));
         self
     }
 
@@ -297,6 +317,10 @@ impl DesktopApp {
         while let Ok(outcome) = self.proposal_rx.try_recv() {
             apply_proposal_outcome(&mut self.state.proposals, self.proposal_req_seq, outcome);
         }
+        while let Ok(outcome) = self.update_rx.try_recv() {
+            self.state.updates.checking = false;
+            self.state.updates.outcome = Some(outcome);
+        }
         let Some(bridge) = &self.bridge else {
             return;
         };
@@ -387,8 +411,49 @@ impl DesktopApp {
                         let _ = bridge.update_session_defaults(patch);
                     }
                 }
+                UiAction::CheckForUpdates => self.start_update_check(Instant::now()),
+                UiAction::SetAutomaticUpdateChecks(on) => {
+                    if let Some((home, _)) = &self.updates {
+                        self.state.updates.save_error =
+                            updates::save_automatic_checks(home, on).err();
+                    }
+                }
             }
         }
+    }
+
+    /// Starts the automatic check when one is due, or asks to be woken when it will be.
+    fn schedule_update_check(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        match updates::next_automatic_check(
+            self.state.updates.automatic,
+            self.last_update_check,
+            now,
+        ) {
+            Some(wait) if wait.is_zero() => self.start_update_check(now),
+            Some(wait) => ctx.request_repaint_after(wait),
+            None => {}
+        }
+    }
+
+    /// Runs the checker on its own thread, unless one is running already.
+    fn start_update_check(&mut self, now: Instant) {
+        let Some((_, checker)) = &self.updates else {
+            return;
+        };
+        if std::mem::replace(&mut self.state.updates.checking, true) {
+            return;
+        }
+        self.last_update_check = Some(now);
+        let checker = Arc::clone(checker);
+        let tx = self.update_tx.clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(checker());
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
     }
 
     fn dispatch_proposal_list(&mut self, cursor: Option<String>, append: bool) {
@@ -668,6 +733,7 @@ impl eframe::App for DesktopApp {
         self.sync_from_bridge(closing);
         ui::show(ui, &mut self.state);
         self.dispatch_actions();
+        self.schedule_update_check(ui.ctx());
         if closing {
             self.close_blocked = self
                 .bridge

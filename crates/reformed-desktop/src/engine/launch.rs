@@ -26,7 +26,7 @@ const CREATE_SUSPENDED: u32 = 0x0000_0004;
 /// [`child_env`] names, plus `config.extra_env`, with `HERMES_HOME` always pinned to
 /// `config.home`. The token is never an argument or a variable.
 /// It runs in the home, which the app serves, and not in the folder the app was started from.
-fn command(config: &Config, tail: &[&str]) -> Command {
+pub(super) fn command(config: &Config, tail: &[&str]) -> Command {
     let mut command = Command::new(&config.engine);
     command
         .current_dir(&config.home)

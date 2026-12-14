@@ -1671,3 +1671,32 @@ async fn update_names_the_installed_version_before_an_unreachable_check_fails() 
     );
     assert!(stderr.contains("Update check HTTP error"), "{stderr}");
 }
+
+/// `update --json` prints one JSON line and nothing else, with exit status 1 when the check
+/// fails.
+#[tokio::test]
+async fn update_json_prints_one_error_line_when_the_check_fails() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        isolated_hermes(sandbox.path())
+            .env("HTTPS_PROXY", "http://127.0.0.1:0")
+            .args(["update", "--json"])
+            .output(),
+    )
+    .await
+    .expect("update --json timed out")
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let reply: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("Update check HTTP error for "),
+        "{reply}"
+    );
+    assert_eq!(reply.as_object().unwrap().len(), 1, "{reply}");
+}

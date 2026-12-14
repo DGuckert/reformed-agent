@@ -1,7 +1,8 @@
 //! A stand-in for the engine, used only by the supervisor's tests. It is started as
 //! `engine_fixture <mode> [values...] desktop-gateway --private` (or `... --version`), reads the
 //! token line like the real gateway, and then behaves as its mode says. `ticker`, `nap` and
-//! `parent` are started by the tests directly, with no gateway arguments.
+//! `parent` are started by the tests directly, with no gateway arguments. Started as
+//! `engine_fixture <mode> update --json`, it answers the update check as its mode says.
 
 use std::io::{BufRead, Write};
 use std::net::TcpListener;
@@ -16,6 +17,9 @@ fn main() {
     let mode = args.first().map(String::as_str).unwrap_or("ready");
     if args.iter().any(|a| a == "--version") {
         return version(mode, &args);
+    }
+    if args.iter().any(|a| a == "update") && args.iter().any(|a| a == "--json") {
+        return update(mode);
     }
     // The values are the arguments before the engine's own: a mode that needs none leaves
     // `value(1)` empty rather than `desktop-gateway`.
@@ -166,6 +170,25 @@ fn version(mode: &str, args: &[String]) {
         "bad-version" => println!("no number here"),
         "hang" => forever(),
         _ => println!("reformed {own}"),
+    }
+}
+
+/// `update --json`: up to date, unless the mode says otherwise.
+fn update(mode: &str) {
+    let own = env!("CARGO_PKG_VERSION");
+    match mode {
+        "newer" => {
+            println!("checking");
+            println!(
+                r#"{{"current":"{own}","latest":"999.0.0","url":"https://github.com/yungSNAT/reformed-agent/releases/tag/v999.0.0","newer":true}}"#
+            );
+        }
+        "update-failed" => {
+            println!(r#"{{"error":"GitHub answered 503 Service Unavailable"}}"#);
+            std::process::exit(1);
+        }
+        "hang" => forever(),
+        _ => println!(r#"{{"current":"{own}","latest":"{own}","url":null,"newer":false}}"#),
     }
 }
 

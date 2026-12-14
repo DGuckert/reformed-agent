@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use reformed_desktop::app::{self, DesktopApp};
-use reformed_desktop::{fonts, instance, ui};
+use reformed_desktop::{engine, fonts, instance, ui, updates};
 
 #[derive(Parser)]
 #[command(name = "reformed-desktop", version, about = "Reformed Agent Desktop")]
@@ -52,7 +52,11 @@ fn main() -> ExitCode {
                 cli.attach_gateway,
                 cli.exit_after_first_frame,
             );
-            Ok(Box::new(app))
+            if cli.exit_after_first_frame {
+                return Ok(Box::new(app));
+            }
+            let checker = updates::engine_checker(engine::Config::discover(&home));
+            Ok(Box::new(app.with_updates(&home, checker)))
         }),
     );
     match result {

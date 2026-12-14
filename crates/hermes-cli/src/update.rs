@@ -66,8 +66,33 @@ fn normalize_version(tag: &str) -> String {
     tag.trim().trim_start_matches('v').to_string()
 }
 
+/// The only release pages `update --json` names.
+const RELEASE_PAGES: &str = "https://github.com/";
+
+/// What GitHub said about the latest release; the prose and the JSON report both read it.
+enum Latest {
+    Found(GitHubRelease),
+    Missing,
+    Unavailable(reqwest::StatusCode, String),
+}
+
 /// Compare `tag_name` from GitHub with this binary's `CARGO_PKG_VERSION`.
 pub async fn check_for_updates() -> Result<String, AgentError> {
+    let (request, repo) = latest_request()?;
+    check_release(request, &repo).await
+}
+
+/// `update --json`: one JSON line, `Err` when the check failed.
+pub async fn check_for_updates_json() -> Result<String, String> {
+    let latest: Result<Latest, AgentError> = async {
+        let (request, repo) = latest_request()?;
+        fetch_latest(request, &repo).await
+    }
+    .await;
+    release_json(latest, env!("CARGO_PKG_VERSION"))
+}
+
+fn latest_request() -> Result<(reqwest::RequestBuilder, String), AgentError> {
     let repo = std::env::var(REPO_VARIABLE).unwrap_or_else(|_| DEFAULT_REPO.to_string());
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
 
@@ -76,10 +101,14 @@ pub async fn check_for_updates() -> Result<String, AgentError> {
         .build()
         .map_err(|e| AgentError::Io(e.to_string()))?;
 
-    check_release(client.get(&url), &repo).await
+    Ok((client.get(&url), repo))
 }
 
 async fn check_release(request: reqwest::RequestBuilder, repo: &str) -> Result<String, AgentError> {
+    Ok(describe(fetch_latest(request, repo).await?, repo))
+}
+
+async fn fetch_latest(request: reqwest::RequestBuilder, repo: &str) -> Result<Latest, AgentError> {
     let resp = request
         .header("Accept", "application/vnd.github+json")
         .send()
@@ -87,38 +116,75 @@ async fn check_release(request: reqwest::RequestBuilder, repo: &str) -> Result<S
         .map_err(|e| AgentError::Io(format!("Update check HTTP error for {repo}: {e}")))?;
 
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(format!(
-            "No published GitHub release found for repository '{}'.\n\
-             Override with HERMES_UPDATE_REPO if needed.",
-            repo
-        ));
+        return Ok(Latest::Missing);
     }
 
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Ok(format!(
-            "Could not reach GitHub releases for '{}': {} — {}\n\
-             Set HERMES_UPDATE_REPO if your fork uses a different path.",
-            repo, status, body
-        ));
+        return Ok(Latest::Unavailable(status, body));
     }
 
     let rel: GitHubRelease = resp
         .json()
         .await
         .map_err(|e| AgentError::Io(format!("Update check parse error: {e}")))?;
+    Ok(Latest::Found(rel))
+}
+
+/// The JSON line `update --json` prints: `Ok` for a check that worked, `Err` for one that failed.
+fn release_json(latest: Result<Latest, AgentError>, current: &str) -> Result<String, String> {
+    let failed = |reason: String| serde_json::json!({ "error": reason }).to_string();
+    let rel = match latest {
+        Ok(Latest::Found(rel)) => rel,
+        Ok(Latest::Missing) => return Err(failed("no published release".into())),
+        Ok(Latest::Unavailable(status, _)) => {
+            return Err(failed(format!("GitHub answered {status}")))
+        }
+        Err(error) => return Err(failed(error.to_string())),
+    };
+    let latest = parse_version(rel.tag_name.trim());
+    let newer = latest
+        .zip(parse_version(current))
+        .is_some_and(|(l, c)| l > c);
+    Ok(serde_json::json!({
+        "current": current,
+        "latest": latest.map(|[major, minor, patch]| format!("{major}.{minor}.{patch}")),
+        "url": Some(rel.html_url).filter(|url| url.starts_with(RELEASE_PAGES)),
+        "newer": newer,
+    })
+    .to_string())
+}
+
+fn describe(latest: Latest, repo: &str) -> String {
+    let rel = match latest {
+        Latest::Found(rel) => rel,
+        Latest::Missing => {
+            return format!(
+                "No published GitHub release found for repository '{}'.\n\
+                 Override with HERMES_UPDATE_REPO if needed.",
+                repo
+            )
+        }
+        Latest::Unavailable(status, body) => {
+            return format!(
+                "Could not reach GitHub releases for '{}': {} — {}\n\
+                 Set HERMES_UPDATE_REPO if your fork uses a different path.",
+                repo, status, body
+            )
+        }
+    };
 
     let remote = normalize_version(&rel.tag_name);
     let current = env!("CARGO_PKG_VERSION").to_string();
 
     if remote == current {
-        Ok(format!(
+        format!(
             "Reformed Agent v{} is up to date with the latest release of {repo}, {} ({}).",
             current, rel.tag_name, rel.html_url
-        ))
+        )
     } else {
-        Ok(format!(
+        format!(
             "Reformed Agent local version: {}\n\
              Latest release of {repo}: {} ({}), {}\n\
              See {} for release notes and install instructions.",
@@ -127,7 +193,7 @@ async fn check_release(request: reqwest::RequestBuilder, repo: &str) -> Result<S
             rel.name.as_deref().unwrap_or(""),
             rel.html_url,
             rel.html_url
-        ))
+        )
     }
 }
 

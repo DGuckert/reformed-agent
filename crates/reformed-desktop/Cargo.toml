@@ -25,8 +25,9 @@ clap = { workspace = true }
 # `wayland` feature is off, but its accessibility dependency enables winit's
 # Wayland back end anyway, and winit chooses it first whenever WAYLAND_DISPLAY
 # is set: src/main.rs forces X11 (XWayland on a Wayland desktop) until native
-# Wayland is tested on a compositor.
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu", "x11"] }
+# Wayland is tested on a compositor. `links` opens the release page in the
+# default browser through the platform's own call, with no shell in between.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "links", "wgpu", "x11"] }
 fontdb = "0.24"
 futures = { workspace = true }
 getrandom = "0.4"

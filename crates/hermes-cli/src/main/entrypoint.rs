@@ -455,6 +455,14 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             snapshot_path,
             bundle,
         }) => run_doctor(cli, deep, self_heal, snapshot, snapshot_path, bundle).await,
+        CliCommand::Update(UpdateArgs { json: true, .. }) => {
+            let report = hermes_cli::update::check_for_updates_json().await;
+            match &report {
+                Ok(line) | Err(line) => println!("{line}"),
+            }
+            // Exit status 1 when the check failed.
+            return ExitCode::from(u8::from(report.is_err()));
+        }
         CliCommand::Update(UpdateArgs { apply, .. }) => run_update(apply).await,
         CliCommand::EliteCheck(EliteCheckArgs { json, strict }) => {
             run_elite_check(cli, json, strict).await

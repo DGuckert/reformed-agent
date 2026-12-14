@@ -28,6 +28,7 @@ use reformed_desktop::onboarding::{
     detect_initial_onboarding, OnboardingFlow, OnboardingState, ProviderChoice,
 };
 use reformed_desktop::ui::{self, UiAction};
+use reformed_desktop::updates::{Outcome, UpdateState};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -293,6 +294,15 @@ fn expanded_composer_stays_visible_in_constrained_window_with_populated_transcri
             confirmed_prompt: None,
             defaults: Default::default(),
         });
+        // The home screen's update line takes no room from the composer.
+        state.updates = UpdateState {
+            automatic: true,
+            outcome: Some(Outcome::Newer {
+                version: "999.0.0".into(),
+                page: None,
+            }),
+            ..UpdateState::default()
+        };
         let mut harness = Harness::builder()
             .with_size(eframe::egui::vec2(400.0, 300.0))
             .allow_missing_glyphs()
@@ -303,6 +313,14 @@ fn expanded_composer_stays_visible_in_constrained_window_with_populated_transcri
         assert!(
             rect.min.y >= 0.0 && rect.max.y <= 300.0,
             "Send button rect {rect:?} fell outside 300px viewport"
+        );
+        let notice = harness
+            .get_by_label("Version 999.0.0 is available (About).")
+            .rect();
+        let top_bar = harness.get_by_label("Proposals").rect();
+        assert!(
+            top_bar.y_range().contains(notice.center().y),
+            "the line {notice:?} is not on the top bar {top_bar:?}"
         );
     }
 }
