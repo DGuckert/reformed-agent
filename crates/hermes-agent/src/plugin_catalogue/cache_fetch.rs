@@ -1,5 +1,6 @@
-// The cached catalogue and its refresh.
-// Split from `plugin_catalogue.rs`; included into the same module.
+//! The cached catalogue and its refresh.
+
+use super::*;
 
 /// Where the cached catalogue is kept in a Hermes home.
 pub fn cache_path(hermes_home: &Path) -> PathBuf {
@@ -131,7 +132,7 @@ async fn fetch(origin: &Origin<'_>) -> Result<(Vec<u8>, String), AgentError> {
 /// The host of `target` when it may be fetched for `origin`: `https` (or plain
 /// `http` to a loopback address, when the origin allows that) on one of its
 /// hosts.
-fn allowed(target: &reqwest::Url, origin: &Origin<'_>) -> Result<String, AgentError> {
+pub(super) fn allowed(target: &reqwest::Url, origin: &Origin<'_>) -> Result<String, AgentError> {
     let loopback = match target.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),

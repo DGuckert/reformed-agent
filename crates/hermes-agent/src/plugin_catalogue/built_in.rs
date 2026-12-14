@@ -1,10 +1,9 @@
-// Catalogue plugins already built in.
-// Split from `plugin_catalogue.rs`; included into the same module.
+//! Catalogue plugins already built in.
 
 /// Catalogue plugins Reformed Agent already has built in: the catalogue's
 /// name, what Reformed Agent has, and the source file that has it, from the
 /// workspace root.
-const BUILT_IN: &[(&str, &str, &str)] = &[
+pub(super) const BUILT_IN: &[(&str, &str, &str)] = &[
     (
         "byterover",
         "the ByteRover memory provider",

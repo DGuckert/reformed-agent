@@ -24,6 +24,18 @@ use serde_json::Value;
 
 use crate::plugin_provenance::{canonical_source, plain_dir, plain_file};
 
+mod built_in;
+mod cache_fetch;
+mod entries;
+
+use built_in::BUILT_IN;
+#[cfg(test)]
+use cache_fetch::allowed;
+pub use cache_fetch::{
+    cache_path, load_cached, refresh, refresh_from, Origin, Refreshed, OFFICIAL,
+};
+use entries::{entry_from, removed_from};
+
 /// Where the catalogue is published.
 pub const CATALOGUE_URL: &str =
     "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json";
@@ -56,8 +68,6 @@ pub const DEFAULT_GIT_HOSTS: &[&str] = &[
     "gitea.com",
     "bitbucket.org",
 ];
-
-include!("plugin_catalogue_built_in.rs");
 
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9_-]{0,63}$").expect("valid name pattern"));
@@ -290,9 +300,8 @@ pub fn normalise_repo(url: &str) -> String {
     }
 }
 
-include!("plugin_catalogue_entries.rs");
-
-/// entry, and why. Only the install, which reads the files, decides.
+/// Whether Reformed Agent can run a catalogue entry, and why. Only the
+/// install, which reads the files, decides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Runnable {
     /// Reformed Agent has this built in; the text says what.
@@ -412,8 +421,6 @@ fn holds_python(dir: &Path) -> bool {
             }
         })
 }
-
-include!("plugin_catalogue_cache_fetch.rs");
 
 #[cfg(test)]
 #[path = "plugin_catalogue_tests.rs"]

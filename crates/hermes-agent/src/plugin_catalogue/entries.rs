@@ -1,5 +1,6 @@
-// Reading and validating catalogue entries.
-// Split from `plugin_catalogue.rs`; included into the same module.
+//! Reading and validating catalogue entries.
+
+use super::*;
 
 /// A scalar as text: a string trimmed, or a number or `true`/`false` written
 /// out. Nothing for null, a list, a map or blank text.
@@ -27,7 +28,7 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 }
 
 /// The entry `value` describes, when it can be used.
-fn entry_from(value: &Value) -> Option<Entry> {
+pub(super) fn entry_from(value: &Value) -> Option<Entry> {
     let field = |key: &str| value.get(key);
     let subdir = match field("subdir") {
         None | Some(Value::Null) => None,
@@ -65,7 +66,7 @@ fn entry_from(value: &Value) -> Option<Entry> {
 
 /// The removed entry `value` describes: it needs a name; the rest is read
 /// leniently.
-fn removed_from(value: &Value) -> Option<Removed> {
+pub(super) fn removed_from(value: &Value) -> Option<Removed> {
     Some(Removed {
         name: scalar(value.get("name"))?,
         repo: scalar(value.get("repo")),
