@@ -313,6 +313,20 @@ fn invalid_profile_folders_are_noticed() {
 }
 
 #[test]
+fn disabled_route_to_unserved_profile_stays_clean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("config.yaml"),
+        "gateway:\n  multiplex_profiles: true\n  profile_routes:\n    - {platform: discord, profile: ghost, enabled: false}\n",
+    )
+    .unwrap();
+    let p = plan(root);
+    assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    assert_eq!(p.status(), PlanStatus::Clean);
+}
+
+#[test]
 fn planning_writes_nothing_under_the_home() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
