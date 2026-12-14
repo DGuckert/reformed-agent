@@ -434,6 +434,8 @@ jobs:
           $env:REFORMED_TEST_REQUIRE_ENSURE_PROFILE = '1'
           cargo llvm-cov --locked --no-report -p hermes-cli --test gateway_windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo llvm-cov --locked --no-report -p hermes-cli --test cli_offline_dispatch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
           cargo llvm-cov --locked --no-fail-fast --no-report --features hermes-environments/docker `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
