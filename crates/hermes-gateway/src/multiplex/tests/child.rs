@@ -62,7 +62,14 @@ fn what_the_default_profiles_env_sets_and_proxy_credentials_never_pass() {
     let names: Vec<&str> = kept.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(
         names,
-        ["LANG", "TMPDIR", "ALL_PROXY", "NO_PROXY", "HERMES_HOME", SUPERVISOR_TOKEN_VAR]
+        [
+            "LANG",
+            "TMPDIR",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "HERMES_HOME",
+            SUPERVISOR_TOKEN_VAR
+        ]
     );
 }
 
@@ -89,7 +96,10 @@ fn only_the_ready_line_with_the_childs_token_counts() {
     assert!(!is_ready_line(&line, "abd"));
     assert!(!is_ready_line(r#"{"ready":false,"token":"abc"}"#, "abc"));
     assert!(!is_ready_line(r#"{"token":"abc"}"#, "abc"));
-    assert!(!is_ready_line("Gateway is ready. Press Ctrl+C to stop.", "abc"));
+    assert!(!is_ready_line(
+        "Gateway is ready. Press Ctrl+C to stop.",
+        "abc"
+    ));
 }
 
 #[tokio::test]

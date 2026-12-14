@@ -32,7 +32,9 @@ fn fake_child() {
     }
     let _ = hermes_config::load_config(None);
     let dump = |env: Vec<(String, String)>| -> String {
-        env.iter().map(|(key, value)| format!("{key}={value}\n")).collect()
+        env.iter()
+            .map(|(key, value)| format!("{key}={value}\n"))
+            .collect()
     };
     fs::write(home.join("env.txt"), dump(std::env::vars().collect())).unwrap();
     let tools = hermes_core::subprocess_env::hermes_subprocess_env(false);
@@ -46,8 +48,9 @@ fn fake_child() {
 
 /// The supervisor's environment: what its default profile's `.env` and launch put there.
 fn launch_env() -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> =
-        std::env::vars_os().filter(|(key, _)| key == "PATH").collect();
+    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(key, _)| key == "PATH")
+        .collect();
     for (key, value) in [
         ("DEFAULT_SECRET", "canary-default"),
         ("TZ", "Australia/Hobart"),
@@ -129,7 +132,11 @@ fn backoff_doubles_from_the_base_and_stops_at_the_cap() {
 async fn a_canary_secret_never_reaches_another_profiles_child() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    fs::write(root.join(".env"), "DEFAULT_SECRET=canary-default\nTZ=Australia/Hobart\n").unwrap();
+    fs::write(
+        root.join(".env"),
+        "DEFAULT_SECRET=canary-default\nTZ=Australia/Hobart\n",
+    )
+    .unwrap();
     let alpha = child(root, "alpha", "serve", "ALPHA_SECRET=canary-alpha");
     let beta = child(root, "beta", "serve", "BETA_SECRET=canary-beta");
     let homes = [alpha.1.clone(), beta.1.clone()];
@@ -148,15 +155,27 @@ async fn a_canary_secret_never_reaches_another_profiles_child() {
     ] {
         let env = fs::read_to_string(home.join("env.txt")).unwrap();
         assert!(env.contains(own), "{env}");
-        for canary in [other, "canary-default", "canary-launch", "canary-proxy", "Hobart"] {
+        for canary in [
+            other,
+            "canary-default",
+            "canary-launch",
+            "canary-proxy",
+            "Hobart",
+        ] {
             assert!(!env.contains(canary), "{canary} leaked into {env}");
         }
-        assert!(env.contains(&format!("HERMES_HOME={}\n", home.display())), "{env}");
+        assert!(
+            env.contains(&format!("HERMES_HOME={}\n", home.display())),
+            "{env}"
+        );
         assert!(env.contains("NO_PROXY=localhost\n"), "{env}");
         assert!(env.contains(&format!("{SUPERVISOR_TOKEN_VAR}=")), "{env}");
         let tools = fs::read_to_string(home.join("tool-env.txt")).unwrap();
         assert!(!tools.contains(SUPERVISOR_TOKEN_VAR), "{tools}");
-        assert!(!tools.contains(other) && !tools.contains("canary-default"), "{tools}");
+        assert!(
+            !tools.contains(other) && !tools.contains("canary-default"),
+            "{tools}"
+        );
     }
 }
 
@@ -167,8 +186,12 @@ async fn a_crashing_child_restarts_with_backoff_and_the_others_keep_serving() {
     let crash = child(root, "crash", "crash", "A=1");
     let steady = child(root, "steady", "serve", "B=2");
     let homes = [crash.1.clone(), steady.1.clone()];
-    let supervisor = Supervisor::start(config(root, Arc::new(no_lock)), vec![crash, steady], vec![]);
-    until(&supervisor, "steady to serve", |c| running(c, "steady").is_some()).await;
+    let supervisor =
+        Supervisor::start(config(root, Arc::new(no_lock)), vec![crash, steady], vec![]);
+    until(&supervisor, "steady to serve", |c| {
+        running(c, "steady").is_some()
+    })
+    .await;
     let pid = running(&supervisor.status().children, "steady");
     for _ in 0..1200 {
         if starts(&homes[0]) >= 3 {
@@ -209,7 +232,10 @@ async fn waits_after_two_crashes(stable: Duration) -> Vec<u64> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn crashes_in_a_row_wait_longer_and_a_stable_run_starts_again_from_the_base() {
-    assert_eq!(waits_after_two_crashes(Duration::from_secs(600)).await, [1, 2]);
+    assert_eq!(
+        waits_after_two_crashes(Duration::from_secs(600)).await,
+        [1, 2]
+    );
     assert_eq!(waits_after_two_crashes(Duration::ZERO).await, [1, 1]);
 }
 
@@ -221,7 +247,8 @@ async fn a_profile_whose_lock_another_gateway_holds_is_skipped_until_it_is_free(
     let home = solo.1.clone();
     let held = Arc::new(AtomicBool::new(true));
     let lock_held = held.clone();
-    let lock: LockCheck = Arc::new(move |_: &Path| lock_held.load(Ordering::SeqCst).then_some(Some(4242)));
+    let lock: LockCheck =
+        Arc::new(move |_: &Path| lock_held.load(Ordering::SeqCst).then_some(Some(4242)));
     let supervisor = Supervisor::start(config(root, lock), vec![solo], vec![]);
     until(&supervisor, "the skip", |c| {
         c.get("solo") == Some(&ChildState::Elsewhere { pid: Some(4242) })
@@ -239,7 +266,10 @@ async fn a_profile_whose_lock_another_gateway_holds_is_skipped_until_it_is_free(
 async fn park_unpark_and_restart_act_on_one_child_only() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let (work, other) = (child(root, "work", "serve", "A=1"), child(root, "other", "serve", "B=2"));
+    let (work, other) = (
+        child(root, "work", "serve", "A=1"),
+        child(root, "other", "serve", "B=2"),
+    );
     let homes = [work.1.clone(), other.1.clone()];
     let supervisor = Supervisor::start(config(root, Arc::new(no_lock)), vec![work, other], vec![]);
     let both = |c: &States| running(c, "work").is_some() && running(c, "other").is_some();
@@ -247,7 +277,10 @@ async fn park_unpark_and_restart_act_on_one_child_only() {
     let other_pid = running(&supervisor.status().children, "other");
 
     park(&homes[0]).unwrap();
-    until(&supervisor, "the park", |c| c.get("work") == Some(&ChildState::Parked)).await;
+    until(&supervisor, "the park", |c| {
+        c.get("work") == Some(&ChildState::Parked)
+    })
+    .await;
     request_restart(&homes[0]).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(starts(&homes[0]), 1);
@@ -256,7 +289,10 @@ async fn park_unpark_and_restart_act_on_one_child_only() {
     assert_eq!(starts(&homes[0]), 2);
 
     request_restart(&homes[0]).unwrap();
-    until(&supervisor, "the restart", |c| starts(&homes[0]) == 3 && both(c)).await;
+    until(&supervisor, "the restart", |c| {
+        starts(&homes[0]) == 3 && both(c)
+    })
+    .await;
     assert_eq!(running(&supervisor.status().children, "other"), other_pid);
     assert_eq!(starts(&homes[1]), 1);
     supervisor.stop().await;
@@ -271,7 +307,10 @@ async fn a_child_that_ignores_its_closed_stdin_is_killed_and_held_profiles_never
     config.stop_grace = Duration::from_millis(200);
     let held = vec![("twin".to_string(), "shares a bot credential".to_string())];
     let supervisor = Supervisor::start(config, vec![stubborn], held);
-    until(&supervisor, "the child", |c| running(c, "stubborn").is_some()).await;
+    until(&supervisor, "the child", |c| {
+        running(c, "stubborn").is_some()
+    })
+    .await;
     let twin = supervisor.status().children.get("twin").cloned();
     assert_eq!(
         twin,

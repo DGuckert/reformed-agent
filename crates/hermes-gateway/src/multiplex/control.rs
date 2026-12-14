@@ -23,14 +23,22 @@ pub const CHILDREN_FILE: &str = "gateway.children.json";
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ChildState {
     Starting,
-    Running { pid: u32 },
+    Running {
+        pid: u32,
+    },
     Parked,
     /// Another gateway holds the profile's `gateway.lock`.
-    Elsewhere { pid: Option<u32> },
+    Elsewhere {
+        pid: Option<u32>,
+    },
     /// The child exited; it starts again after this many seconds.
-    Waiting { seconds: u64 },
+    Waiting {
+        seconds: u64,
+    },
     /// Never started, for the reason given.
-    Held { reason: String },
+    Held {
+        reason: String,
+    },
 }
 
 impl ChildState {

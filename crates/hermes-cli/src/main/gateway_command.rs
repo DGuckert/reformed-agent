@@ -80,9 +80,12 @@ async fn run_gateway(
 ) -> Result<(), AgentError> {
     let home = hermes_state_root(&cli);
     let action_here = action.as_deref();
-    if let Some(done) =
-        supervised_profile_action(&home, action_here, supervisor_is_live, &mut std::io::stdout())
-    {
+    if let Some(done) = supervised_profile_action(
+        &home,
+        action_here,
+        supervisor_is_live,
+        &mut std::io::stdout(),
+    ) {
         return done.map_err(|err| AgentError::Io(err.to_string()));
     }
     let config =
@@ -367,8 +370,9 @@ async fn run_gateway(
                         .await;
                 }
             });
-            let supervisor = profile_supervisor_for(&home, &config, token.is_some(), std::env::current_exe)
-                .map_err(|err| AgentError::Io(format!("Multi-profile gateway: {err}")))?;
+            let supervisor =
+                profile_supervisor_for(&home, &config, token.is_some(), std::env::current_exe)
+                    .map_err(|err| AgentError::Io(format!("Multi-profile gateway: {err}")))?;
             println!("Gateway runtime initialized with context-aware model/provider routing.");
             println!("Gateway is ready. Press Ctrl+C to stop.");
             announce_ready_to_supervisor(token.as_deref(), &mut std::io::stdout())
@@ -494,7 +498,10 @@ async fn run_gateway(
         }
     }
     if action_here == Some("status") {
-        print!("{}", supervised_children_report(&home, supervisor_is_live).unwrap_or_default());
+        print!(
+            "{}",
+            supervised_children_report(&home, supervisor_is_live).unwrap_or_default()
+        );
     }
     Ok(())
 }

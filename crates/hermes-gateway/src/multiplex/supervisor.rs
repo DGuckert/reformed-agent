@@ -50,7 +50,12 @@ pub struct SupervisorConfig {
 
 impl SupervisorConfig {
     /// The production timings, running `program args`.
-    pub fn new(root: PathBuf, program: PathBuf, args: Vec<OsString>, lock_check: LockCheck) -> Self {
+    pub fn new(
+        root: PathBuf,
+        program: PathBuf,
+        args: Vec<OsString>,
+        lock_check: LockCheck,
+    ) -> Self {
         Self {
             root_env_keys: super::child::dotenv_keys(&root),
             root,
@@ -127,7 +132,10 @@ impl Supervisor {
 
     /// Each child's state now.
     pub fn status(&self) -> ChildrenStatus {
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Stops every child and removes the status file.
@@ -157,7 +165,9 @@ fn set_status(status: &Status, root: &Path, change: Option<(&str, ChildState)>) 
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
     /// The child exited on its own, after running at least `stable_after` or not.
-    Exited { stable: bool },
+    Exited {
+        stable: bool,
+    },
     Parked,
     Restart,
     Stopping,
@@ -202,7 +212,12 @@ impl Watcher {
                         crashes = if stable { 0 } else { crashes };
                         let delay = backoff_delay(config.backoff_base, config.backoff_cap, crashes);
                         crashes = crashes.saturating_add(1);
-                        (ChildState::Waiting { seconds: delay.as_secs() }, delay)
+                        (
+                            ChildState::Waiting {
+                                seconds: delay.as_secs(),
+                            },
+                            delay,
+                        )
                     }
                     Ended::Parked | Ended::Restart => {
                         crashes = 0;
@@ -278,9 +293,7 @@ impl Watcher {
 }
 
 /// The next line of the child's output; pending for ever once it has closed.
-async fn next_line(
-    lines: &mut Option<tokio::io::Lines<BufReader<ChildStdout>>>,
-) -> Option<String> {
+async fn next_line(lines: &mut Option<tokio::io::Lines<BufReader<ChildStdout>>>) -> Option<String> {
     match lines {
         Some(lines) => lines.next_line().await.ok().flatten(),
         None => std::future::pending().await,

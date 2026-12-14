@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::multiplex::{
-    park, read_status, request_restart, take_restart_request, unpark, ChildState,
-    ChildrenStatus, CHILDREN_FILE, PARKED_MARKER, RESTART_MARKER,
+    park, read_status, request_restart, take_restart_request, unpark, ChildState, ChildrenStatus,
+    CHILDREN_FILE, PARKED_MARKER, RESTART_MARKER,
 };
 
 #[cfg(unix)]
@@ -52,7 +52,12 @@ fn the_status_file_round_trips_and_renders_each_state() {
         ("d".to_string(), ChildState::Elsewhere { pid: Some(8) }),
         ("e".to_string(), ChildState::Elsewhere { pid: None }),
         ("f".to_string(), ChildState::Waiting { seconds: 4 }),
-        ("g".to_string(), ChildState::Held { reason: "why".into() }),
+        (
+            "g".to_string(),
+            ChildState::Held {
+                reason: "why".into(),
+            },
+        ),
     ]);
     let status = ChildrenStatus {
         supervisor_pid: 42,

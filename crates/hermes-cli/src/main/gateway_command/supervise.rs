@@ -15,7 +15,10 @@ fn profile_supervisor_for(
     program: fn() -> std::io::Result<PathBuf>,
 ) -> std::io::Result<Option<hermes_gateway::multiplex::Supervisor>> {
     let root = home;
-    if !config.gateway.multiplex_profiles || supervised || hermes_cli::profiles::root_of_home(home) != home {
+    if !config.gateway.multiplex_profiles
+        || supervised
+        || hermes_cli::profiles::root_of_home(home) != home
+    {
         return Ok(None);
     }
     use hermes_gateway::multiplex::{plan_migration, profiles_to_serve, Supervisor};
@@ -34,10 +37,14 @@ fn profile_supervisor_for(
     }
     let args = SUPERVISED_CHILD_ARGS.map(Into::into).to_vec();
     let lock = Arc::new(gateway_lock_holder);
-    let config = hermes_gateway::multiplex::SupervisorConfig::new(root.into(), program()?, args, lock);
+    let config =
+        hermes_gateway::multiplex::SupervisorConfig::new(root.into(), program()?, args, lock);
     let names: Vec<&str> = children.iter().map(|(name, _)| name.as_str()).collect();
     if !names.is_empty() {
-        println!("Serving these profiles from this gateway too: {}", names.join(", "));
+        println!(
+            "Serving these profiles from this gateway too: {}",
+            names.join(", ")
+        );
     }
     Ok(Some(Supervisor::start(config, children, held)))
 }
@@ -51,7 +58,10 @@ fn loose_env_warning(name: &str, home: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(home.join(".env")).ok()?.permissions().mode();
+        let mode = std::fs::metadata(home.join(".env"))
+            .ok()?
+            .permissions()
+            .mode();
         (mode & 0o077 != 0).then(|| {
             format!(
                 "profiles/{name}/.env can be read by other users (mode {:o}); run `chmod 600` on it",
@@ -96,7 +106,10 @@ fn supervisor_is_live(root: &Path, pid: u32) -> bool {
 
 #[cfg(windows)]
 fn supervisor_is_live(root: &Path, pid: u32) -> bool {
-    hermes_desktop_gateway::local::running_pid(root).ok().flatten() == Some(pid)
+    hermes_desktop_gateway::local::running_pid(root)
+        .ok()
+        .flatten()
+        == Some(pid)
 }
 
 /// The live supervisor's status, if `home` is a named profile's that the default profile's
@@ -124,7 +137,10 @@ fn supervised_profile_action(
     use hermes_gateway::multiplex::{park, request_restart, unpark, ChildState};
     let action = action.filter(|a| matches!(*a, "stop" | "start" | "restart" | "status"))?;
     let (name, status) = supervising_gateway(home, live)?;
-    let host = format!("the default profile's gateway (PID {})", status.supervisor_pid);
+    let host = format!(
+        "the default profile's gateway (PID {})",
+        status.supervisor_pid
+    );
     let state = &status.children[&name];
     let result = match action {
         "stop" => park(home).and_then(|()| {
@@ -201,9 +217,19 @@ mod gateway_supervise_tests {
         let root = tmp.path();
         let work = named(root, "work", "A=1\n");
         let missing = || Ok(PathBuf::from("/no/such/program"));
-        assert!(profile_supervisor_for(root, &hosting(false), false, missing).unwrap().is_none());
-        assert!(profile_supervisor_for(root, &hosting(true), true, missing).unwrap().is_none());
-        assert!(profile_supervisor_for(&work, &hosting(true), false, missing).unwrap().is_none());
+        assert!(
+            profile_supervisor_for(root, &hosting(false), false, missing)
+                .unwrap()
+                .is_none()
+        );
+        assert!(profile_supervisor_for(root, &hosting(true), true, missing)
+            .unwrap()
+            .is_none());
+        assert!(
+            profile_supervisor_for(&work, &hosting(true), false, missing)
+                .unwrap()
+                .is_none()
+        );
         assert!(!root.join(hermes_gateway::multiplex::CHILDREN_FILE).exists());
         assert!(profile_supervisor_for(root, &hosting(true), false, no_program).is_err());
     }
@@ -236,12 +262,18 @@ mod gateway_supervise_tests {
         assert!(names.contains(&"clash"), "{names:?}");
         assert_eq!(
             status.children["clash"],
-            ChildState::Held { reason: CREDENTIAL_CLASH.into() }
+            ChildState::Held {
+                reason: CREDENTIAL_CLASH.into()
+            }
         );
         supervisor.stop().await;
         let empty = tempfile::tempdir().unwrap();
         let alone = profile_supervisor_for(empty.path(), &hosting(true), false, missing).unwrap();
-        assert!(alone.expect("supervising nothing").status().children.is_empty());
+        assert!(alone
+            .expect("supervising nothing")
+            .status()
+            .children
+            .is_empty());
     }
 
     /// A root whose live supervisor (PID 1234) serves `work`, in `state`.
@@ -253,13 +285,18 @@ mod gateway_supervise_tests {
             children: [("work".to_string(), state)].into(),
         };
         let json = serde_json::to_string(&status).unwrap();
-        std::fs::write(tmp.path().join(hermes_gateway::multiplex::CHILDREN_FILE), json).unwrap();
+        std::fs::write(
+            tmp.path().join(hermes_gateway::multiplex::CHILDREN_FILE),
+            json,
+        )
+        .unwrap();
         (tmp, work)
     }
 
     fn act(home: &Path, action: &str, live: bool) -> Option<String> {
         let mut out = Vec::new();
-        let done = supervised_profile_action(home, Some(action), |_, pid| live && pid == 1234, &mut out)?;
+        let done =
+            supervised_profile_action(home, Some(action), |_, pid| live && pid == 1234, &mut out)?;
         done.unwrap();
         Some(String::from_utf8(out).unwrap())
     }
@@ -276,12 +313,24 @@ mod gateway_supervise_tests {
 
         assert_eq!(act(&work, "stop", true).unwrap(), format!("Gateway stop: parked 'work'; {host} stops its gateway. `reformed --profile work gateway start` serves it again.\n"));
         assert!(work.join(PARKED_MARKER).exists());
-        assert_eq!(act(&work, "start", true).unwrap(), format!("Gateway start: unparked 'work'; {host} starts its gateway.\n"));
+        assert_eq!(
+            act(&work, "start", true).unwrap(),
+            format!("Gateway start: unparked 'work'; {host} starts its gateway.\n")
+        );
         assert!(!work.join(PARKED_MARKER).exists());
-        assert_eq!(act(&work, "start", true).unwrap(), format!("Gateway start: 'work' is served by {host}: running (PID 9).\n"));
-        assert_eq!(act(&work, "restart", true).unwrap(), format!("Gateway restart: {host} restarts 'work' alone.\n"));
+        assert_eq!(
+            act(&work, "start", true).unwrap(),
+            format!("Gateway start: 'work' is served by {host}: running (PID 9).\n")
+        );
+        assert_eq!(
+            act(&work, "restart", true).unwrap(),
+            format!("Gateway restart: {host} restarts 'work' alone.\n")
+        );
         assert!(work.join(RESTART_MARKER).exists());
-        assert_eq!(act(&work, "status", true).unwrap(), format!("Gateway status: 'work' is served by {host}: running (PID 9).\n"));
+        assert_eq!(
+            act(&work, "status", true).unwrap(),
+            format!("Gateway status: 'work' is served by {host}: running (PID 9).\n")
+        );
 
         std::fs::create_dir(work.join(PARKED_MARKER)).unwrap();
         let mut out = Vec::new();
@@ -331,7 +380,9 @@ mod gateway_supervise_tests {
         std::fs::create_dir_all(pid_path.parent().unwrap()).unwrap();
         std::fs::write(&pid_path, "2147483647\n").unwrap();
         let status = Some("status".to_string());
-        let done = run_gateway(cli, status, None, false, false, false, None, false, false, false, false);
+        let done = run_gateway(
+            cli, status, None, false, false, false, None, false, false, false, false,
+        );
         done.await.unwrap();
     }
 

@@ -24,8 +24,8 @@ pub use child::{
     supervisor_token, CHILD_ENV_ALLOW, SUPERVISOR_TOKEN_VAR,
 };
 pub use control::{
-    park, read_status, request_restart, take_restart_request, unpark, ChildState,
-    ChildrenStatus, CHILDREN_FILE, RESTART_MARKER,
+    park, read_status, request_restart, take_restart_request, unpark, ChildState, ChildrenStatus,
+    CHILDREN_FILE, RESTART_MARKER,
 };
 pub use credentials::{BotCredential, Fingerprints, BOT_CREDENTIALS};
 pub use output::{PlanStatus, NOT_READ};

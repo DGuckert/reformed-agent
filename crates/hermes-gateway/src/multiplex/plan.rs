@@ -132,14 +132,14 @@ fn claim_credentials<'a>(
                     plan.colliding.push(name.to_string());
                 }
                 plan.blockers.push(format!(
-                "profiles '{}' and '{name}' hold the same {} credential ({}). One bot \
+                    "profiles '{}' and '{name}' hold the same {} credential ({}). One bot \
                  answers one gateway: give '{name}' its own bot, or remove {} from the \
                  profile that should not answer",
-                owner.get(),
-                bot.platform,
-                bot.env_key,
-                bot.env_key,
-            ))
+                    owner.get(),
+                    bot.platform,
+                    bot.env_key,
+                    bot.env_key,
+                ))
             }
         }
     }

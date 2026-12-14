@@ -116,9 +116,8 @@ pub fn ready_line(token: &str) -> String {
 
 /// Whether `line` is the readiness line for `token`. Any other output is not.
 pub fn is_ready_line(line: &str, token: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|value| {
-        value["ready"] == true && value["token"].as_str() == Some(token)
-    })
+    serde_json::from_str::<serde_json::Value>(line)
+        .is_ok_and(|value| value["ready"] == true && value["token"].as_str() == Some(token))
 }
 
 /// The token when this process is a supervised child.
