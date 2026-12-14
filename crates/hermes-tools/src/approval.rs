@@ -1000,17 +1000,23 @@ fn strip_quoted_into(
     }
 }
 
-fn is_fork_bomb(command: &str) -> bool {
+fn strip_quoted(command: &str) -> String {
     let mut unquoted = String::with_capacity(command.len());
     strip_quoted_into(&mut command.chars().peekable(), &mut unquoted, None);
-    FORK_BOMB_PATTERN.is_match(&unquoted)
+    unquoted
+}
+
+fn is_fork_bomb(command: &str) -> bool {
+    FORK_BOMB_PATTERN.is_match(&strip_quoted(command))
 }
 
 fn is_disk_format_target(arg: &str) -> bool {
     let stripped = arg.trim_matches(['"', '\'']);
     let bytes = stripped.as_bytes();
     (bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
-        || stripped.len() >= 5 && stripped[..5].eq_ignore_ascii_case("/dev/")
+        || stripped
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/dev/"))
 }
 
 fn is_disk_format_words(words: &[&str]) -> bool {
@@ -1043,7 +1049,7 @@ fn is_disk_format_words(words: &[&str]) -> bool {
 }
 
 fn is_disk_format_command(command: &str) -> bool {
-    if WINDOWS_FORMAT_PATH.is_match(command) {
+    if WINDOWS_FORMAT_PATH.is_match(&strip_quoted(command)) {
         return true;
     }
     pipe_shell::command_lines::command_lines(command).is_ok_and(|read| {
