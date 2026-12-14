@@ -3,7 +3,8 @@ use std::time::Instant;
 use hermes_core::Message;
 
 use super::actions::ParentTurn;
-use super::registry::{children, LiveRun, Retained, State};
+use super::registry::{children, Child, LiveRun, Retained, State};
+use crate::agent_loop::AgentConfig;
 use crate::interrupt::InterruptController;
 use crate::sub_agent_orchestrator::continuation::SubAgentResumeError;
 use crate::sub_agent_orchestrator::{SubAgentOrchestrator, SubAgentRequest};
@@ -38,34 +39,9 @@ impl SubAgentOrchestrator {
             .get_mut(id)
             .filter(|child| child.owner == self.owner)
             .ok_or_else(|| not_continuable(id))?;
-        let retained = match &child.state {
-            State::Running { .. } => {
-                return Err(format!(
-                    "Subagent '{id}' is still running: use action='steer' to send it this \
-                     message."
-                ))
-            }
-            State::Finished { retained: None, .. } => {
-                return Err(format!(
-                    "Subagent '{id}' has no saved transcript to continue from. Spawn a new \
-                     task instead."
-                ))
-            }
-            State::Finished {
-                retained: Some(retained),
-                ..
-            } => retained,
-        };
-        let mut retained = self.narrow_for_continue(id, retained, turn)?;
+        let mut retained =
+            self.narrow_for_continue(id, finished_retained(id, &child.state)?, turn)?;
         retained.messages.push(Message::user(message));
-        let interrupt = InterruptController::new();
-        child.state = State::Running {
-            interrupt: interrupt.clone(),
-            stop_requested: false,
-        };
-        child.task = message.to_string();
-        child.background = background;
-        child.started = Instant::now();
         let req = SubAgentRequest {
             task: message.to_string(),
             context: None,
@@ -77,19 +53,12 @@ impl SubAgentOrchestrator {
             parent_budget_remaining_usd: turn.budget_remaining_usd,
             background,
         };
-        Ok((
-            req,
-            LiveRun {
-                id: id.to_string(),
-                interrupt,
-                retained,
-                finished: false,
-            },
-        ))
+        Ok((req, rerun(child, id, message, background, retained)))
     }
 
     /// What a continued child may use: its own route, tools, depth and spend
-    /// cap, each narrowed to what the parent grants now and never wider.
+    /// cap, each narrowed to what the parent grants now and never wider, on
+    /// the parent's configuration now.
     /// Mirrors [`crate::sub_agent_orchestrator::continuation::revalidate_subagent_resume`] on the
     /// controls a child here has: the parent turn has no execution
     /// authority of its own to intersect, so its tools stand in for it.
@@ -101,6 +70,38 @@ impl SubAgentOrchestrator {
     ) -> Result<Retained, String> {
         let refuse =
             |error: SubAgentResumeError| format!("Could not continue subagent '{id}': {error}");
+        let mut narrowed = retained.clone();
+        narrowed.config = self.config_for_continue(id, retained)?;
+        let budget = &mut narrowed.budget;
+        budget.max_depth = budget.max_depth.min(turn.max_depth.max(1));
+        let parent_cap = turn
+            .budget_remaining_usd
+            .map(|remaining| retained.usage.spend_usd + remaining.max(0.0));
+        budget.max_spend_usd = match (budget.max_spend_usd, parent_cap) {
+            (Some(own), Some(parent)) => Some(own.min(parent)),
+            (own, parent) => own.or(parent),
+        };
+        budget.validate().map_err(refuse)?;
+        narrowed.usage.validate().map_err(refuse)?;
+        budget
+            .check_usage(&narrowed.usage)
+            .map_err(|violation| refuse(violation.into()))?;
+
+        let config = &mut narrowed.config;
+        config.max_cost_usd = budget.max_spend_usd;
+        // The child's own delegation gate reads this, not the budget.
+        config.max_delegate_depth = config.max_delegate_depth.min(budget.max_depth);
+        // A child spawned with a toolset was offered every registered tool.
+        let tools = narrowed
+            .inherited_tools
+            .get_or_insert_with(|| turn.tool_schemas.to_vec());
+        tools.retain(|tool| turn.tool_schemas.iter().any(|now| now.name == tool.name));
+        Ok(narrowed)
+    }
+
+    /// The child configuration this session would build now, refused when
+    /// it would move the child to another model route.
+    fn config_for_continue(&self, id: &str, retained: &Retained) -> Result<AgentConfig, String> {
         let probe = SubAgentRequest {
             model: retained.requested_model.clone(),
             child_depth: retained.usage.depth,
@@ -117,27 +118,46 @@ impl SubAgentOrchestrator {
                  task instead."
             ));
         }
+        Ok(now)
+    }
+}
 
-        let mut narrowed = retained.clone();
-        let budget = &mut narrowed.budget;
-        budget.max_depth = budget.max_depth.min(turn.max_depth.max(1));
-        let parent_cap = turn
-            .budget_remaining_usd
-            .map(|remaining| retained.usage.spend_usd + remaining.max(0.0));
-        budget.max_spend_usd = match (budget.max_spend_usd, parent_cap) {
-            (Some(own), Some(parent)) => Some(own.min(parent)),
-            (own, parent) => own.or(parent),
-        };
-        budget.validate().map_err(refuse)?;
-        narrowed.usage.validate().map_err(refuse)?;
-        budget
-            .check_usage(&narrowed.usage)
-            .map_err(|violation| refuse(violation.into()))?;
+/// The conversation a finished child kept, or why it cannot be continued.
+fn finished_retained<'a>(id: &str, state: &'a State) -> Result<&'a Retained, String> {
+    match state {
+        State::Running { .. } => Err(format!(
+            "Subagent '{id}' is still running: use action='steer' to send it this message."
+        )),
+        State::Finished { retained: None, .. } => Err(format!(
+            "Subagent '{id}' has no saved transcript to continue from. Spawn a new task instead."
+        )),
+        State::Finished {
+            retained: Some(retained),
+            ..
+        } => Ok(retained),
+    }
+}
 
-        narrowed.config.max_cost_usd = budget.max_spend_usd;
-        if let Some(tools) = narrowed.inherited_tools.as_mut() {
-            tools.retain(|tool| turn.tool_schemas.iter().any(|now| now.name == tool.name));
-        }
-        Ok(narrowed)
+/// Mark `child` running again for `message` and start its run.
+fn rerun(
+    child: &mut Child,
+    id: &str,
+    message: &str,
+    background: bool,
+    retained: Retained,
+) -> LiveRun {
+    let interrupt = InterruptController::new();
+    child.state = State::Running {
+        interrupt: interrupt.clone(),
+        stop_requested: false,
+    };
+    child.task = message.to_string();
+    child.background = background;
+    child.started = Instant::now();
+    LiveRun {
+        id: id.to_string(),
+        interrupt,
+        retained,
+        finished: false,
     }
 }

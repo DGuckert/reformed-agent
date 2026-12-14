@@ -1084,46 +1084,41 @@ impl AgentLoop {
             .unwrap_or_else(|| normalize_delegate_depth(self.config.max_delegate_depth))
     }
 
-    /// Cap concurrent delegate_task calls based on config.
+    /// Cap the `delegate_task` calls that start a child run: none while
+    /// delegation spawning is paused, otherwise `max_concurrent_delegates`.
+    /// With an orchestrator, `list`, `steer` and `stop` act on children
+    /// already running and always pass (see
+    /// [`crate::sub_agent_orchestrator::live_control::starts_run`]).
     fn cap_delegates(&self, tool_calls: &mut Vec<ToolCall>) {
-        if delegation_spawning_paused() {
-            let delegate_count = tool_calls
-                .iter()
-                .filter(|tc| tc.function.name == "delegate_task")
-                .count();
-            if delegate_count > 0 {
-                tracing::warn!(
-                    "Dropping {} delegate_task call(s): delegation spawning is paused",
-                    delegate_count
-                );
-                tool_calls.retain(|tc| tc.function.name != "delegate_task");
+        let paused = delegation_spawning_paused();
+        let limit = if paused {
+            0
+        } else {
+            self.config.max_concurrent_delegates
+        };
+        let unmanaged = self.sub_agent_orchestrator.is_none();
+        let mut started = 0u32;
+        tool_calls.retain(|tc| {
+            let starts_run = tc.function.name == "delegate_task"
+                && (unmanaged
+                    || crate::sub_agent_orchestrator::live_control::starts_run(
+                        &tc.function.arguments,
+                    ));
+            if !starts_run {
+                return true;
             }
-            return;
-        }
-        let delegate_count = tool_calls
-            .iter()
-            .filter(|tc| tc.function.name == "delegate_task")
-            .count() as u32;
-        if delegate_count > self.config.max_concurrent_delegates {
-            tracing::warn!(
-                "Capping delegate_task calls from {} to {}",
-                delegate_count,
-                self.config.max_concurrent_delegates
-            );
-            let mut kept_delegates = 0u32;
-            tool_calls.retain(|tc| {
-                if tc.function.name == "delegate_task" {
-                    if kept_delegates < self.config.max_concurrent_delegates {
-                        kept_delegates += 1;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                }
-            });
-        }
+            started += 1;
+            if started > limit {
+                tracing::warn!(
+                    paused,
+                    limit,
+                    "Dropping delegate_task call {}: it would start a child run beyond the limit",
+                    tc.id
+                );
+                return false;
+            }
+            true
+        });
     }
 
     fn emit_background_review_metrics(&self, turn: u32, ctx: &ContextManager) {

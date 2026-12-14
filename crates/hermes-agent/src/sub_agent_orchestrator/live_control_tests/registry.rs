@@ -177,3 +177,48 @@ fn a_spawn_budget_has_a_floor_of_one_for_time_concurrency_and_depth() {
     assert!(run.retained.inherited_tools.is_none());
     assert_eq!(run.retained.toolset.as_deref(), Some("core"));
 }
+
+#[test]
+fn eviction_drops_the_oldest_finished_children_of_one_owner_or_of_all() {
+    let child = |owner: &str, order: Option<u64>| Child {
+        owner: owner.into(),
+        task: String::new(),
+        model: None,
+        background: false,
+        started: std::time::Instant::now(),
+        state: match order {
+            Some(order) => State::Finished {
+                order,
+                retained: None,
+            },
+            None => State::Running {
+                interrupt: InterruptController::new(),
+                stop_requested: false,
+            },
+        },
+    };
+    let mut map: std::collections::HashMap<String, Child> = [
+        ("a-old", child("a", Some(1))),
+        ("b-old", child("b", Some(2))),
+        ("a-new", child("a", Some(3))),
+        ("b-new", child("b", Some(4))),
+        ("a-running", child("a", None)),
+    ]
+    .into_iter()
+    .map(|(id, child)| (id.to_string(), child))
+    .collect();
+    let ids = |map: &std::collections::HashMap<String, Child>| {
+        let mut ids: Vec<String> = map.keys().cloned().collect();
+        ids.sort();
+        ids
+    };
+    evict_oldest(&mut map, 2, Some("a"));
+    assert_eq!(ids(&map), ["a-new", "a-old", "a-running", "b-new", "b-old"]);
+    evict_oldest(&mut map, 1, Some("a"));
+    assert_eq!(ids(&map), ["a-new", "a-running", "b-new", "b-old"]);
+    // Across owners the oldest goes first, whoever owns it; running stay.
+    evict_oldest(&mut map, 2, None);
+    assert_eq!(ids(&map), ["a-new", "a-running", "b-new"]);
+    evict_oldest(&mut map, 0, None);
+    assert_eq!(ids(&map), ["a-running"]);
+}

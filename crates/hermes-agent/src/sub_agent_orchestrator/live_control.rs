@@ -21,7 +21,7 @@ mod registry;
 mod resume;
 mod schema;
 
-pub(crate) use actions::ParentTurn;
+pub(crate) use actions::{starts_run, ParentTurn};
 pub(super) use registry::LiveRun;
 pub(crate) use schema::fit_delegate_schema;
 

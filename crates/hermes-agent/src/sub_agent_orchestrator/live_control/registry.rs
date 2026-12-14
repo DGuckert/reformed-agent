@@ -16,6 +16,10 @@ use crate::sub_agent_orchestrator::{
 
 /// Finished children each owner keeps for `continue`; the oldest goes first.
 pub(super) const FINISHED_KEPT_PER_OWNER: usize = 64;
+/// Finished children kept across all owners, so a long process that serves
+/// many sessions holds a bounded registry; the oldest goes first, whoever
+/// owns it.
+pub(super) const FINISHED_KEPT: usize = 256;
 
 static CHILDREN: LazyLock<Mutex<HashMap<String, Child>>> = LazyLock::new(Mutex::default);
 static FINISH_ORDER: AtomicU64 = AtomicU64::new(0);
@@ -59,6 +63,36 @@ pub(in crate::sub_agent_orchestrator) struct Retained {
     pub(in crate::sub_agent_orchestrator) usage: SubAgentBudgetUsage,
 }
 
+impl Retained {
+    /// What a new child's first run is given.
+    fn for_spawn(orch: &SubAgentOrchestrator, req: &SubAgentRequest, id: &str) -> Self {
+        let config = orch.build_child_config(req, id);
+        let budget = SubAgentExecutionBudget {
+            iteration_policy: IterationPolicy::Unlimited,
+            // Each run keeps the orchestrator's per-run timeout, as a spawn
+            // does; time spent finished is not execution.
+            max_wall_clock_secs: orch.cfg.timeout.as_secs().max(1),
+            max_total_tokens: None,
+            max_spend_usd: config.max_cost_usd,
+            max_concurrency: config.max_concurrent_delegates.max(1) as usize,
+            max_depth: req.max_depth.max(1),
+        };
+        Self {
+            messages: initial_messages(&req.task, req.context.as_deref()),
+            inherited_tools: (req.toolset.is_none() && !req.inherited_tool_schemas.is_empty())
+                .then(|| req.inherited_tool_schemas.clone()),
+            requested_model: req.model.clone(),
+            toolset: req.toolset.clone(),
+            usage: SubAgentBudgetUsage {
+                depth: req.child_depth,
+                ..SubAgentBudgetUsage::default()
+            },
+            config,
+            budget,
+        }
+    }
+}
+
 /// One run of a registered child. Dropped without [`Self::finish`] (the
 /// run was abandoned), the child is recorded as finished with nothing to
 /// continue.
@@ -76,30 +110,7 @@ impl LiveRun {
         req: &SubAgentRequest,
         id: &str,
     ) -> Self {
-        let config = orch.build_child_config(req, id);
-        let budget = SubAgentExecutionBudget {
-            iteration_policy: IterationPolicy::Unlimited,
-            // Each run keeps the orchestrator's per-run timeout, as a spawn
-            // does; time spent finished is not execution.
-            max_wall_clock_secs: orch.cfg.timeout.as_secs().max(1),
-            max_total_tokens: None,
-            max_spend_usd: config.max_cost_usd,
-            max_concurrency: config.max_concurrent_delegates.max(1) as usize,
-            max_depth: req.max_depth.max(1),
-        };
-        let retained = Retained {
-            messages: initial_messages(&req.task, req.context.as_deref()),
-            inherited_tools: (req.toolset.is_none() && !req.inherited_tool_schemas.is_empty())
-                .then(|| req.inherited_tool_schemas.clone()),
-            requested_model: req.model.clone(),
-            toolset: req.toolset.clone(),
-            usage: SubAgentBudgetUsage {
-                depth: req.child_depth,
-                ..SubAgentBudgetUsage::default()
-            },
-            config,
-            budget,
-        };
+        let retained = Retained::for_spawn(orch, req, id);
         let interrupt = InterruptController::new();
         children().insert(
             id.to_string(),
@@ -193,17 +204,27 @@ fn mark_finished(id: &str, retained: Option<Box<Retained>>) {
         retained,
     };
     let owner = child.owner.clone();
+    evict_oldest(&mut children, FINISHED_KEPT_PER_OWNER, Some(owner.as_str()));
+    evict_oldest(&mut children, FINISHED_KEPT, None);
+}
+
+/// Remove the oldest finished children beyond `keep`: `owner`'s, or with
+/// `None` everyone's. Running children stay.
+pub(super) fn evict_oldest(
+    children: &mut HashMap<String, Child>,
+    keep: usize,
+    owner: Option<&str>,
+) {
     let mut finished: Vec<(u64, String)> = children
         .iter()
+        .filter(|(_, child)| owner.is_none_or(|owner| child.owner == owner))
         .filter_map(|(id, child)| match child.state {
-            State::Finished { order, .. } if child.owner == owner => Some((order, id.clone())),
-            _ => None,
+            State::Finished { order, .. } => Some((order, id.clone())),
+            State::Running { .. } => None,
         })
         .collect();
-    if finished.len() > FINISHED_KEPT_PER_OWNER {
-        finished.sort_unstable();
-        for (_, id) in &finished[..finished.len() - FINISHED_KEPT_PER_OWNER] {
-            children.remove(id);
-        }
+    finished.sort_unstable();
+    for (_, id) in &finished[..finished.len().saturating_sub(keep)] {
+        children.remove(id);
     }
 }

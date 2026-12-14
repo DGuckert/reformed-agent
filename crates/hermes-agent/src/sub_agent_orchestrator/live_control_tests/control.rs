@@ -104,34 +104,50 @@ async fn steer_stop_and_continue_refuse_unknown_foreign_and_incomplete_requests(
     gate.reached().await;
 
     for unknown in ["subagent-unknown", id.as_str()] {
-        assert_eq!(
-            act(
-                &other.orch,
-                json!({"action": "steer", "subagent_id": unknown, "message": "m"})
-            )
-            .await,
-            Err(no_live_text(unknown))
-        );
-        assert_eq!(
-            act(
-                &other.orch,
-                json!({"action": "stop", "subagent_id": unknown})
-            )
-            .await,
-            Err(no_live_text(unknown))
-        );
-        assert_eq!(
-            act(
-                &other.orch,
-                json!({"action": "continue", "subagent_id": unknown, "message": "m"})
-            )
-            .await,
-            Err(not_continuable_text(unknown))
-        );
+        assert_foreign_refused(&other.orch, unknown).await;
     }
+    assert_incomplete_refused(&mine.orch, &id).await;
+
+    // The other parent's requests left the child alone.
+    gate.open();
+    let done = completion(&mut mine).await;
+    assert!(done.contains("Status: completed"));
+    assert!(done.contains("Result:\nmine"));
+    let (messages, _) = provider.seen(0);
+    assert!(!messages
+        .iter()
+        .any(|m| m.content.as_deref().unwrap_or("").contains("\nm\n")));
+}
+
+/// Steer, stop and continue on an id this parent does not own.
+async fn assert_foreign_refused(orch: &Arc<SubAgentOrchestrator>, unknown: &str) {
+    assert_eq!(
+        act(
+            orch,
+            json!({"action": "steer", "subagent_id": unknown, "message": "m"})
+        )
+        .await,
+        Err(no_live_text(unknown))
+    );
+    assert_eq!(
+        act(orch, json!({"action": "stop", "subagent_id": unknown})).await,
+        Err(no_live_text(unknown))
+    );
+    assert_eq!(
+        act(
+            orch,
+            json!({"action": "continue", "subagent_id": unknown, "message": "m"})
+        )
+        .await,
+        Err(not_continuable_text(unknown))
+    );
+}
+
+/// Steer, stop and continue of a running child, missing what each needs.
+async fn assert_incomplete_refused(orch: &Arc<SubAgentOrchestrator>, id: &str) {
     for action in ["steer", "stop"] {
         assert_eq!(
-            act(&mine.orch, json!({"action": action, "subagent_id": "  "})).await,
+            act(orch, json!({"action": action, "subagent_id": "  "})).await,
             Err(format!(
                 "action='{action}' requires subagent_id (from the spawn dispatch response or \
                  action='list')."
@@ -140,7 +156,7 @@ async fn steer_stop_and_continue_refuse_unknown_foreign_and_incomplete_requests(
     }
     assert_eq!(
         act(
-            &mine.orch,
+            orch,
             json!({"action": "steer", "subagent_id": id, "message": " "})
         )
         .await,
@@ -155,11 +171,11 @@ async fn steer_stop_and_continue_refuse_unknown_foreign_and_incomplete_requests(
         json!({"action": "continue", "subagent_id": id}),
         json!({"action": "continue", "message": "go on"}),
     ] {
-        assert_eq!(act(&mine.orch, args).await, Err(continue_usage.into()));
+        assert_eq!(act(orch, args).await, Err(continue_usage.into()));
     }
     assert_eq!(
         act(
-            &mine.orch,
+            orch,
             json!({"action": "continue", "subagent_id": id, "message": "go on"})
         )
         .await,
@@ -167,16 +183,6 @@ async fn steer_stop_and_continue_refuse_unknown_foreign_and_incomplete_requests(
             "Subagent '{id}' is still running: use action='steer' to send it this message."
         ))
     );
-
-    // The other parent's requests left the child alone.
-    gate.open();
-    let done = completion(&mut mine).await;
-    assert!(done.contains("Status: completed"));
-    assert!(done.contains("Result:\nmine"));
-    let (messages, _) = provider.seen(0);
-    assert!(!messages
-        .iter()
-        .any(|m| m.content.as_deref().unwrap_or("").contains("\nm\n")));
 }
 
 #[tokio::test]
@@ -211,7 +217,11 @@ async fn steer_reaches_the_child_after_its_tool_call_as_a_user_message() {
         .as_deref()
         .unwrap_or("")
         .contains("prefer the smaller fix")));
-    let (second, _) = provider.seen(1);
+    assert_steer_follows_the_tool_result(&provider.seen(1).0);
+}
+
+/// The steer arrives appended to the tool result, not as a user message.
+fn assert_steer_follows_the_tool_result(second: &[Message]) {
     let tool = second
         .iter()
         .find(|m| m.role == MessageRole::Tool)
@@ -294,12 +304,26 @@ async fn stop_returns_the_partial_result_and_frees_the_child_but_not_the_parent(
     assert_eq!(stop["action"], "stop");
     assert_eq!(stop["subagent_id"], id.as_str());
     assert_eq!(stop["status"], "interrupt_requested");
-    let list = parse(&act(&fx.orch, json!({"action": "list"})).await.unwrap());
+    assert!(stop.get("missed_steer").is_none());
+    assert_stopping(&fx.orch, &id).await;
+
+    gate.open();
+    let done = completion(&mut fx).await;
+    assert!(done.contains("Status: stopped"), "{done}");
+    assert!(done.contains("Result:\npartial findings"), "{done}");
+    assert!(!fx.orch.cfg.parent_interrupt.is_interrupted());
+    assert_eq!(provider.call_count(), 1);
+    assert_stopped_and_free(&fx, &id).await;
+}
+
+/// A child asked to stop lists as stopping and refuses steering.
+async fn assert_stopping(orch: &Arc<SubAgentOrchestrator>, id: &str) {
+    let list = parse(&act(orch, json!({"action": "list"})).await.unwrap());
     assert_eq!(list["subagents"][0]["status"], "stopping");
     assert_eq!(list["subagents"][0]["accepting_steer"], false);
     assert_eq!(
         act(
-            &fx.orch,
+            orch,
             json!({"action": "steer", "subagent_id": id, "message": "keep going"})
         )
         .await,
@@ -309,13 +333,11 @@ async fn stop_returns_the_partial_result_and_frees_the_child_but_not_the_parent(
              action='continue' with this subagent_id gives it a follow-up."
         ))
     );
+}
 
-    gate.open();
-    let done = completion(&mut fx).await;
-    assert!(done.contains("Status: stopped"), "{done}");
-    assert!(done.contains("Result:\npartial findings"), "{done}");
-    assert!(!fx.orch.cfg.parent_interrupt.is_interrupted());
-    assert_eq!(provider.call_count(), 1);
+/// A stopped child kept its partial result, is no longer live, and can be
+/// continued.
+async fn assert_stopped_and_free(fx: &Fixture, id: &str) {
     let lineage: SubAgentLineage = serde_json::from_slice(
         &std::fs::read(fx.home.path().join("subagents").join(format!("{id}.json"))).unwrap(),
     )
@@ -330,7 +352,7 @@ async fn stop_returns_the_partial_result_and_frees_the_child_but_not_the_parent(
     );
     assert_eq!(
         act(&fx.orch, json!({"action": "stop", "subagent_id": id})).await,
-        Err(no_live_text(&id))
+        Err(no_live_text(id))
     );
     let resumed = parse(
         &act(
@@ -342,6 +364,35 @@ async fn stop_returns_the_partial_result_and_frees_the_child_but_not_the_parent(
     );
     assert_eq!(resumed["status"], "completed");
     assert_eq!(resumed["result"], "resumed answer");
+}
+
+#[tokio::test]
+async fn stop_hands_back_a_steer_the_child_had_not_read() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let provider = Script::new(move |_| held.hold(probe_call("partial findings")));
+    let mut fx = fixture(None, "m", provider, probe_registry(|| "probed".into()));
+    let (id, _) = spawn(&fx.orch, request("long survey", true)).await;
+    gate.reached().await;
+    act(
+        &fx.orch,
+        json!({"action": "steer", "subagent_id": id, "message": "cite sources"}),
+    )
+    .await
+    .unwrap();
+    let stop = parse(
+        &act(&fx.orch, json!({"action": "stop", "subagent_id": id}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(stop["status"], "interrupt_requested");
+    assert_eq!(stop["missed_steer"], "cite sources");
+
+    gate.open();
+    let done = completion(&mut fx).await;
+    assert!(done.contains("Status: stopped"), "{done}");
+    // Handed back once, by the stop.
+    assert!(!done.contains("Steer it never received"), "{done}");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use hermes_core::ToolSchema;
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub(super) const DELEGATE_TASK: &str = "delegate_task";
 
@@ -23,7 +23,21 @@ pub(crate) fn fit_delegate_schema(schemas: &mut [ToolSchema], live: bool) {
         if properties.contains_key("action") {
             return;
         }
-        properties.insert(
+        properties.extend(live_parameters());
+        parameters.required = None;
+    } else if properties.shift_remove("action").is_some() {
+        properties.shift_remove("subagent_id");
+        properties.shift_remove("message");
+        if properties.contains_key("task") {
+            parameters.required = Some(vec!["task".into()]);
+        }
+    }
+}
+
+/// `action`, `subagent_id` and `message`, described for the model.
+fn live_parameters() -> [(String, Value); 3] {
+    [
+        (
             "action".into(),
             json!({
                 "type": "string",
@@ -37,16 +51,16 @@ pub(crate) fn fit_delegate_schema(schemas: &mut [ToolSchema], live: bool) {
                     (honouring 'background'). The other control actions return immediately. \
                     'task' is needed only when spawning.",
             }),
-        );
-        properties.insert(
+        ),
+        (
             "subagent_id".into(),
             json!({
                 "type": "string",
                 "description": "Required for action='steer'/'stop'/'continue' (the \
                     sub_agent_id from the spawn response or action='list').",
             }),
-        );
-        properties.insert(
+        ),
+        (
             "message".into(),
             json!({
                 "type": "string",
@@ -54,13 +68,6 @@ pub(crate) fn fit_delegate_schema(schemas: &mut [ToolSchema], live: bool) {
                     to the child as a user message after its current tool calls. Be directive \
                     and specific. For 'continue': the child's next instruction.",
             }),
-        );
-        parameters.required = None;
-    } else if properties.shift_remove("action").is_some() {
-        properties.shift_remove("subagent_id");
-        properties.shift_remove("message");
-        if properties.contains_key("task") {
-            parameters.required = Some(vec!["task".into()]);
-        }
-    }
+        ),
+    ]
 }

@@ -24,6 +24,24 @@ fn no_live(id: &str) -> String {
     )
 }
 
+/// `delegate_task`'s `action`, trimmed and lower-cased; empty when absent.
+fn action_of(args: &Value) -> String {
+    args.get("action")
+        .and_then(Value::as_str)
+        .map(|action| action.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Whether a `delegate_task` call with these arguments starts a child run (a
+/// spawn or a `continue`), which the delegation pause and concurrency cap
+/// limit. The other actions act on children already running. Arguments that
+/// do not parse count as a spawn.
+pub(crate) fn starts_run(arguments: &str) -> bool {
+    serde_json::from_str::<Value>(arguments)
+        .ok()
+        .is_none_or(|args| matches!(action_of(&args).as_str(), "" | "spawn" | "continue"))
+}
+
 fn text_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -40,11 +58,7 @@ impl SubAgentOrchestrator {
         args: &Value,
         turn: ParentTurn<'_>,
     ) -> Option<BoxSendFuture<Result<String, String>>> {
-        let action = args
-            .get("action")
-            .and_then(Value::as_str)
-            .map(|action| action.trim().to_ascii_lowercase())
-            .unwrap_or_default();
+        let action = action_of(args);
         let id = text_arg(args, "subagent_id");
         let message = text_arg(args, "message");
         let result = match action.as_str() {
@@ -155,7 +169,7 @@ impl SubAgentOrchestrator {
     fn stop_child(&self, id: Option<&str>) -> Result<String, String> {
         let id = id.ok_or_else(|| missing_id("stop"))?;
         let mut children = children();
-        match children.get_mut(id) {
+        let missed = match children.get_mut(id) {
             Some(Child {
                 owner,
                 state:
@@ -166,18 +180,25 @@ impl SubAgentOrchestrator {
                 ..
             }) if *owner == self.owner => {
                 *stop_requested = true;
+                // A stop drops a steer the child has not read: hand it back.
+                let missed = interrupt.take_leftover_steer();
                 interrupt.interrupt(Some("stopped by the parent agent".to_string()));
+                missed
             }
             _ => return Err(no_live(id)),
-        }
-        Ok(json!({
+        };
+        let mut out = json!({
             "action": "stop",
             "subagent_id": id,
             "status": "interrupt_requested",
             "note": "The subagent stops at its next turn boundary. Its partial result still \
-                     returns as its completion message; do not wait or poll.",
-        })
-        .to_string())
+                     returns as its completion message; do not wait or poll. missed_steer, \
+                     when present, is steering text it never read.",
+        });
+        if let Some(text) = missed {
+            out["missed_steer"] = json!(text);
+        }
+        Ok(out.to_string())
     }
 }
 

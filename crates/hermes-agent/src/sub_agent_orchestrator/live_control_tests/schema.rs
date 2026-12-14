@@ -50,7 +50,15 @@ fn live_control_parameters_are_offered_only_with_an_orchestrator() {
     let mut untouched = base.clone();
     fit_delegate_schema(&mut untouched, false);
     assert_eq!(untouched, base);
+}
 
+#[test]
+fn fitting_leaves_other_and_opaque_schemas_alone() {
+    let base = vec![ToolSchema::new(
+        "read_file",
+        "Read",
+        JsonSchema::new("object"),
+    )];
     // A schema without `task` keeps its own `required` when stripped.
     let mut bare = vec![ToolSchema::new(
         DELEGATE_TASK,
@@ -66,9 +74,9 @@ fn live_control_parameters_are_offered_only_with_an_orchestrator() {
     assert_eq!(bare[0].parameters.required, None);
 
     // No delegate_task, or one with no properties: nothing to fit.
-    let mut others = vec![base[0].clone()];
+    let mut others = base.clone();
     fit_delegate_schema(&mut others, true);
-    assert_eq!(others, vec![base[0].clone()]);
+    assert_eq!(others, base);
     let mut opaque = vec![ToolSchema::new(
         DELEGATE_TASK,
         "Delegate",

@@ -1,4 +1,6 @@
-use super::registry::{children, run_spend_usd, Retained, State, FINISHED_KEPT_PER_OWNER};
+use super::registry::{
+    children, evict_oldest, run_spend_usd, Child, Retained, State, FINISHED_KEPT_PER_OWNER,
+};
 use super::schema::DELEGATE_TASK;
 use super::{fit_delegate_schema, LiveRun, ParentTurn};
 use crate::agent_loop::{AgentConfig, ToolRegistry};
@@ -130,6 +132,15 @@ fn probe_call(content: &'static str) -> Message {
     )
 }
 
+/// The user and assistant turns of what a model call was sent.
+fn conversation(messages: &[Message]) -> Vec<(MessageRole, String)> {
+    messages
+        .iter()
+        .filter(|m| m.role != MessageRole::System)
+        .map(|m| (m.role, m.content.clone().unwrap_or_default()))
+        .collect()
+}
+
 /// Holds a model call until the test releases it, telling the test it is
 /// waiting.
 #[derive(Clone)]
@@ -199,18 +210,29 @@ fn timed_fixture(
     registry: ToolRegistry,
     timeout: Duration,
 ) -> Fixture {
+    let parent_config = AgentConfig {
+        max_turns: 2,
+        model: model.into(),
+        max_concurrent_delegates: 3,
+        ..AgentConfig::default()
+    };
+    configured_fixture(session, parent_config, provider, registry, timeout)
+}
+
+fn configured_fixture(
+    session: Option<&str>,
+    parent_config: AgentConfig,
+    provider: Arc<dyn LlmProvider>,
+    registry: ToolRegistry,
+    timeout: Duration,
+) -> Fixture {
     let session = session
         .map(str::to_string)
         .unwrap_or_else(|| format!("live-{}", uuid::Uuid::new_v4()));
     let home = tempfile::tempdir().unwrap();
     let (completed, completions) = mpsc::unbounded_channel();
     let orch = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
-        parent_config: AgentConfig {
-            max_turns: 2,
-            model: model.into(),
-            max_concurrent_delegates: 3,
-            ..AgentConfig::default()
-        },
+        parent_config,
         tool_registry: Arc::new(registry),
         llm_provider: provider,
         parent_credential_pool: None,

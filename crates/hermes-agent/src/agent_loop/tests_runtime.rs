@@ -1,4 +1,3 @@
-
 #[test]
 fn test_route_learning_decay_and_ttl() {
     let now_ms = now_unix_ms();
@@ -30,6 +29,7 @@ fn test_route_learning_decay_and_ttl() {
 
 include!("tests/runtime_smart_routing.rs");
 include!("tests/tool_execution_contract.rs");
+include!("tests/delegate_caps.rs");
 
 use std::sync::atomic::AtomicU64;
 
