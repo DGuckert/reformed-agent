@@ -96,6 +96,9 @@ Some code in Reformed Agent is adapted from hermes-rust
 (https://github.com/DonMikone/hermes-rust), another Rust port of Hermes Agent,
 at commit 270bb913. Adapted code:
 - crates/hermes-config/src/i18n.rs: is_language_id
+- crates/hermes-tools/src/tools/doc_extract.rs: clean_stream, human_size,
+  base64_bytes, output_text, rich_output, notebook, cell_outputs,
+  column_index, Cell::text and XHTML_BLOCKS
 
 hermes-rust is released under the MIT License. Its notice, as published in that
 repository:
