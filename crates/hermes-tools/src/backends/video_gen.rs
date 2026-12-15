@@ -583,7 +583,7 @@ impl VideoGenerateBackend for FalVideoGenBackend {
             return Err(ToolError::InvalidParams("prompt is required.".into()));
         }
 
-        let family = resolve_family(request.model.as_deref());
+        let family = resolve_family(request.model.as_deref())?;
         let image_url = request
             .image_url
             .as_deref()
@@ -931,25 +931,91 @@ fn clamp_duration(spec: Option<DurationSpec>, duration: Option<u32>) -> Option<u
     }
 }
 
-fn resolve_family(explicit: Option<&str>) -> &'static FalVideoFamily {
-    let candidates = explicit
-        .into_iter()
-        .map(ToOwned::to_owned)
-        .chain(std::env::var("FAL_VIDEO_MODEL").ok())
-        .chain(configured_video_model_candidates());
-    for candidate in candidates {
-        if let Some(family) = family_by_id(candidate.trim()) {
-            return family;
+const FAL_MODALITY_LEAVES: &[&str] = &["text-to-video", "image-to-video"];
+
+fn known_fal_family_ids() -> String {
+    FAL_VIDEO_FAMILIES
+        .iter()
+        .map(|family| family.id)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn unique_family_match(
+    mut matches: impl Iterator<Item = &'static FalVideoFamily>,
+) -> Option<&'static FalVideoFamily> {
+    let first = matches.next()?;
+    matches.all(|family| family.id == first.id).then_some(first)
+}
+
+fn family_endpoints(family: &'static FalVideoFamily) -> [&'static str; 2] {
+    [family.text_endpoint, family.image_endpoint]
+}
+
+fn normalize_fal_family(candidate: &str) -> Option<&'static FalVideoFamily> {
+    let key = candidate.trim().trim_end_matches('/');
+    if key.is_empty() {
+        return None;
+    }
+    if let Some(family) = family_by_id(key) {
+        return Some(family);
+    }
+    if let Some(family) = unique_family_match(
+        FAL_VIDEO_FAMILIES
+            .iter()
+            .filter(|f| family_endpoints(f).contains(&key)),
+    ) {
+        return Some(family);
+    }
+    if let Some((vendor, bare)) = key.split_once('/') {
+        if let Some(family) = unique_family_match(FAL_VIDEO_FAMILIES.iter().filter(|f| {
+            f.id == bare
+                && family_endpoints(f)
+                    .iter()
+                    .any(|ep| ep.split_once('/').is_some_and(|(v, _)| v == vendor))
+        })) {
+            return Some(family);
         }
     }
-    family_by_id(DEFAULT_FAL_VIDEO_MODEL).expect("default FAL video family exists")
+    unique_family_match(FAL_VIDEO_FAMILIES.iter().filter(|f| {
+        family_endpoints(f).iter().any(|ep| {
+            ep.strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|tail| {
+                    let leaf = tail.split('/').next().unwrap_or_default();
+                    FAL_MODALITY_LEAVES.contains(&leaf)
+                })
+        })
+    }))
+}
+
+fn selected_fal_family_choice(explicit: Option<&str>) -> Option<(String, &'static str)> {
+    if let Some(model) = explicit.map(str::trim).filter(|m| !m.is_empty()) {
+        return Some((model.to_string(), "model parameter"));
+    }
+    if let Some(model) = env_string("FAL_VIDEO_MODEL") {
+        return Some((model, "FAL_VIDEO_MODEL"));
+    }
+    configured_video_model_candidates().into_iter().next()
+}
+
+fn resolve_family(explicit: Option<&str>) -> Result<&'static FalVideoFamily, ToolError> {
+    let Some((choice, source)) = selected_fal_family_choice(explicit) else {
+        return Ok(family_by_id(DEFAULT_FAL_VIDEO_MODEL).expect("default FAL video family exists"));
+    };
+    normalize_fal_family(&choice).ok_or_else(|| {
+        ToolError::InvalidParams(format!(
+            "Unknown FAL video model '{choice}' (from {source}). Supported models: {}.",
+            known_fal_family_ids()
+        ))
+    })
 }
 
 fn family_by_id(id: &str) -> Option<&'static FalVideoFamily> {
     FAL_VIDEO_FAMILIES.iter().find(|family| family.id == id)
 }
 
-fn configured_video_model_candidates() -> Vec<String> {
+fn configured_video_model_candidates() -> Vec<(String, &'static str)> {
     let mut out = Vec::new();
     for path in [
         hermes_config::cli_config_path(),
@@ -985,7 +1051,7 @@ fn configured_video_provider_candidates() -> Vec<String> {
     out
 }
 
-fn collect_video_model_candidates(path: &Path, out: &mut Vec<String>) {
+fn collect_video_model_candidates(path: &Path, out: &mut Vec<(String, &'static str)>) {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return;
     };
@@ -999,11 +1065,18 @@ fn collect_video_model_candidates(path: &Path, out: &mut Vec<String>) {
         .get("fal")
         .and_then(|fal| fal.get("model"))
         .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
     {
-        out.push(model.to_string());
+        out.push((model.to_string(), "video_gen.fal.model"));
     }
-    if let Some(model) = video_gen.get("model").and_then(serde_yaml::Value::as_str) {
-        out.push(model.to_string());
+    if let Some(model) = video_gen
+        .get("model")
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        out.push((model.to_string(), "video_gen.model"));
     }
 }
 

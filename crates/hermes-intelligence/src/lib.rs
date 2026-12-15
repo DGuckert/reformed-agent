@@ -9,6 +9,7 @@ pub mod anthropic_adapter;
 pub mod auxiliary;
 pub mod context_engine;
 pub mod credential_pool;
+pub mod credential_pool_bound_refresh;
 pub mod error_classifier;
 pub mod future_kernel;
 pub mod insights;
@@ -59,6 +60,10 @@ pub use context_engine::{
     ContextEngine, ContextError, DefaultContextEngine, ImportanceBasedEngine,
 };
 pub use credential_pool::{CredentialPool, PoolManager, PoolStrategy, PooledCredential};
+pub use credential_pool_bound_refresh::{
+    entry_needs_refresh, is_benched, refresh_bound_entry, BoundRefreshOutcome, BoundRefreshStore,
+    RefreshedTokens, STATUS_DEAD,
+};
 pub use model_metadata::{
     build_model_switch_preflight_warning, estimate_messages_tokens_rough,
     estimate_request_tokens_rough, estimate_tokens_rough, get_model_context_length, get_model_info,

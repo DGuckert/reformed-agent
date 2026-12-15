@@ -204,6 +204,35 @@ impl CredentialPool {
         &self.entries
     }
 
+    /// Look up an entry by credential ID.
+    pub fn entry(&self, credential_id: &str) -> Option<&PooledCredential> {
+        self.entries.iter().find(|e| e.id == credential_id)
+    }
+
+    /// Remove an entry by credential ID, clearing any active selection or lease.
+    pub fn remove_by_id(&mut self, credential_id: &str) -> Option<PooledCredential> {
+        let pos = self.entries.iter().position(|e| e.id == credential_id)?;
+        let removed = self.entries.remove(pos);
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            entry.priority = i as i32;
+        }
+        if self.current_id.as_deref() == Some(credential_id) {
+            self.current_id = None;
+        }
+        self.active_leases.remove(credential_id);
+        Some(removed)
+    }
+
+    /// Replace an existing entry with matching ID, returning `true` when updated.
+    pub fn replace_entry(&mut self, mut updated: PooledCredential) -> bool {
+        let Some(existing) = self.entries.iter_mut().find(|e| e.id == updated.id) else {
+            return false;
+        };
+        updated.priority = existing.priority;
+        *existing = updated;
+        true
+    }
+
     /// Return the currently selected credential.
     pub fn current(&self) -> Option<&PooledCredential> {
         self.current_id

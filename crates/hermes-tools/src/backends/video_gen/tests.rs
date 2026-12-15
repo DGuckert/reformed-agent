@@ -78,11 +78,45 @@ mod tests {
     #[test]
     fn resolve_family_prefers_explicit_then_env_then_default() {
         let _env = EnvScope::new();
+        assert_eq!(resolve_family(None).unwrap().id, DEFAULT_FAL_VIDEO_MODEL);
         std::env::set_var("FAL_VIDEO_MODEL", "veo3.1");
-        assert_eq!(resolve_family(Some("seedance-2.0")).id, "seedance-2.0");
-        assert_eq!(resolve_family(None).id, "veo3.1");
+        assert_eq!(
+            resolve_family(Some("seedance-2.0")).unwrap().id,
+            "seedance-2.0"
+        );
+        assert_eq!(resolve_family(None).unwrap().id, "veo3.1");
         std::env::set_var("FAL_VIDEO_MODEL", "not-real");
-        assert_eq!(resolve_family(None).id, DEFAULT_FAL_VIDEO_MODEL);
+        let err = resolve_family(None).unwrap_err().to_string();
+        assert!(err.contains("not-real"), "err: {err}");
+        assert!(err.contains("FAL_VIDEO_MODEL"), "err: {err}");
+        assert!(err.contains("pixverse-v6"), "err: {err}");
+    }
+
+    #[test]
+    fn resolve_family_accepts_endpoints_vendor_ids_and_stems_and_refuses_unknown() {
+        let _env = EnvScope::new();
+        assert_eq!(
+            resolve_family(Some("fal-ai/pixverse/v6/text-to-video/"))
+                .unwrap()
+                .id,
+            "pixverse-v6"
+        );
+        assert_eq!(
+            resolve_family(Some("fal-ai/kling-v3-4k")).unwrap().id,
+            "kling-v3-4k"
+        );
+        assert_eq!(
+            resolve_family(Some("fal-ai/pixverse/v6")).unwrap().id,
+            "pixverse-v6"
+        );
+        assert!(resolve_family(Some("other-vendor/kling-v3-4k")).is_err());
+        assert!(resolve_family(Some("bytedance/seedance-2.0/mini")).is_err());
+        assert!(resolve_family(Some("/")).is_err());
+        let first = &FAL_VIDEO_FAMILIES[0];
+        let second = &FAL_VIDEO_FAMILIES[1];
+        assert!(unique_family_match(std::iter::empty()).is_none());
+        assert_eq!(unique_family_match([first, first].into_iter()).unwrap().id, first.id);
+        assert!(unique_family_match([first, second].into_iter()).is_none());
     }
 
     #[test]
@@ -94,7 +128,19 @@ mod tests {
             "video_gen:\n  fal:\n    model: kling-v3-4k\n  model: veo3.1\n",
         )
         .unwrap();
-        assert_eq!(resolve_family(None).id, "kling-v3-4k");
+        assert_eq!(resolve_family(None).unwrap().id, "kling-v3-4k");
+    }
+
+    #[tokio::test]
+    async fn generate_video_rejects_unknown_fal_model_before_submitting() {
+        let _env = EnvScope::new();
+        let backend = FalVideoGenBackend::unconfigured();
+        let err = backend
+            .generate_video(request(Some("unknown-model-v9")))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidParams(_)), "got: {err:?}");
+        assert!(err.to_string().contains("unknown-model-v9"));
     }
 
     #[test]
