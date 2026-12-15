@@ -452,6 +452,6 @@ impl TuiState {
 include!("state_part2.rs");
 include!("state_part3.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "state_coverage_gen.rs"]
 mod coverage_gen_tui_state;

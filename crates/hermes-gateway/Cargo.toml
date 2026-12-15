@@ -7,6 +7,7 @@ repository = { workspace = true }
 description = "Message gateway and platform adapters for Hermes Agent"
 
 [features]
+coverage-gen = []
 default = []
 telegram = []
 discord = []
@@ -73,3 +74,6 @@ jsonwebtoken = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"
+
+[lints]
+workspace = true
