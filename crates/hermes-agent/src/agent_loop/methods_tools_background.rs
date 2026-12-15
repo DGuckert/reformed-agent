@@ -112,6 +112,12 @@ impl AgentLoop {
         {
             return false;
         }
+        let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
+        if self.tool_registry.get(canonical).is_some() {
+            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tc.function.name = canonical.to_string();
+            return true;
+        }
         let names = self.tool_registry.names();
         let target = tc.function.name.to_lowercase();
 

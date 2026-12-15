@@ -4,13 +4,13 @@
 
 ## 移植任务通用约定
 
-1. 任何移植任务必须先读对应的 Python 源文件（`research/hermes-agent`）以及相关 Rust crate 目录结构。
+1. 任何移植任务必须先读对应的 Python 源文件（上游 `NousResearch/hermes-agent`，版本以 `docs/parity/upstream-reference.txt` 为准；本地检出放在本仓库旁的 `../hermes-agent`）以及相关 Rust crate 目录结构。
 2. 对外 API 命名保持与 Python 侧一致（`snake_case`）。
 3. 错误类型优先使用各 crate 内已有的 `AgentError` / `ToolError`，避免随意新建平行错误体系。
 4. 日志使用 `tracing::{debug,info,warn,error}`，避免无门控的 `println!`（CLI 用户输出除外）。
 5. 异步代码使用 **tokio**，不要使用 async-std。
 6. 可对照的行为应通过 `crates/hermes-parity-tests/fixtures/<module>/*.json` 提供 golden；新增用例时同步更新 `crates/hermes-parity-tests/src/recorder.rs`（若适用）。
-7. 单个 PR 尽量只移植一个模块；commit message 建议：`parity(<module>): port from python …`
+7. 单个 PR 尽量只移植一个模块；commit message 使用 Conventional Commits，例如 `fix(tools): …`、`feat(cli): …`。
 
 ## Rust 模块规模策略
 

@@ -319,7 +319,10 @@ async fn scheduler_persists_owned_inbox_errors_and_skips_ownerless_errors() {
     let owned_id = scheduler.create_job(owned).await.unwrap();
 
     assert!(scheduler.run_job(&owned_id).await.is_err());
-    let manual_ev = rx.recv().await.unwrap();
+    let manual_ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("manual run completion event")
+        .unwrap();
     assert!(!manual_ev.ok);
 
     assert_eq!(scheduler.tick_due_jobs().await, 1);

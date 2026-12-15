@@ -60,7 +60,9 @@ async fn handle_connection(
         let valid = auth_header
             .as_deref()
             .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|t| t == expected)
+            .map(|t| {
+                crate::platforms::webhook_auth::constant_time_eq(t.as_bytes(), expected.as_bytes())
+            })
             .unwrap_or(false);
         if !valid {
             write_json(
