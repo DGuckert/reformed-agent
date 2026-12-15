@@ -231,6 +231,32 @@ async fn i18n_catalog_rejects_invalid_locale_and_namespace_params() {
     }
 }
 
+#[test]
+fn concurrent_catalog_changes_arrive_in_revision_order() {
+    let watchers = super::hello_catalog::CatalogWatchers::default();
+    let (conn, mut rx) = local_conn(1, true);
+    watchers.notify("epoch", "env_reloaded", None, Some(1));
+    watchers.subscribe(&conn);
+
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..32 {
+                    watchers.notify("epoch", "env_reloaded", None, Some(1));
+                }
+            });
+        }
+    });
+
+    // The first change preceded the subscription.
+    for revision in 2..=129 {
+        assert_eq!(recv_event(&mut rx)["params"]["revision"], revision);
+    }
+    assert!(rx.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn model_catalog_changed_emits_on_key_mutations_and_prunes_disconnected_watchers() {
     let dir = tempfile::tempdir().unwrap();

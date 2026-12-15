@@ -87,7 +87,15 @@ impl CatalogWatchers {
         slug: Option<&str>,
         updated: Option<usize>,
     ) {
-        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        // Allocate revisions in the same order we enqueue the events.
+        let mut subs = self
+            .subscribers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
+        if subs.is_empty() {
+            return;
+        }
         let mut payload = Map::new();
         payload.insert("reason".into(), json!(reason));
         if let Some(slug) = slug {
@@ -105,10 +113,6 @@ impl CatalogWatchers {
         let frame: Arc<str> =
             format!(r#"{{"jsonrpc":"2.0","method":"event","params":{params}}}"#).into();
         let queued = Instant::now();
-        let mut subs = self
-            .subscribers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         subs.retain(|(_, outbox)| {
             outbox
                 .send(Outgoing::shared(Arc::clone(&frame), queued, None))
