@@ -295,4 +295,47 @@ mod tests {
             "blocked injection payload must not be injected: {loaded}"
         );
     }
+
+    #[test]
+    fn exact_budget_boundary_and_call_id_matching_are_precise() {
+        use hermes_core::FunctionCall;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let exact = root.join("exact");
+        std::fs::create_dir_all(&exact).unwrap();
+        std::fs::write(exact.join("AGENTS.md"), "OK").unwrap();
+
+        let exact_needed = "## Subfolder instructions (exact)\n".chars().count() + "OK".len();
+        let mut tracker = SubfolderInstructionTracker::default();
+        tracker.remaining_chars = exact_needed;
+        let loaded = tracker
+            .load_for_target(root, &exact)
+            .expect("exact budget fit must load");
+        assert!(loaded.contains("OK"));
+        assert_eq!(tracker.remaining_chars, 0);
+
+        let calls = vec![
+            ToolCall {
+                id: "1".to_string(),
+                function: FunctionCall {
+                    name: "terminal".to_string(),
+                    arguments: r#"{"path":"exact/a.rs"}"#.to_string(),
+                },
+                extra_content: None,
+            },
+            ToolCall {
+                id: "2".to_string(),
+                function: FunctionCall {
+                    name: "read_file".to_string(),
+                    arguments: r#"{"path":"exact/a.rs"}"#.to_string(),
+                },
+                extra_content: None,
+            },
+        ];
+        let mut results = vec![ToolResult::ok("2", "body")];
+        let mut fresh = SubfolderInstructionTracker::default();
+        attach_to_tool_results(root, &mut fresh, &calls, &mut results);
+        assert!(results[0].content.contains("OK"));
+    }
 }
