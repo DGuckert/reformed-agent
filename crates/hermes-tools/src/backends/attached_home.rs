@@ -84,8 +84,8 @@ fn check_sidecars(path: &Path) -> Result<(), String> {
 
 fn open_sqlite_immutable(path: &Path) -> Result<Connection, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_URI;
+        .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .union(OpenFlags::SQLITE_OPEN_URI);
     Connection::open_with_flags(immutable_uri(path)?, flags).map_err(|e| state_db_failure(&e))
 }
 
@@ -101,17 +101,11 @@ pub fn state_db_failure(error: &rusqlite::Error) -> String {
 fn immutable_uri(path: &Path) -> Result<String, String> {
     let text = path.to_str().ok_or("its path is not valid Unicode")?;
     #[cfg(windows)]
-    let text = {
-        let text = text.strip_prefix(r"\\?\").unwrap_or(text);
-        let drive = text.as_bytes();
-        if drive.len() < 3 || !drive[0].is_ascii_alphabetic() || &drive[1..3] != b":\\" {
-            return Err("it is not on a local drive; copy the Hermes home to one first".into());
-        }
-        format!("/{}", text.replace('\\', "/"))
-    };
+    let text = windows_uri_path(text)?;
     let mut uri = String::from("file:");
     for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
+        if matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':')
+        {
             uri.push(char::from(byte));
         } else {
             uri.push_str(&format!("%{byte:02X}"));
@@ -121,6 +115,15 @@ fn immutable_uri(path: &Path) -> Result<String, String> {
     Ok(uri)
 }
 
+#[cfg(any(windows, test))]
+fn windows_uri_path(text: &str) -> Result<String, String> {
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    match text.as_bytes() {
+        [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..] => Ok(format!("/{}", text.replace('\\', "/"))),
+        _ => Err("it is not on a local drive; copy the Hermes home to one first".into()),
+    }
+}
+
 /// Copies `path` from an `O_NOFOLLOW`-verified regular file handle into a private temporary
 /// directory so SQLite never opens or attaches the untrusted attached-home path directly.
 fn copy_nofollow_state_db(path: &Path) -> Result<tempfile::TempDir, String> {
@@ -128,7 +131,7 @@ fn copy_nofollow_state_db(path: &Path) -> Result<tempfile::TempDir, String> {
     #[cfg(not(unix))]
     fs::symlink_metadata(path)
         .ok()
-        .filter(|m| !m.file_type().is_symlink() && m.is_file())
+        .filter(|m| m.is_file())
         .ok_or_else(|| "not in the attached home".to_string())?;
     let mut opts = fs::OpenOptions::new();
     opts.read(true);

@@ -616,6 +616,33 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn skill_view_defaults_include_attached_and_windows_user_homes() {
+        let temp = tempdir().unwrap();
+        let active = temp.path().join("active");
+        let attached = temp.path().join("attached");
+        let user = temp.path().join("user");
+        crate::test_env::with_env(
+            &[
+                ("HERMES_HOME", Some(&active)),
+                (hermes_config::paths::ATTACH_HOME_VAR, Some(&attached)),
+                ("HOME", None),
+                ("USERPROFILE", Some(&user)),
+            ],
+            || {
+                let view = SkillViewHandler::new(Arc::new(MockSkillProvider));
+                assert_eq!(
+                    view.skill_roots,
+                    [
+                        active.join("skills"),
+                        attached.join("skills"),
+                        user.join(".hermes/skills")
+                    ]
+                );
+            },
+        );
+    }
+
+    #[test]
     fn find_skill_dir_by_name_skips_hidden_dirs() {
         let tmp = tempdir().unwrap();
         for dir in [".archive/trail", ".copying-1/trail", "tools/.hidden/trail"] {

@@ -782,6 +782,63 @@ mod tests {
         let (memory, user) = load_memory_snapshot_with(own.path(), Some(attached.path()));
         assert_eq!(memory, None);
         assert_eq!(user, None);
+        assert_eq!(
+            read_attached_memory_file_portable(attached.path(), "MEMORY.md"),
+            None
+        );
+    }
+
+    #[test]
+    fn portable_attached_memory_reads_only_regular_utf8_files() {
+        let home = tempfile::tempdir().unwrap();
+        let memories = home.path().join("memories");
+        let note = memories.join("MEMORY.md");
+        assert_eq!(
+            read_attached_memory_file_portable(home.path(), "MEMORY.md"),
+            None
+        );
+        std::fs::create_dir(&memories).unwrap();
+        std::fs::write(&note, [0xff]).unwrap();
+        assert_eq!(
+            read_attached_memory_file_portable(home.path(), "MEMORY.md"),
+            None
+        );
+        std::fs::write(&note, "note").unwrap();
+        assert_eq!(
+            read_attached_memory_file_portable(home.path(), "MEMORY.md").as_deref(),
+            Some("note")
+        );
+        assert_eq!(read_attached_memory_file_portable(&note, "MEMORY.md"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attached_memory_reader_refuses_linked_directories() {
+        let home = tempfile::tempdir().unwrap();
+        let sibling = tempfile::tempdir().unwrap();
+        let memories = home.path().join("memories");
+        std::fs::create_dir(&memories).unwrap();
+        std::fs::write(memories.join("MEMORY.md"), "fixture").unwrap();
+        assert_eq!(
+            read_attached_memory_file(home.path(), "MEMORY.md").as_deref(),
+            Some("fixture")
+        );
+        assert_eq!(read_attached_memory_file(home.path(), "absent.md"), None);
+        std::fs::create_dir(memories.join("directory")).unwrap();
+        assert_eq!(read_attached_memory_file(home.path(), "directory"), None);
+        let linked_home = sibling.path().join("home");
+        std::os::unix::fs::symlink(home.path(), &linked_home).unwrap();
+        assert_eq!(read_attached_memory_file(&linked_home, "MEMORY.md"), None);
+        assert_eq!(
+            read_attached_memory_file_portable(&linked_home, "MEMORY.md"),
+            None
+        );
+        std::os::unix::fs::symlink(memories, sibling.path().join("memories")).unwrap();
+        assert_eq!(read_attached_memory_file(sibling.path(), "MEMORY.md"), None);
+        assert_eq!(
+            read_attached_memory_file_portable(sibling.path(), "MEMORY.md"),
+            None
+        );
     }
 
     #[test]

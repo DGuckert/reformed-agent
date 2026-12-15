@@ -151,6 +151,28 @@ fn only_a_pinned_schema_version_opens() {
     );
 }
 
+#[test]
+fn windows_sqlite_paths_require_an_absolute_local_drive() {
+    assert_eq!(windows_uri_path(r"c:\").unwrap(), "/c:/");
+    assert_eq!(
+        windows_uri_path(r"\\?\Z:\home folder\state.db").unwrap(),
+        "/Z:/home folder/state.db"
+    );
+    for path in [
+        "",
+        "C:",
+        "C:state.db",
+        r"0:\state.db",
+        r"\state.db",
+        r"\\server\share\state.db",
+    ] {
+        assert!(
+            windows_uri_path(path).unwrap_err().contains("local drive"),
+            "{path}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn attached_sessions_follow_this_homes_and_yield_on_a_shared_id() {
     let home = home(Some(35), 0);

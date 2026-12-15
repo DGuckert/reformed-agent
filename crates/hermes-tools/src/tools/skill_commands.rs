@@ -577,6 +577,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_roots_include_the_attached_home_after_the_active_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let active = temp.path().join("active");
+        let attached = temp.path().join("attached");
+        let user = temp.path().join("user");
+        crate::test_env::with_env(
+            &[
+                ("HERMES_HOME", Some(&active)),
+                (hermes_config::paths::ATTACH_HOME_VAR, Some(&attached)),
+                ("HOME", Some(&user)),
+            ],
+            || {
+                assert_eq!(
+                    default_skill_roots(),
+                    [
+                        active.join("skills"),
+                        attached.join("skills"),
+                        user.join(".hermes/skills")
+                    ]
+                );
+            },
+        );
+    }
+
+    #[test]
     fn this_homes_skill_root_comes_first_and_each_root_once() {
         let (own, up, user) = (
             std::path::Path::new("own/skills"),

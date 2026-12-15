@@ -11,7 +11,7 @@ use std::path::Path;
 /// Newest upstream `_config_version` this build knows: Hermes Agent v1.0.3's.
 pub const KNOWN_CONFIG_VERSION: u64 = 58;
 /// Largest attached `config.yaml` read for its version.
-const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_CONFIG_BYTES: u64 = 16_777_216;
 
 /// Lines for stderr saying what the attached `home` provides and what it does not.
 pub fn attach_notices(home: &Path) -> Vec<String> {
