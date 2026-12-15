@@ -147,6 +147,12 @@ fn scan_tokens_into(chars: &mut Peekable<Chars<'_>>, tokens: &mut Vec<Tok>, stop
                 tokens.extend(nested);
                 return;
             }
+            '`' => {
+                nested.push(Tok::Op(';'));
+                scan_tokens_into(chars, &mut nested, Some('`'));
+                nested.push(Tok::Op(';'));
+                current.push('_');
+            }
             ';' | '&' | '|' | '\n' | '(' | ')' | '{' | '}' | '<' | '>' => {
                 push_word(&mut current, tokens);
                 tokens.push(Tok::Op(ch));
