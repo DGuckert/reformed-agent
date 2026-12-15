@@ -14,6 +14,7 @@ import importlib.util
 import sqlite3
 import ssl
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -352,6 +353,144 @@ class MapsRouteTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             maps.cmd_distance(args)
         self.assertEqual(maps.print_json.call_args.args[0]["status"], "error")
+
+
+class FalProviderTests(unittest.TestCase):
+    def setUp(self):
+        host = {
+            "DEFAULT_ASPECT_RATIO": "1:1",
+            "ImageGenProvider": object,
+            "resolve_aspect_ratio": lambda value: value,
+        }
+        self.fal = _load("plugins/image_gen/fal/__init__.py", {"agent.image_gen_provider": host})
+        self.provider = self.fal.FalImageGenProvider()
+
+    def test_missing_pipeline_does_not_break_the_picker_or_generation(self):
+        with mock.patch.dict(sys.modules, {"tools.image_generation_tool": None}):
+            self.assertFalse(self.provider.is_available())
+            self.assertEqual(self.provider.list_models(), [])
+            self.assertIsNone(self.provider.default_model())
+            with self.assertLogs(self.fal.logger, "WARNING"):
+                result = self.provider.generate("test")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["provider"], "fal")
+        self.assertEqual(result["error_type"], "ModuleNotFoundError")
+
+    def test_installed_pipeline_keeps_its_model_and_generation_options(self):
+        tool = mock.Mock(return_value='{"success":true,"model":"chosen"}')
+        pipeline = types.ModuleType("tools.image_generation_tool")
+        pipeline.image_generate_tool = tool
+        pipeline.check_fal_api_key = lambda: True
+        pipeline.FAL_MODELS = {"chosen": {}}
+        pipeline.DEFAULT_MODEL = "chosen"
+        modules = _stub_modules({"tools": {"image_generation_tool": pipeline}})
+        modules[pipeline.__name__] = pipeline
+        with mock.patch.dict(sys.modules, modules):
+            self.assertTrue(self.provider.is_available())
+            self.assertEqual(self.provider.list_models()[0]["id"], self.provider.default_model())
+            result = self.provider.generate("test", seed=0, num_images=None, ignored=True)
+        tool.assert_called_once_with(prompt="test", aspect_ratio="1:1", seed=0)
+        self.assertEqual(result["model"], "chosen")
+
+
+class MementoTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cards = _load("optional-skills/productivity/memento-flashcards/scripts/memento_cards.py")
+        self.cards.DATA_DIR = Path(directory.name)
+        self.store = self.cards.CARDS_FILE = self.cards.DATA_DIR / "cards.json"
+        self.cards._out = mock.Mock()
+
+    def invoke(self, *args, ok=True):
+        self.cards._out.reset_mock()
+        with mock.patch.object(sys, "argv", ["memento", *args]):
+            if ok:
+                self.cards.main()
+            else:
+                with self.assertRaises(SystemExit) as failure:
+                    self.cards.main()
+                self.assertEqual(failure.exception.code, 1)
+        self.cards._out.assert_called_once()
+        result = self.cards._out.call_args.args[0]
+        self.assertIs(result["ok"], ok)
+        return result
+
+    def test_only_a_missing_store_starts_empty(self):
+        self.assertEqual(self.invoke("stats")["total"], 0)
+        for contents in (b"{", b"\xff", b"{}", b'{"cards":{}}', b'{"cards":[null]}', b'{"cards":[],"version":2}'):
+            with self.subTest(contents=contents):
+                self.store.write_bytes(contents)
+                self.invoke("add", "--question", "Q", "--answer", "A", ok=False)
+                self.assertEqual(self.store.read_bytes(), contents)
+        self.store.unlink()
+        self.store.mkdir()
+        self.invoke("list", ok=False)
+
+    def test_export_cannot_replace_the_store(self):
+        self.invoke("export", "--output", str(self.store), ok=False)
+        self.assertFalse(self.store.exists())
+        self.invoke("add", "--question", "Q", "--answer", "A")
+        before = self.store.read_bytes()
+        self.invoke("export", "--output", str(self.store), ok=False)
+        alias = self.store.with_suffix(".csv")
+        self.cards.os.link(self.store, alias)
+        self.invoke("export", "--output", str(alias), ok=False)
+        self.assertEqual(self.store.read_bytes(), before)
+
+    def test_failed_save_leaves_the_store_and_no_temporary_file(self):
+        card = self.invoke("add", "--question", "Q", "--answer", "A")["card"]
+        before = self.store.read_bytes()
+        with mock.patch.object(self.cards.os, "replace", side_effect=OSError("busy")):
+            self.invoke("rate", "--id", card["id"], "--rating", "easy", ok=False)
+        self.assertEqual(list(self.store.parent.iterdir()), [self.store])
+        self.assertEqual(self.store.read_bytes(), before)
+
+    def test_failed_export_preserves_the_previous_backup(self):
+        self.invoke("add", "--question", "Q", "--answer", "A")
+        backup = self.store.with_suffix(".csv")
+        backup.write_bytes(b"original")
+        with mock.patch.object(self.cards.os, "replace", side_effect=OSError("busy")):
+            self.invoke("export", "--output", str(backup), ok=False)
+        self.assertEqual(backup.read_bytes(), b"original")
+        self.assertEqual(set(self.store.parent.iterdir()), {self.store, backup})
+
+    def test_transcript_errors_keep_the_json_contract(self):
+        quiz = _load("optional-skills/productivity/memento-flashcards/scripts/youtube_quiz.py")
+        quiz._out = mock.Mock()
+        client = mock.Mock()
+        modules = _stub_modules({"youtube_transcript_api": {"YouTubeTranscriptApi": client}})
+        transcript = client.return_value.fetch.return_value
+        for failure in (transcript.to_raw_data, client.return_value.fetch, client):
+            failure.side_effect = ValueError("fixture")
+            with mock.patch.dict(sys.modules, modules), self.assertRaises(SystemExit) as result:
+                quiz.cmd_fetch(types.SimpleNamespace(video_id="clip"))
+            failure.side_effect = None
+            self.assertEqual(result.exception.code, 1)
+            self.assertEqual(quiz._out.call_args.args[0]["error"], "transcript_unavailable")
+            quiz._out.reset_mock()
+
+    def test_quiz_is_atomic_and_deduplicated(self):
+        quiz = ("add-quiz", "--video-id", "clip", "--questions")
+        pair = '{"question":"Q","answer":"A"}'
+        for invalid in ("null", pair, f'[{pair},{{}}]', '[{"question":" ","answer":"A"}]'):
+            with self.subTest(invalid=invalid):
+                self.invoke(*quiz, invalid, ok=False)
+                self.assertFalse(self.store.exists())
+        self.assertEqual(self.invoke(*quiz, f"[{pair}]")["created_count"], 1)
+        self.assertEqual(self.invoke(*quiz, f"[{pair}]")["existing_count"], 1)
+
+    def test_import_reports_skips_and_round_trips_quoted_fields(self):
+        source = self.store.with_suffix(".csv")
+        source.write_bytes(b'bad\n"Q,1","A\n1",Deck\n,missing\nQ2,"A\r2"\n')
+        result = self.invoke("import", "--file", str(source))
+        self.assertEqual((result["imported"], result["skipped"]), (2, 2))
+        self.assertEqual(self.invoke("stats")["collections"], {"Deck": 1, "Imported": 1})
+        self.assertEqual(self.invoke("due")["count"], 2)
+        self.invoke("export", "--output", str(source))
+        self.assertEqual(source.read_bytes(), b'"Q,1","A\n1",Deck\r\nQ2,"A\r2",Imported\r\n')
+        self.invoke("import", "--file", str(source))
+        self.assertEqual(self.invoke("list")["cards"][-1]["answer"], "A\r2")
 
 
 class StopAtPrompt(Exception):

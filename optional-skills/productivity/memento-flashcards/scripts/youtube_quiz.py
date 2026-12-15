@@ -27,7 +27,7 @@ def _normalize_segments(segments: list) -> str:
 
 def cmd_fetch(args: argparse.Namespace) -> None:
     try:
-        import youtube_transcript_api  # noqa: F811
+        import youtube_transcript_api
     except ImportError:
         _out({
             "ok": False,
@@ -39,24 +39,20 @@ def cmd_fetch(args: argparse.Namespace) -> None:
     video_id = args.video_id
     languages = ["en", "en-US", "en-GB", "en-CA", "en-AU"]
 
-    api = youtube_transcript_api.YouTubeTranscriptApi()
     try:
+        api = youtube_transcript_api.YouTubeTranscriptApi()
         raw = api.fetch(video_id, languages=languages)
+        segments = raw.to_raw_data() if hasattr(raw, "to_raw_data") else raw
+        text = _normalize_segments(segments)
     except Exception as exc:
-        error_type = type(exc).__name__
         _out({
             "ok": False,
             "error": "transcript_unavailable",
-            "error_type": error_type,
+            "error_type": type(exc).__name__,
             "message": f"Could not fetch transcript for {video_id}: {exc}",
         })
-        sys.exit(1)
+        raise SystemExit(1) from exc
 
-    segments = raw
-    if hasattr(raw, "to_raw_data"):
-        segments = raw.to_raw_data()
-
-    text = _normalize_segments(segments)
     if not text:
         _out({
             "ok": False,

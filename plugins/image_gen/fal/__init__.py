@@ -1,32 +1,10 @@
-"""FAL.ai image generation backend.
-
-Wraps the 18-model FAL catalog (FLUX 2, Z-Image, Nano Banana, GPT
-Image 1.5, Recraft, Imagen 4, Qwen, Ideogram, …) as an
-:class:`ImageGenProvider` implementation.
-
-The heavy lifting — model catalog, payload construction, request
-submission, managed-Nous-gateway selection, Clarity Upscaler chaining
-— lives in :mod:`tools.image_generation_tool`. This plugin reaches into
-that module via call-time indirection (``import tools.image_generation_tool as _it``)
-so:
-
-* the existing test suite (``tests/tools/test_image_generation.py``,
-  ``tests/tools/test_managed_media_gateways.py``) keeps patching
-  ``image_tool._submit_fal_request`` / ``image_tool.fal_client`` /
-  ``image_tool._managed_fal_client`` without modification, and
-* there's exactly one canonical FAL code path on disk — the plugin is a
-  registration adapter, not a parallel implementation.
-
-See issue #26241 for the migration plan and the
-``plugin-extraction-test-patch-compatibility.md`` rules this follows.
-"""
+"""Register the Python host's FAL image pipeline when available."""
 
 from __future__ import annotations
 
 import json
 import logging
-import os
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from agent.image_gen_provider import (
     DEFAULT_ASPECT_RATIO,
@@ -38,14 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class FalImageGenProvider(ImageGenProvider):
-    """FAL.ai image generation backend.
-
-    Delegates to ``tools.image_generation_tool.image_generate_tool`` so
-    the in-tree FAL implementation (model catalog, payload builder,
-    managed-gateway selection, Clarity Upscaler chaining) is the single
-    source of truth. Everything is resolved at call time via the
-    ``_it`` indirection so tests can monkey-patch the legacy module.
-    """
+    """Resolve the host's current model catalogue and pipeline at call time."""
 
     @property
     def name(self) -> str:
@@ -56,18 +27,18 @@ class FalImageGenProvider(ImageGenProvider):
         return "FAL.ai"
 
     def is_available(self) -> bool:
-        # Available when direct FAL_KEY is set OR the managed Nous
-        # gateway resolves a fal-queue origin. Both checks come from the
-        # legacy module so this provider tracks whatever logic ships
-        # there.
-        import tools.image_generation_tool as _it
         try:
+            import tools.image_generation_tool as _it
+
             return bool(_it.check_fal_api_key())
         except Exception:  # noqa: BLE001 — defensive; never break the picker
             return False
 
-    def list_models(self) -> List[Dict[str, Any]]:
-        import tools.image_generation_tool as _it
+    def list_models(self) -> list[dict[str, Any]]:
+        try:
+            from tools.image_generation_tool import FAL_MODELS
+        except ImportError:
+            return []
         return [
             {
                 "id": model_id,
@@ -76,14 +47,17 @@ class FalImageGenProvider(ImageGenProvider):
                 "strengths": meta.get("strengths", ""),
                 "price": meta.get("price", ""),
             }
-            for model_id, meta in _it.FAL_MODELS.items()
+            for model_id, meta in FAL_MODELS.items()
         ]
 
-    def default_model(self) -> Optional[str]:
-        import tools.image_generation_tool as _it
-        return _it.DEFAULT_MODEL
+    def default_model(self) -> str | None:
+        try:
+            from tools.image_generation_tool import DEFAULT_MODEL
+        except ImportError:
+            return None
+        return DEFAULT_MODEL
 
-    def get_setup_schema(self) -> Dict[str, Any]:
+    def get_setup_schema(self) -> dict[str, Any]:
         return {
             "name": "FAL.ai",
             "badge": "paid",
@@ -102,17 +76,10 @@ class FalImageGenProvider(ImageGenProvider):
         prompt: str,
         aspect_ratio: str = DEFAULT_ASPECT_RATIO,
         **kwargs: Any,
-    ) -> Dict[str, Any]:
-        """Generate an image via the legacy FAL pipeline.
+    ) -> dict[str, Any]:
+        """Normalise the host's JSON or dictionary response for the provider API."""
 
-        Forwards prompt + aspect_ratio (and any forward-compat extras
-        the schema supports) into :func:`tools.image_generation_tool.image_generate_tool`,
-        then reshapes its JSON-string response into the provider-ABC
-        dict format consumed by ``_dispatch_to_plugin_provider``.
-        """
-        import tools.image_generation_tool as _it
-
-        aspect = resolve_aspect_ratio(aspect_ratio)
+        aspect = aspect_ratio
         passthrough = {
             key: kwargs[key]
             for key in (
@@ -126,13 +93,16 @@ class FalImageGenProvider(ImageGenProvider):
         }
 
         try:
+            import tools.image_generation_tool as _it
+
+            aspect = resolve_aspect_ratio(aspect_ratio)
             raw = _it.image_generate_tool(
                 prompt=prompt,
                 aspect_ratio=aspect,
                 **passthrough,
             )
         except Exception as exc:  # noqa: BLE001 — never raise out of generate
-            logger.warning("FAL image_generate_tool raised: %s", exc, exc_info=True)
+            logger.warning("FAL image generation failed (%s)", type(exc).__name__)
             return {
                 "success": False,
                 "image": None,
@@ -165,16 +135,10 @@ class FalImageGenProvider(ImageGenProvider):
         # internally, so query it after the fact for the response shape.
         if "model" not in response:
             try:
-                model_id, _meta = _it._resolve_fal_model()
-                response["model"] = model_id
-            except Exception:  # noqa: BLE001
-                pass
+                response["model"], _ = _it._resolve_fal_model()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("FAL model lookup failed (%s)", type(exc).__name__)
         return response
-
-
-# ---------------------------------------------------------------------------
-# Plugin entry point
-# ---------------------------------------------------------------------------
 
 
 def register(ctx) -> None:

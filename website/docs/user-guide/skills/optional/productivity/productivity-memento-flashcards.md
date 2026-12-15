@@ -84,7 +84,7 @@ Cards are stored in a JSON file at:
 
 **Never edit this file directly.** Always use `memento_cards.py` subcommands. The script handles atomic writes (write to temp file, then rename) to prevent corruption.
 
-The file is created automatically on first use.
+The first save creates the file. If Memento cannot read the existing store, stop and check the file. Keep the original for recovery.
 
 ## Procedure
 
@@ -294,7 +294,7 @@ python3 ~/.hermes/skills/productivity/memento-flashcards/scripts/memento_cards.p
   --collection "Imported"
 ```
 
-Reads a CSV with columns: question, answer, and optionally collection (column 3). If the collection column is missing, uses the `--collection` argument.
+The importer uses the third column for the collection and falls back to `--collection`. It reports how many rows it imported and how many it skipped for a missing question or answer. Export to a separate CSV file.
 
 ### Statistics
 
@@ -319,18 +319,10 @@ Returns JSON with:
 
 ## Verification
 
-Verify the helper scripts directly:
+From the repository root, check storage, quizzes and CSV handling with a temporary deck.
 
 ```bash
-python3 ~/.hermes/skills/productivity/memento-flashcards/scripts/memento_cards.py stats
-python3 ~/.hermes/skills/productivity/memento-flashcards/scripts/memento_cards.py add --question "Capital of France?" --answer "Paris" --collection "General"
-python3 ~/.hermes/skills/productivity/memento-flashcards/scripts/memento_cards.py due
-```
-
-If you are testing from the repo checkout, run:
-
-```bash
-pytest tests/skills/test_memento_cards.py tests/skills/test_youtube_quiz.py -q
+python3 -B tests/test_shipped_script_hardening.py MementoTests
 ```
 
 Agent-level verification:
