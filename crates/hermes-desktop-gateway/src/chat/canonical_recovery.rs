@@ -5,6 +5,17 @@ use serde_json::Value;
 
 use super::{RpcError, REFUSED};
 
+/// Inputs needed to assemble and size-check a canonical `session.resume` reply.
+pub(super) struct ResumeSnapshotArgs<'a> {
+    pub(super) id: &'a str,
+    pub(super) count: usize,
+    pub(super) omit: bool,
+    pub(super) row_lens: &'a [usize],
+    pub(super) input: Option<&'a str>,
+    pub(super) instance: Option<&'a Value>,
+    pub(super) receipt: Option<&'a Value>,
+}
+
 /// Exact UTF-8 JSON byte length of `snapshot` (whose `messages` field is `[]`)
 /// once `row_lens` serialized message rows are placed into `messages`.
 pub(super) fn total_frame_bytes(snapshot: &Value, row_lens: &[usize]) -> usize {

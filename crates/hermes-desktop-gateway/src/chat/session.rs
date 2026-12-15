@@ -24,6 +24,15 @@ use super::defaults::{SessionDefaults, TurnModelConfig};
 use super::{Outbox, Outgoing};
 use crate::attach::StagedImage;
 
+/// Snapshot of a live session's running status, replay cursor, generation, and
+/// pending admissions taken atomically under one `hub` lock.
+pub(super) struct ResumeStatus {
+    pub(super) running: bool,
+    pub(super) last_sequence: u64,
+    pub(super) generation: u64,
+    pub(super) pending: Vec<Value>,
+}
+
 /// Most events, and most bytes of them, one session's log keeps (upstream keeps 512 events
 /// and 4 MiB per session in tui_gateway/event_replay.py).
 const LOG_EVENTS: usize = 512;
@@ -519,20 +528,25 @@ impl LiveSession {
     /// `build` accepts the status and pending rows. Refused opens therefore
     /// never deliver events published during sizing, while accepted opens never
     /// miss events newer than `last_sequence`.
-    pub(super) fn resume_and_subscribe<T, E>(
+    pub(super) fn resume_and_subscribe<T>(
         &self,
-        id: u64,
-        outbox: &Outbox,
+        conn: &super::Conn,
         session_id: &str,
         input_id: Option<&str>,
-        build: impl FnOnce((bool, u64, u64), Vec<Value>) -> Result<T, E>,
-    ) -> Result<T, E> {
+        build: impl FnOnce(ResumeStatus) -> Result<T, super::RpcError>,
+    ) -> Result<T, super::RpcError> {
         let mut hub = self.hub();
         let running = hub.busy && !hub.between_turns;
         let pending = hub.pending(session_id, running, input_id);
-        let value = build((running, hub.seq, hub.generation), pending)?;
-        if !hub.subscribers.iter().any(|(conn, _)| *conn == id) {
-            hub.subscribers.push((id, outbox.clone()));
+        let state = ResumeStatus {
+            running,
+            last_sequence: hub.seq,
+            generation: hub.generation,
+            pending,
+        };
+        let value = build(state)?;
+        if !hub.subscribers.iter().any(|(id, _)| *id == conn.id) {
+            hub.subscribers.push((conn.id, conn.outbox.clone()));
         }
         Ok(value)
     }

@@ -25,6 +25,7 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use super::admissions::{self, Row};
+use super::session::ResumeStatus;
 use super::{ready, Chat, Conn, Handler, LiveSession, RpcError, Taken, CREATE_RECORDS};
 use crate::CANONICAL_PROTOCOL;
 
@@ -278,25 +279,19 @@ impl Chat {
         let row_lens: Vec<usize> = visible_rows.iter().map(crate::json_len).collect();
         let receipt = row.map(|row| self.resume_receipt(&session, row, omit));
         let instance = params.get("session_instance").cloned();
-        let (mut snapshot, keep) = session.resume_and_subscribe(
-            conn.id,
-            &conn.outbox,
+        let args = canonical_recovery::ResumeSnapshotArgs {
             id,
-            input.filter(|_| !omit),
-            |status, pending| {
-                self.build_resume_snapshot(
-                    id,
-                    status,
-                    pending,
-                    count,
-                    omit,
-                    &row_lens,
-                    input,
-                    instance.as_ref(),
-                    receipt.as_ref(),
-                )
-            },
-        )?;
+            count,
+            omit,
+            row_lens: &row_lens,
+            input,
+            instance: instance.as_ref(),
+            receipt: receipt.as_ref(),
+        };
+        let (mut snapshot, keep) =
+            session.resume_and_subscribe(conn, id, input.filter(|_| !omit), |state| {
+                self.build_resume_snapshot(&args, state)
+            })?;
         visible_rows.drain(..visible_rows.len() - keep);
         snapshot["messages"] = Value::Array(visible_rows);
         Ok(snapshot)
@@ -347,39 +342,33 @@ impl Chat {
         super::branch::verify_instance(&db, id, key)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_resume_snapshot(
         &self,
-        id: &str,
-        status: (bool, u64, u64),
-        pending: Vec<Value>,
-        count: usize,
-        omit: bool,
-        row_lens: &[usize],
-        input: Option<&str>,
-        instance: Option<&Value>,
-        receipt: Option<&Value>,
+        args: &canonical_recovery::ResumeSnapshotArgs<'_>,
+        state: ResumeStatus,
     ) -> Result<(Value, usize), RpcError> {
-        let mut snapshot = self.snapshot_with_status(id, status, pending, Vec::new(), count, omit);
-        if let Some(instance) = instance {
+        let mut snapshot =
+            self.snapshot_with_status(args.id, state, Vec::new(), args.count, args.omit);
+        if let Some(instance) = args.instance {
             snapshot["session_instance"] = instance.clone();
         }
-        if let Some(receipt) = receipt {
+        if let Some(receipt) = args.receipt {
             snapshot["submission"] = receipt.clone();
         }
-        let keep = if let Some(input_id) = input {
+        let keep = if let Some(input_id) = args.input {
             canonical_recovery::bound_recovery_history(
                 &mut snapshot,
-                row_lens,
+                args.row_lens,
                 DESKTOP_RESUME_BYTES,
                 input_id,
             )?
-        } else if instance.is_some()
-            && canonical_recovery::total_frame_bytes(&snapshot, row_lens) > DESKTOP_RESUME_BYTES
+        } else if args.instance.is_some()
+            && canonical_recovery::total_frame_bytes(&snapshot, args.row_lens)
+                > DESKTOP_RESUME_BYTES
         {
             return Err((REFUSED, "saved_chat_too_large".into()));
         } else {
-            row_lens.len()
+            args.row_lens.len()
         };
         Ok((snapshot, keep))
     }
@@ -525,17 +514,23 @@ impl Chat {
         input_id: Option<&str>,
     ) -> Value {
         // One look at the session, so `running`, the generation and `pending` agree.
-        let (status, pending) = session.resume_status(id, input_id.filter(|_| !omit));
+        let ((running, last_sequence, generation), pending) =
+            session.resume_status(id, input_id.filter(|_| !omit));
+        let state = ResumeStatus {
+            running,
+            last_sequence,
+            generation,
+            pending,
+        };
         let count = rows.len();
         let messages = if omit { Vec::new() } else { rows };
-        self.snapshot_with_status(id, status, pending, messages, count, omit)
+        self.snapshot_with_status(id, state, messages, count, omit)
     }
 
     fn snapshot_with_status(
         &self,
         id: &str,
-        (running, last_sequence, generation): (bool, u64, u64),
-        pending: Vec<Value>,
+        state: ResumeStatus,
         messages: Vec<Value>,
         count: usize,
         omit: bool,
@@ -548,13 +543,13 @@ impl Chat {
             "stored_session_id": id,
             "messages": messages,
             "message_count": count,
-            "running": running,
+            "running": state.running,
             "authority_epoch": AUTHORITY_EPOCH,
             "replay_epoch": self.replay_epoch(),
-            "last_sequence": last_sequence,
+            "last_sequence": state.last_sequence,
             "revision": 0,
-            "execution_generation": generation,
-            "pending": pending,
+            "execution_generation": state.generation,
+            "pending": state.pending,
             "prompts": [],
             "info": info,
         });
