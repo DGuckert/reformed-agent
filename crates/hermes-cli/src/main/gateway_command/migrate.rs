@@ -5,7 +5,8 @@ fn run_gateway_migrate_here(args: &GatewayArgs) -> ExitCode {
     let launch_keys: Vec<&str> = hermes_gateway::multiplex::BOT_CREDENTIALS
         .iter()
         .map(|bot| bot.env_key)
-        .filter(|key| std::env::var_os(key).is_some())
+        .chain(std::iter::once("NTFY_TOPIC"))
+        .filter(|key| std::env::var(key).is_ok_and(|value| !value.trim().is_empty()))
         .collect();
     ExitCode::from(run_gateway_migrate(
         args,
@@ -49,13 +50,16 @@ fn run_gateway_migrate(
             } else {
                 plan.render()
             };
-            let _ = out.write_all(text.as_bytes());
+            if let Err(error) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+                let _ = writeln!(err, "Error: cannot write migration plan: {error}");
+                return 1;
+            }
             plan.status().exit_code()
         }
         Err(error) => {
             let _ = writeln!(
                 err,
-                "Error: cannot list {}: {error}",
+                "Error: cannot inspect {}: {error}",
                 root.join("profiles").display()
             );
             1
@@ -101,6 +105,17 @@ mod gateway_migrate_tests {
     }
 
     #[test]
+    fn migrate_fails_if_the_report_cannot_be_written() {
+        let root = tempfile::tempdir().unwrap();
+        let args =
+            <GatewayCli as clap::Parser>::parse_from(["gateway", "migrate", "--multiplex"]).args;
+        let mut err = Vec::new();
+        let status = run_gateway_migrate(&args, root.path(), &[], None, &mut &mut [][..], &mut err);
+        assert_eq!(status, 1);
+        assert!(err.starts_with(b"Error: cannot write migration plan: "));
+    }
+
+    #[test]
     fn migrate_prints_the_plan_as_text_or_json_and_exits_with_its_status() {
         let root = tempfile::tempdir().unwrap();
         let (status, out, err) = migrate(&["migrate", "--multiplex"], root.path(), &[]);
@@ -138,7 +153,7 @@ mod gateway_migrate_tests {
         let (status, out, err) = migrate(&["migrate", "--multiplex"], root.path(), &[]);
         assert_eq!((status, out.as_str()), (1, ""));
         let expected = format!(
-            "Error: cannot list {}: ",
+            "Error: cannot inspect {}: ",
             root.path().join("profiles").display()
         );
         assert!(err.starts_with(&expected), "{err}");

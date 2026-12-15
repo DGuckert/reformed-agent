@@ -2,8 +2,10 @@ use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::credentials::{credentials, read_profile, Fingerprints, ProfileFiles};
-use super::routes::parse_profile_routes;
+use super::credentials::{
+    accepts_env_token, credentials, read_profile, Fingerprints, ProfileFiles, BOT_CREDENTIALS,
+};
+use super::routes::parse_route;
 use super::served::{profile_is_parked, profiles_to_serve, ServedSet, PARKED_MARKER};
 
 /// `reformed gateway migrate --multiplex --dry-run`: what serving every profile from the default
@@ -88,10 +90,12 @@ fn new_plan(set: &ServedSet) -> MigrationPlan {
 /// A line in `unresolved` for each file in `home` that can set credentials and is not read.
 fn note_unread_files(name: &str, home: &Path, unresolved: &mut Vec<String>) {
     for other in ["cli-config.yaml", "gateway.json"] {
-        if home.join(other).exists() {
-            unresolved.push(format!(
+        match home.join(other).try_exists() {
+            Ok(false) => {}
+            Ok(true) => unresolved.push(format!(
                 "{name}: {other} can set credentials, and the dry run does not read it"
-            ));
+            )),
+            Err(_) => unresolved.push(format!("{name}: cannot check {other} for credentials")),
         }
     }
 }
@@ -106,7 +110,13 @@ fn check_profile(
 ) {
     if name == "default" {
         check_default(home, files, launch_keys, plan);
-    } else if !files.config.gateway.profile_routes.is_empty() {
+    } else if files
+        .config
+        .gateway
+        .profile_routes
+        .as_ref()
+        .is_some_and(|v| !v.as_sequence().is_some_and(Vec::is_empty))
+    {
         plan.notices.push(format!(
             "{name}: gateway.profile_routes is read only from the default profile's \
              config.yaml, so these routes are ignored"
@@ -167,24 +177,55 @@ fn check_default(
                 .into(),
         );
     }
-    let (routes, problems) = parse_profile_routes(&hosting.profile_routes);
-    plan.blockers.extend(problems);
-    for route in routes {
-        if route.enabled && route.profile != "default" && !plan.served.contains(&route.profile) {
-            plan.blockers.push(format!(
-                "gateway.profile_routes sends {} chats to '{}', which would not be served, so \
-                 those chats would be refused",
-                route.platform, route.profile
-            ));
-        }
+    if let Some(raw) = &hosting.profile_routes {
+        check_routes(raw, plan);
     }
     for key in launch_keys {
-        if !files.env.contains_key(*key) {
+        if !files.env.contains_key(*key)
+            && ((*key == "NTFY_TOPIC" && accepts_env_token("ntfy", files))
+                || BOT_CREDENTIALS
+                    .iter()
+                    .any(|bot| bot.env_key == *key && accepts_env_token(bot.platform, files)))
+        {
             plan.unresolved.push(format!(
                 "{key} is set in the environment this command runs in but not in the default \
                  profile's .env; a gateway started from that environment uses it, and the dry \
                  run does not read it"
             ));
         }
+    }
+}
+
+/// Report the original entry number and field, never config values which can alias secrets.
+fn check_routes(raw: &serde_yaml::Value, plan: &mut MigrationPlan) {
+    let Some(entries) = raw.as_sequence() else {
+        plan.blockers
+            .push("gateway.profile_routes must be a list of rules".into());
+        return;
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        let route = serde_json::to_value(entry)
+            .map_err(|_| "it contains an unsupported mapping key".to_owned())
+            .and_then(|entry| parse_route(&entry));
+        let issue = match route {
+            Err(why) => format!("{why}, so it is skipped"),
+            Ok(route) if !route.enabled => continue,
+            Ok(route)
+                if route
+                    .bot_profile
+                    .as_ref()
+                    .is_some_and(|bot| !plan.served.contains(bot)) =>
+            {
+                "bot_profile would not be served".into()
+            }
+            Ok(route) if !plan.served.contains(&route.profile) => {
+                "profile would not be served".into()
+            }
+            Ok(_) => continue,
+        };
+        plan.blockers.push(format!(
+            "gateway.profile_routes entry {}: {issue}",
+            index + 1
+        ));
     }
 }

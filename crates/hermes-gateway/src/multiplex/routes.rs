@@ -72,8 +72,24 @@ pub fn parse_profile_routes(raw: &[Value]) -> (Vec<ProfileRoute>, Vec<String>) {
     (routes, problems)
 }
 
-fn parse_route(entry: &Value) -> Result<ProfileRoute, String> {
+pub(super) fn parse_route(entry: &Value) -> Result<ProfileRoute, String> {
     let entry = entry.as_object().ok_or("it is not a mapping")?;
+    if entry.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "platform"
+                | "profile"
+                | "name"
+                | "guild_id"
+                | "chat_id"
+                | "thread_id"
+                | "user_id"
+                | "enabled"
+                | "bot_profile"
+        )
+    }) {
+        return Err("it contains an unknown field".into());
+    }
     let text = |key: &str| {
         route_text(entry.get(key)).ok_or_else(|| format!("{key} is not text or a whole number"))
     };
@@ -85,16 +101,15 @@ fn parse_route(entry: &Value) -> Result<ProfileRoute, String> {
         return Err("it needs both platform and profile".into());
     }
     if profile != "default" && !is_profile_name(&profile) {
-        return Err(format!("{profile:?} is not a profile name"));
+        return Err("profile is not a valid profile name".into());
     }
-    let user_id = text("user_id")?;
-    if matches!(entry.get("user_id"), Some(Value::Null))
-        || user_id
-            .as_deref()
-            .is_some_and(|user| user.trim().is_empty())
-    {
-        return Err("user_id is empty".into());
-    }
+    let discriminator = |key: &str| -> Result<Option<String>, String> {
+        let id = text(key)?;
+        if entry.contains_key(key) && id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+            return Err(format!("{key} is empty"));
+        }
+        Ok(id)
+    };
     let enabled = match entry.get("enabled") {
         None => true,
         Some(Value::Bool(enabled)) => *enabled,
@@ -104,12 +119,12 @@ fn parse_route(entry: &Value) -> Result<ProfileRoute, String> {
         name: text("name")?.unwrap_or_default(),
         platform,
         profile,
-        guild_id: text("guild_id")?,
-        chat_id: text("chat_id")?,
-        thread_id: text("thread_id")?,
-        user_id,
+        guild_id: discriminator("guild_id")?,
+        chat_id: discriminator("chat_id")?,
+        thread_id: discriminator("thread_id")?,
+        user_id: discriminator("user_id")?,
         enabled,
-        bot_profile: bot_profile_key(text("bot_profile")?.as_deref()),
+        bot_profile: bot_profile_key(discriminator("bot_profile")?.as_deref()),
     })
 }
 

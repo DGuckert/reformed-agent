@@ -126,6 +126,24 @@ fn a_route_for_the_default_bot_never_takes_a_message_sent_to_another_bot() {
 }
 
 #[test]
+fn explicit_null_or_blank_discriminators_never_broaden_a_route() {
+    for key in ["guild_id", "chat_id", "thread_id", "user_id", "bot_profile"] {
+        for value in [Value::Null, json!(" \t")] {
+            let mut raw = json!({"platform":"telegram", "profile":"work"});
+            raw[key] = value;
+            let (routes, problems) = parse_profile_routes(&[raw]);
+            assert!(routes.is_empty());
+            assert_eq!(
+                problems,
+                [format!(
+                    "gateway.profile_routes entry 1: {key} is empty, so it is skipped"
+                )]
+            );
+        }
+    }
+}
+
+#[test]
 fn invalid_route_entries_are_reported_and_skipped() {
     let raw = [
         json!("telegram -> work"),
@@ -154,8 +172,8 @@ fn invalid_route_entries_are_reported_and_skipped() {
             skipped(1, "it is not a mapping"),
             skipped(2, "it needs both platform and profile"),
             skipped(3, "it needs both platform and profile"),
-            skipped(4, "\"../default\" is not a profile name"),
-            skipped(5, "\"my work\" is not a profile name"),
+            skipped(4, "profile is not a valid profile name"),
+            skipped(5, "profile is not a valid profile name"),
             skipped(6, "user_id is empty"),
             skipped(7, "user_id is empty"),
             skipped(8, "enabled is not true or false"),

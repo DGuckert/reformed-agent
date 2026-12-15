@@ -26,11 +26,8 @@ fn env_references_expand_from_the_profiles_own_env_only() {
         ("B".to_string(), "2".to_string()),
     ]
     .into();
-    assert_eq!(expand_env_refs("plain", &env), Ok("plain".into()));
-    assert_eq!(expand_env_refs("${A}:${B}!", &env), Ok("1:2!".into()));
-    assert_eq!(expand_env_refs("x${A}y${C", &env), Ok("x1y${C".into()));
-    assert_eq!(
-        expand_env_refs("${A}${MISSING}", &env),
-        Err("MISSING".into())
-    );
+    assert_eq!(expand_env_refs("plain", &env), Some("plain".into()));
+    assert_eq!(expand_env_refs("${A}:${B}!", &env), Some("1:2!".into()));
+    assert_eq!(expand_env_refs("x${A}y${C", &env), Some("x1y${C".into()));
+    assert_eq!(expand_env_refs("${A}${MISSING}", &env), None);
 }

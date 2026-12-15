@@ -46,6 +46,11 @@ fn join_main(runtime_thread: std::thread::JoinHandle<ExitCode>) -> ExitCode {
 
 async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
     let effective_command = cli.effective_command();
+    if matches!(&effective_command, CliCommand::Gateway(args) if args.multiplex && args.action.as_deref() != Some("migrate"))
+    {
+        eprintln!("Error: --multiplex is only valid with 'gateway migrate'.");
+        return ExitCode::FAILURE;
+    }
     let runs_before_oneshot = runs_before_oneshot(&effective_command);
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(

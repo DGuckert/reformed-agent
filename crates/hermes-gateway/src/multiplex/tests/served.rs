@@ -60,6 +60,48 @@ fn a_missing_profiles_folder_serves_default_alone_and_an_unreadable_one_is_an_er
 }
 
 #[test]
+#[cfg(unix)]
+fn unreadable_profile_metadata_is_never_treated_as_absence() {
+    for file in ["config.yaml", ".env", PARKED_MARKER] {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = if matches!(file, "config.yaml" | ".env") {
+            ""
+        } else {
+            "model: {}\n"
+        };
+        let home = profile(tmp.path(), "work", config, "");
+        std::os::unix::fs::symlink(file, home.join(file)).unwrap();
+        assert!(plan_migration(tmp.path(), &[], None).is_err(), "{file}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn broken_overlays_are_ignored_but_unreadable_settings_are_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = profile(root, "work", "model: {}\n", "");
+    let symlink = std::os::unix::fs::symlink;
+    symlink("absent", root.join("profiles/aliases.json")).unwrap();
+    assert_eq!(plan(root).served, ["default", "work"]);
+    symlink("gateway.json", root.join("gateway.json")).unwrap();
+    symlink("cli-config.yaml", home.join("cli-config.yaml")).unwrap();
+    let p = plan(root);
+    assert_eq!(
+        p.unresolved,
+        [
+            "default: cannot check gateway.json for credentials",
+            "work: cannot check cli-config.yaml for credentials",
+        ]
+    );
+    symlink("config.yaml", root.join("config.yaml")).unwrap();
+    assert_eq!(
+        plan(root).blockers,
+        ["default: config.yaml does not load, so its settings cannot be checked"]
+    );
+}
+
+#[test]
 fn markers_come_from_the_profiles_own_files() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
