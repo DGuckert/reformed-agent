@@ -227,9 +227,9 @@ fn file_identity_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsEr
 fn file_index_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsError> {
     let mut fallback = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // SAFETY: `file` is a valid open handle and `fallback` is writable storage.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok =
-        unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, fallback.as_mut_ptr()) };
+    let ok = unsafe { // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        GetFileInformationByHandle(file.as_raw_handle() as _, fallback.as_mut_ptr())
+    };
     if ok == 0 {
         return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
     }
