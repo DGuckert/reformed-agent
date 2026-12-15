@@ -395,6 +395,13 @@ mod tests {
         let id = child.id();
         let members = group(id).unwrap();
         let (stamp, _) = targets(id, &members).unwrap().unwrap();
+        #[cfg(target_os = "linux")]
+        let matched = {
+            let mut stale = members.clone();
+            stale.push((std::process::id(), String::new()));
+            let (_, files) = targets(id, &stale).unwrap().unwrap();
+            files.len()
+        };
         let mut calls = Vec::new();
         let mut record = |_: Targets, s: Signal| {
             calls.push(s);
@@ -430,6 +437,18 @@ mod tests {
         assert!(live.is_err());
         super::super::wait_for_group(pid(id).unwrap(), Duration::ZERO).unwrap();
         assert_eq!(confirm_gone(id).unwrap(), None);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(matched, 1);
+            let gone = stop_verified(
+                id,
+                &stamp,
+                Duration::ZERO,
+                || Ok(members.clone()),
+                &mut record,
+            );
+            assert!(gone.unwrap().is_some());
+        }
         assert!(stale.unwrap().is_some());
         assert!(orphan.unwrap().is_some());
         assert!(still_alive.unwrap_err().contains("did not end"));

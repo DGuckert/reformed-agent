@@ -166,6 +166,45 @@ fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
     }
 }
 
+// On targets without waitid, losing ps means try_wait can reap the leader
+// before the worker discovers that a descendant still has a pipe open.
+#[cfg(any(
+    target_os = "openbsd",
+    target_os = "redox",
+    target_os = "horizon",
+    target_os = "cygwin"
+))]
+#[test]
+fn a_missing_observer_cannot_hide_a_live_group() {
+    const INNER: &str = "HERMES_TEST_NO_PS";
+    if std::env::var_os(INNER).is_none() {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker_process_tests::a_missing_observer_cannot_hide_a_live_group",
+            ])
+            .env(INNER, "1")
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let result = crate::command::run_ended(
+        std::path::Path::new("/bin/sh"),
+        &["-c", "sleep 3 & exit 0"],
+        dir.path(),
+        Duration::from_millis(500),
+        &[("PATH", "/bin:/usr/bin")],
+        &NO_STOP,
+        |bytes| String::from_utf8(bytes).ok(),
+        &|_| {},
+    );
+    assert!(matches!(result, Err(WorkerError::Wait { .. })));
+}
+
 /// (h) A wait that fails is an error at once, not a run out to the
 /// timeout. With `SIGCHLD` ignored (the disposition survives `exec`) Linux
 /// reaps each child and `try_wait` fails; macOS keeps the child, so only

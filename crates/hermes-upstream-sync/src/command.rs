@@ -14,21 +14,19 @@
 //!   script called `shutil.which` before each call.
 //!
 //! The timeout covers the whole run, output included. On Unix the child
-//! leads its own process group, and at the timeout the group is killed, so
-//! a descendant that stays in the group (`gh` runs `git`, which may fetch)
-//! does not outlive it or keep a pipe open. A descendant that leaves the
-//! group (`setsid`) does both until it ends, though the wait is still
-//! bounded; and because the child is no longer in the worker's group, a
-//! signal that stops the worker does not reach it. Elsewhere only the child
-//! is killed and a descendant holding a pipe can still delay the read until
-//! the timeout.
+//! leads its own process group. A timeout or failed read makes the worker
+//! kill the group if it still owns the leader. Even after reaping the
+//! leader, it checks that the group has gone. If it cannot confirm this,
+//! it returns [`WorkerError::Wait`]. Descendants that leave the group
+//! (`setsid`) can outlive it and hold a pipe open until the timeout.
+//! Elsewhere the worker can only kill the child.
 //!
 //! Once [`Tools::stop`] is set (the `worker` subcommand sets it on SIGTERM
 //! or SIGINT), a running child's group is killed once the flag is next
 //! checked (every 5 ms whilst the runner waits for the child and every 50 ms
-//! whilst it waits for the child's output) and the run ends with
-//! [`WorkerError::Stopped`]; a child that had already exited keeps its exit
-//! status.
+//! whilst it waits for the child's output). Once cleanup is confirmed, the
+//! worker reports [`WorkerError::Stopped`] for a child it killed and keeps
+//! the status of a child that had already exited.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -198,7 +196,7 @@ pub fn newlines(text: &str) -> String {
 }
 
 /// A run whose exit status is known, with each stream's text or why it
-/// could not be read or decoded (the group is then killed).
+/// could not be read or decoded.
 pub struct Ended {
     pub success: bool,
     /// As in [`Output`].
@@ -208,9 +206,8 @@ pub struct Ended {
 }
 
 /// [`run_with_env`] with each stream decoded by `decode` (`None`: not
-/// UTF-8), and `spawned` given the child's process id once it starts. Once
-/// the exit status is known it is kept: output that cannot be read or
-/// decoded is an error in its stream, not in the result.
+/// UTF-8), and `spawned` given the child's process id once it starts.
+/// Stream errors preserve a known exit status unless group cleanup is uncertain.
 #[allow(clippy::too_many_arguments)] // the sync alone passes `spawned`
 pub fn run_ended(
     program: &Path,
@@ -280,7 +277,7 @@ pub fn run_ended(
     if interruption.is_some() {
         kill_tree(&mut child).map_err(wait_error)?;
     }
-    let mut signalled = !exited || reaped;
+    let mut needs_cleanup = !exited;
     let mut cleanup = Ok(());
     let mut text = |stream: Receiver<io::Result<Vec<u8>>>| {
         let result = match collect(&command, &stream, deadline, stop) {
@@ -291,16 +288,19 @@ pub fn run_ended(
             }),
             None => Err(interrupted()),
         };
-        if result.is_err() && !signalled {
-            cleanup = kill_tree(&mut child);
-            signalled = true;
+        if result.is_err() && !needs_cleanup {
+            // After try_wait reaps the leader we may only probe the group.
+            if !reaped {
+                cleanup = kill_tree(&mut child);
+            }
+            needs_cleanup = true;
         }
         result
     };
     let (stdout, stderr) = (text(stdout), text(stderr));
     cleanup.map_err(wait_error)?;
     #[cfg(unix)]
-    let group = (signalled && !reaped).then(|| rustix::process::Pid::from_child(&child));
+    let group = needs_cleanup.then(|| rustix::process::Pid::from_child(&child));
     let status = child.wait().map_err(wait_error)?;
     #[cfg(unix)]
     if let Some(group) = group {
