@@ -1200,6 +1200,6 @@ pub(crate) fn finish_local_provider<P: LlmProvider + 'static>(
 
 include!("lib_tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "lib_coverage_gen.rs"]
 mod coverage_gen;

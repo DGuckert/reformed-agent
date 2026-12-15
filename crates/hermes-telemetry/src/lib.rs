@@ -1,5 +1,17 @@
 //! Telemetry bootstrap and in-process metrics registry.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unimplemented,
+        clippy::todo,
+        clippy::unreachable
+    )
+)]
+
 use base64::Engine;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
