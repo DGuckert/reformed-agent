@@ -73,6 +73,10 @@ fn unreadable_profile_metadata_is_never_treated_as_absence() {
         std::os::unix::fs::symlink(file, home.join(file)).unwrap();
         assert!(plan_migration(tmp.path(), &[], None).is_err(), "{file}");
     }
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("profiles")).unwrap();
+    std::os::unix::fs::symlink("loop", tmp.path().join("profiles/loop")).unwrap();
+    assert!(profiles_to_serve(tmp.path()).is_err());
 }
 
 #[test]
