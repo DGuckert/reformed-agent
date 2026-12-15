@@ -188,6 +188,11 @@ fn hard_link_to_auth_store_is_never_reused_as_backup() {
     let path = dir.path().join("auth.json");
     let payload = b"{hardlink-corrupt";
     fs::write(&path, payload).expect("seed corrupt");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    }
     let slot0 = dir.path().join("auth.json.corrupt");
     fs::hard_link(&path, &slot0).expect("hard link slot0 to auth.json");
 
@@ -196,11 +201,16 @@ fn hard_link_to_auth_store_is_never_reused_as_backup() {
     assert_eq!(preserved, dir.path().join("auth.json.corrupt.1"));
     assert_eq!(fs::read(&preserved).unwrap(), payload);
 
-    // An independent multi-linked file in slot0 is also skipped during save.
+    // An independent multi-linked private file in slot0 is also skipped during save.
     let dir2 = tempfile::tempdir().expect("tempdir 2");
     let path2 = dir2.path().join("auth.json");
     let extra = dir2.path().join("other-link");
     fs::write(&extra, payload).expect("seed extra");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&extra, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    }
     fs::hard_link(&extra, dir2.path().join("auth.json.corrupt")).expect("hard link slot0");
     fs::write(&path2, payload).expect("seed auth 2");
     save_provider_auth_state_at(&path2, "openai", json!({"token": "ok"})).expect("save skips");
@@ -248,6 +258,18 @@ fn unix_skips_non_private_slot_and_sets_0600_on_backups() {
 
     fs::write(&path, payload).expect("seed auth");
     save_provider_auth_state_at(&path, "openai", json!({"token": "ok"})).expect("preserve");
+
+    // Non-NotFound slot open error (PermissionDenied) propagates directly instead of treating slot as vacant.
+    let perm_dir = tempfile::tempdir().expect("perm tempdir");
+    let perm_auth = perm_dir.path().join("auth.json");
+    let perm_slot0 = perm_dir.path().join("auth.json.corrupt");
+    fs::write(&perm_auth, payload).expect("seed auth");
+    fs::write(&perm_slot0, payload).expect("seed slot0");
+    fs::set_permissions(&perm_slot0, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let perm_err = super::corrupt_preserve::preserve_corrupt_bytes(&perm_auth, payload)
+        .expect_err("unreadable slot must fail rather than treat slot as vacant");
+    fs::set_permissions(&perm_slot0, fs::Permissions::from_mode(0o600)).expect("restore 600");
+    assert_eq!(perm_err.kind(), std::io::ErrorKind::PermissionDenied);
 
     let slot2 = dir.path().join("auth.json.corrupt.2");
     assert_eq!(fs::read(&slot2).unwrap(), payload);
