@@ -481,3 +481,18 @@ fn a_history_that_changed_after_the_pick_refuses_the_rewind_and_keeps_the_edit()
         assert_eq!(backtrack_stored_rows(&app), stored_before, "{label}");
     }
 }
+
+#[test]
+fn can_submit_input_gates_processing_and_backtrack_settlement() {
+    let mut app = backtrack_fixture_app();
+    let mut state = TuiState::default();
+    state.processing = true;
+    assert!(!can_submit_input(&mut app, &mut state));
+    assert!(state.status_message.contains("Still processing"));
+    state.processing = false;
+    state.backtrack_begin_edit(&app, &backtrack_value(&app, 3));
+    state.input = "edited".into();
+    app.session_id = "other".into();
+    assert!(!can_submit_input(&mut app, &mut state));
+    assert!(can_submit_input(&mut app, &mut state));
+}

@@ -24,6 +24,15 @@ enum TerminalEvent {
     Shutdown,
 }
 
+pub(crate) fn can_submit_input(app: &mut App, state: &mut TuiState) -> bool {
+    if state.processing {
+        state.status_message =
+            "Still processing previous request… wait for completion.".to_string();
+        return false;
+    }
+    state.backtrack_settle_submit(app)
+}
+
 pub(crate) fn draw_slash_command_frame(
     app: &mut App,
     state: &mut TuiState,
@@ -178,14 +187,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         let is_submit = is_submit_shortcut(&key, &state.input);
 
                         if is_submit {
-                            if state.processing {
-                                state.status_message =
-                                    "Still processing previous request… wait for completion."
-                                        .to_string();
-                                needs_redraw = true;
-                                continue;
-                            }
-                            if !state.backtrack_settle_submit(&mut app) {
+                            if !can_submit_input(&mut app, &mut state) {
                                 needs_redraw = true;
                                 continue;
                             }
