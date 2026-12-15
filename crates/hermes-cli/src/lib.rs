@@ -209,4 +209,40 @@ mod browser_guard_tests {
             });
         }
     }
+
+    #[test]
+    fn account_home_skips_empty_env_vars() {
+        struct EnvRestore {
+            home: Option<std::ffi::OsString>,
+            profile: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match &self.home {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+                match &self.profile {
+                    Some(v) => std::env::set_var("USERPROFILE", v),
+                    None => std::env::remove_var("USERPROFILE"),
+                }
+            }
+        }
+        let _lock = crate::test_env_lock::lock();
+        let _restore = EnvRestore {
+            home: std::env::var_os("HOME"),
+            profile: std::env::var_os("USERPROFILE"),
+        };
+        let fallback = std::path::PathBuf::from("/tmp/hermes-account-home-fallback");
+        std::env::set_var("HOME", "");
+        std::env::set_var("USERPROFILE", &fallback);
+        #[cfg(not(windows))]
+        assert_eq!(super::account_home(), Some(fallback));
+        #[cfg(windows)]
+        {
+            assert_eq!(super::account_home(), None);
+            std::env::set_var("HOME", &fallback);
+            assert_eq!(super::account_home(), Some(fallback));
+        }
+    }
 }
