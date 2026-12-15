@@ -69,26 +69,28 @@ fn injected_tags_neither_close_the_transcript_nor_pass_as_the_reply() {
 
 #[test]
 fn only_one_envelope_with_the_nonce_and_a_body_is_accepted() {
-    let nonce = "0123456789abcdef0123456789abcdef";
+    let (_, nonce) = request(&[]);
+    let (_, other) = request(&[]);
+    assert_ne!(other, nonce);
     assert_eq!(
-        accept(&wrap(nonce, "Kept."), nonce).as_deref(),
+        accept(&wrap(&nonce, "Kept."), &nonce).as_deref(),
         Some("Kept.")
     );
     assert_eq!(
-        accept(&format!(" \n{}\n\t", wrap(nonce, "  Kept.  ")), nonce).as_deref(),
+        accept(&format!(" \n{}\n\t", wrap(&nonce, "  Kept.  ")), &nonce).as_deref(),
         Some("Kept.")
     );
     for rejected in [
         String::new(),
         " \n\t ".to_string(),
         "A plain summary.".to_string(),
-        wrap("fedcba9876543210fedcba9876543210", "Kept."),
-        wrap(nonce, " \n "),
+        wrap(&other, "Kept."),
+        wrap(&nonce, " \n "),
         format!("<context-summary nonce=\"{nonce}\">\nNo closing tag."),
-        format!("Before.\n{}", wrap(nonce, "Kept.")),
-        format!("{}\nAfter.", wrap(nonce, "Kept.")),
+        format!("Before.\n{}", wrap(&nonce, "Kept.")),
+        format!("{}\nAfter.", wrap(&nonce, "Kept.")),
     ] {
-        assert_eq!(accept(&rejected, nonce), None, "{rejected:?}");
+        assert_eq!(accept(&rejected, &nonce), None, "{rejected:?}");
     }
 }
 

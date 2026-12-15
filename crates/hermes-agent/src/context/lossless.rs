@@ -107,8 +107,12 @@ impl<W: Write> Write for HashWriter<W> {
 }
 
 fn open_temp_archive(dir: &Path) -> io::Result<(PathBuf, fs::File)> {
+    open_temp_archive_with_limit(dir, 1_000)
+}
+
+fn open_temp_archive_with_limit(dir: &Path, max_attempts: u32) -> io::Result<(PathBuf, fs::File)> {
     let pid = std::process::id();
-    for attempt in 0..1_000u32 {
+    for attempt in 0..max_attempts {
         let path = dir.join(format!(".tmp_context_{pid}_{attempt}"));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -129,8 +133,13 @@ fn open_temp_archive(dir: &Path) -> io::Result<(PathBuf, fs::File)> {
     ))
 }
 
-fn publish_archive(tmp: &Path, dir: &Path, stem: &str) -> io::Result<PathBuf> {
-    for n in 0..1_000usize {
+fn publish_archive_with_limit(
+    tmp: &Path,
+    dir: &Path,
+    stem: &str,
+    max_attempts: usize,
+) -> io::Result<PathBuf> {
+    for n in 0..max_attempts {
         let name = if n == 0 {
             format!("{stem}.txt")
         } else {
@@ -158,6 +167,15 @@ fn publish_archive(tmp: &Path, dir: &Path, stem: &str) -> io::Result<PathBuf> {
 /// publish it as a new archive of `session_id`. Returns its ref: the file name
 /// after the session prefix.
 fn archive(span: &[Message], session_id: &str, dir: &Path) -> Result<String, AgentError> {
+    archive_with_publish_limit(span, session_id, dir, 1_000)
+}
+
+fn archive_with_publish_limit(
+    span: &[Message],
+    session_id: &str,
+    dir: &Path,
+    publish_limit: usize,
+) -> Result<String, AgentError> {
     tool_result_prune::create_archive_dir(dir).map_err(|e| AgentError::Io(e.to_string()))?;
     let (tmp_path, file) = open_temp_archive(dir).map_err(|e| AgentError::Io(e.to_string()))?;
     let write_res = (|| -> io::Result<String> {
@@ -184,7 +202,7 @@ fn archive(span: &[Message], session_id: &str, dir: &Path) -> Result<String, Age
         let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
         let prefix = tool_result_prune::session_prefix(session_id);
         let stem = format!("{prefix}{stamp}_{ARCHIVE_TOOL_NAME}_{short}");
-        let final_path = publish_archive(&tmp_path, dir, &stem)?;
+        let final_path = publish_archive_with_limit(&tmp_path, dir, &stem, publish_limit)?;
         let name = final_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

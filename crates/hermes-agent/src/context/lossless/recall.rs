@@ -419,8 +419,8 @@ fn expand(
             return Ok(text);
         }
         if kept > 1 {
-            kept -= 1;
-        } else if cap > 0 {
+            kept = kept.saturating_sub(1);
+        } else if cap != 0 {
             cap /= 2;
         } else {
             return Err(ToolError::ExecutionFailed(format!(

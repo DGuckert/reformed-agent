@@ -435,4 +435,12 @@ fn from_reads_one_message_of_a_ref_and_stays_within_its_line() {
         recalled(&dir, json!({"ref": reference, "from": null}))["total"],
         1
     );
+
+    let prefix = session_prefix(SESSION);
+    fs::write(dir.join(format!("{prefix}{reference}")), "not valid json\n").unwrap();
+    let corrupt = refusal(&dir, json!({"ref": reference, "offset": 0, "from": 0}));
+    assert!(
+        corrupt.contains("the archive has an unreadable line"),
+        "{corrupt}"
+    );
 }

@@ -438,3 +438,54 @@ fn only_a_named_top_level_run_that_is_not_isolated_is_lossless() {
     assert_eq!(active_session(true, Some("s"), 1, false), None);
     assert_eq!(active_session(true, Some("s"), 0, true), None);
 }
+
+#[test]
+fn archive_temp_and_publish_handle_collisions_exhaustion_and_cleanup() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = archive_dir(&home);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid = std::process::id();
+
+    // open_temp_archive_with_limit: retries on AlreadyExists, errors on exhaustion and NotFound.
+    let first_tmp = dir.join(format!(".tmp_context_{pid}_0"));
+    std::fs::write(&first_tmp, b"taken").unwrap();
+    let (second_tmp, file) = open_temp_archive_with_limit(&dir, 2).unwrap();
+    drop(file);
+    assert_eq!(second_tmp, dir.join(format!(".tmp_context_{pid}_1")));
+    let exhausted = open_temp_archive_with_limit(&dir, 1).unwrap_err();
+    assert_eq!(exhausted.kind(), io::ErrorKind::AlreadyExists);
+    let missing = open_temp_archive_with_limit(&home.path().join("no_such_dir"), 2).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+
+    // publish_archive_with_limit: retries on AlreadyExists with `_1`, errors on exhaustion and NotFound.
+    std::fs::write(dir.join("stem.txt"), b"existing").unwrap();
+    let published = publish_archive_with_limit(&second_tmp, &dir, "stem", 2).unwrap();
+    assert_eq!(published, dir.join("stem_1.txt"));
+    let pub_exhausted = publish_archive_with_limit(&first_tmp, &dir, "stem", 1).unwrap_err();
+    assert_eq!(pub_exhausted.kind(), io::ErrorKind::AlreadyExists);
+    let pub_missing =
+        publish_archive_with_limit(&dir.join("missing.tmp"), &dir, "fresh", 2).unwrap_err();
+    assert_eq!(pub_missing.kind(), io::ErrorKind::NotFound);
+
+    // archive_with_publish_limit: removes temporary file when publishing fails.
+    std::fs::remove_file(&first_tmp).unwrap();
+    let failed = archive_with_publish_limit(&[Message::user("hi")], "s", &dir, 0);
+    assert!(failed.is_err());
+    assert!(!first_tmp.exists());
+
+    // HashWriter::flush delegates to the inner writer.
+    struct FailFlush;
+    impl io::Write for FailFlush {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("flush failed"))
+        }
+    }
+    let mut hw = HashWriter {
+        inner: FailFlush,
+        hasher: Sha256::new(),
+    };
+    assert!(hw.flush().is_err());
+}
