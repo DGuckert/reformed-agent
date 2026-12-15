@@ -705,7 +705,7 @@ prompt_caching:
 
 ## Context Engine
 
-The context engine controls how conversations are managed when approaching the model's token limit. The built-in `compressor` engine replaces older turns with a short summary (see [Context Compression](/docs/developer-guide/context-compression-and-caching)). Plugin engines can replace it with alternative strategies.
+The context engine controls how conversations are managed when approaching the model's token limit. The built-in `compressor` engine replaces older turns with a short summary (see [Context Compression](/docs/developer-guide/context-compression-and-caching)).
 
 ```yaml
 context:
