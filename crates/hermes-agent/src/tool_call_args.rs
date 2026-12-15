@@ -283,6 +283,7 @@ mod tests {
     fn trailing_commas_and_missing_closers_are_repaired() {
         assert_eq!(parsed(r#"{"key": "value",}"#), json!({"key": "value"}));
         assert_eq!(parsed(r#"{"a": [1, 2,]}"#), json!({"a": [1, 2]}));
+        assert_eq!(parsed("[\n  None,\n  2,\n]"), json!([null, 2]));
         assert_eq!(
             parsed(r#"{"command": "ls -la", "timeout": 30"#),
             json!({"command": "ls -la", "timeout": 30})
