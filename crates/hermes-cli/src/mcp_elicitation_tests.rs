@@ -73,10 +73,24 @@ fn booking() -> ElicitationRequest {
 }
 
 fn run(request: &ElicitationRequest, text: &str) -> (ElicitationResponse, String) {
-    let mut output = Vec::new();
-    let response =
-        ask(request, &script(text), &mut output, &AtomicBool::new(false)).expect("prompt runs");
-    (response, String::from_utf8(output).expect("utf-8"))
+    let request = request.clone();
+    let text = text.to_string();
+    let ended = Arc::new(AtomicBool::new(false));
+    let worker_ended = Arc::clone(&ended);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let res = ask(&request, &script(&text), &mut output, &worker_ended)
+            .map(|response| (response, String::from_utf8(output).expect("utf-8")));
+        let _ = tx.send(res);
+    });
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(res) => res.expect("prompt runs"),
+        Err(_) => {
+            ended.store(true, Ordering::SeqCst);
+            panic!("elicitation prompt did not finish within 5s");
+        }
+    }
 }
 
 #[test]
@@ -132,7 +146,7 @@ fn the_person_can_edit_skip_decline_or_cancel() {
         ElicitationResponse::Decline
     );
     assert_eq!(
-        run(&booking(), "4\n\n\n/cancel\n").0,
+        run(&booking(), "4\n\n\n/cancel\ny\n").0,
         ElicitationResponse::Cancel
     );
     assert_eq!(run(&booking(), "4\n").0, ElicitationResponse::Cancel);
@@ -308,11 +322,21 @@ async fn the_callback_asks_on_a_blocking_thread_and_cancels_when_the_terminal_fa
     };
     let consent: &'static LineReader = Box::leak(Box::new(script("y\n")));
     assert_eq!(
-        prompt_callback(consent, || Box::new(std::io::sink()))(request.clone()).await,
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            prompt_callback(consent, || Box::new(std::io::sink()))(request.clone()),
+        )
+        .await
+        .expect("prompt callback timed out"),
         ElicitationResponse::Accept(Map::new())
     );
     assert_eq!(
-        prompt_callback(consent, || Box::new(Broken))(request).await,
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            prompt_callback(consent, || Box::new(Broken))(request),
+        )
+        .await
+        .expect("broken-terminal prompt callback timed out"),
         ElicitationResponse::Cancel
     );
 }
@@ -357,7 +381,13 @@ async fn a_request_dropped_mid_read_frees_the_terminal_and_shows_nothing_more() 
     };
     let text = || String::from_utf8(shown.lock().unwrap().clone()).unwrap();
     let asking = tokio::spawn(prompt_callback(input, output)(booking()));
+    let prompt_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !text().ends_with("  > ") {
+        assert!(
+            tokio::time::Instant::now() < prompt_deadline,
+            "prompt never reached '  > ': {}",
+            text()
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     // The client gives up, as on its timeout, dropping the request.
