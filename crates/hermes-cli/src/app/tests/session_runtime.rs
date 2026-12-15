@@ -1379,11 +1379,8 @@ async fn runtime_cron_scheduler_background_review_only_reaches_planned_cron_tool
     let offered = review_offered.lock().unwrap().clone();
     assert_eq!(
         offered.first(),
-        Some(&vec![
-            "probe_allowed".to_string(),
-            "skill_manage".to_string()
-        ]),
-        "background review must see only planned cron tools: {offered:?}"
+        Some(&vec!["skill_manage".to_string()]),
+        "background review must see only review-scoped planned cron tools: {offered:?}"
     );
     let calls = all_calls.lock().unwrap().clone();
     assert!(

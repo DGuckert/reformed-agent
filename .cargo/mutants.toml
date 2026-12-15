@@ -7,4 +7,7 @@ all_features = true
 # compiled or executed there and would otherwise produce false-negative misses.
 exclude_globs = [
     "crates/hermes-config/src/managed_policy/windows.rs",
+    # The Linux runner has no battery hardware and cannot exercise the Windows API.
+    # Keep the sysfs and Win32 decoding, caching and status text in the mutation gate.
+    "crates/hermes-cli/src/battery/hardware.rs",
 ]
