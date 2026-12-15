@@ -3,7 +3,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use hermes_config::config::GatewayConfig;
-use hermes_config::loader::strip_quotes;
+use hermes_config::loader::{env_name_key, sanitize_env_lines, strip_quotes};
 use hermes_config::{dotenv_assignment, load_user_config_file};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -38,7 +38,7 @@ impl Fingerprints {
 /// A platform whose bot is one credential, which one gateway alone can use.
 pub struct BotCredential {
     pub platform: &'static str,
-    /// The `.env` key that sets the credential; it also turns the platform on.
+    /// The `.env` key that sets the credential.
     pub env_key: &'static str,
     /// A key under `platforms.<platform>` that holds the credential besides `token`.
     pub config_key: Option<&'static str>,
@@ -95,12 +95,20 @@ pub(super) fn read_profile(
 ) -> Option<ProfileFiles> {
     let config = load_user_config_file(&home.join("config.yaml"));
     let env = match std::fs::read_to_string(home.join(".env")) {
-        Ok(text) => Some(
-            text.lines()
-                .filter_map(dotenv_assignment)
-                .map(|(key, value)| (key.to_string(), strip_quotes(value.trim()).to_string()))
-                .collect(),
-        ),
+        Ok(text) => {
+            let sanitized = sanitize_env_lines(&text);
+            if sanitized.lines().count() > text.lines().count() {
+                // Startup can only use the split assignments if it can rewrite this file.
+                blockers.push(format!("{name}: split concatenated .env assignments onto separate lines before migrating"));
+            }
+            Some(
+                sanitized
+                    .lines()
+                    .filter_map(dotenv_assignment)
+                    .map(|(key, value)| (env_name_key(key), strip_quotes(value.trim()).to_string()))
+                    .collect(),
+            )
+        }
         Err(err) if err.kind() == ErrorKind::NotFound => Some(BTreeMap::new()),
         Err(_) => None,
     };
@@ -135,6 +143,16 @@ pub(super) fn credentials(
     found
 }
 
+/// Match the runtime's platform switches before treating an environment token as active.
+pub(super) fn accepts_env_token(name: &str, files: &ProfileFiles) -> bool {
+    let platform = files.config.platforms.get(name);
+    platform.is_some_and(|p| p.enabled)
+        || (name != "weixin"
+            && !platform.is_some_and(|p| {
+                p.extra.get("_enabled_explicit").and_then(|v| v.as_bool()) == Some(true)
+            }))
+}
+
 /// `bot`'s credential for `name`, or `None` when the platform is off or the files do not settle
 /// it (the second case adds a line to `unresolved`).
 fn bot_secret(
@@ -146,66 +164,63 @@ fn bot_secret(
     let platform = files.config.platforms.get(bot.platform);
     let from_env = files.env.get(bot.env_key).map(|value| value.trim());
     let from_env = from_env.filter(|value| !value.is_empty());
-    if from_env.is_none() && !platform.is_some_and(|platform| platform.enabled) {
-        return None;
+    if let Some(value) = from_env {
+        return accepts_env_token(bot.platform, files).then(|| value.to_string());
     }
-    let from_config = platform.and_then(|platform| {
-        let extra = bot
-            .config_key
-            .and_then(|key| platform.extra.get(key)?.as_str());
-        platform.token.as_deref().or(extra)
-    });
-    match (
-        from_env,
-        from_config.map(str::trim).filter(|v| !v.is_empty()),
-    ) {
-        (Some(value), _) => Some(value.to_string()),
-        (None, Some(raw)) => match expand_env_refs(raw, &files.env) {
-            Ok(value) => Some(value),
-            Err(var) => {
+    let platform = platform.filter(|p| p.enabled)?;
+    let extra = bot
+        .config_key
+        .and_then(|key| platform.extra.get(key)?.as_str());
+    for raw in [platform.token.as_deref(), extra].into_iter().flatten() {
+        match expand_env_refs(raw, &files.env) {
+            Some(value) if !value.trim().is_empty() => return Some(value.trim().to_string()),
+            Some(_) => continue,
+            None => {
                 unresolved.push(format!(
-                    "{name}: the {} credential in config.yaml names ${{{var}}}, which is \
-                     not in {name}'s .env",
+                    "{name}: the {} credential in config.yaml cannot be resolved from this profile's .env",
                     bot.platform
                 ));
-                None
+                return None;
             }
-        },
-        (None, None) => {
-            unresolved.push(format!(
-                "{name}: {} is enabled but {} is in neither its .env nor its config.yaml",
-                bot.platform, bot.env_key
-            ));
-            None
         }
+    }
+    unresolved.push(format!(
+        "{name}: {} is enabled but {} is in neither its .env nor its config.yaml",
+        bot.platform, bot.env_key
+    ));
+    None
+}
+
+/// YAML aliases can make a credential a platform key. Report only fixed labels.
+fn note_unlisted_platforms(name: &str, files: &ProfileFiles, unresolved: &mut Vec<String>) {
+    let other = files.config.platforms.iter().any(|(platform, config)| {
+        config.enabled
+            && platform != "ntfy"
+            && !LISTENERS.contains(&platform.as_str())
+            && !BOT_CREDENTIALS.iter().any(|bot| bot.platform == *platform)
+    });
+    if other {
+        unresolved.push(format!(
+            "{name}: the dry run cannot compare credentials for all enabled platforms"
+        ));
+    }
+    if files
+        .config
+        .platforms
+        .get("ntfy")
+        .is_some_and(|p| p.enabled)
+        || (files
+            .env
+            .get("NTFY_TOPIC")
+            .is_some_and(|topic| !topic.trim().is_empty())
+            && accepts_env_token("ntfy", files))
+    {
+        unresolved.push(format!("{name}: ntfy is enabled, and the dry run cannot compare ntfy credentials between profiles"));
     }
 }
 
-/// A line in `unresolved` for each enabled platform whose credentials the plan cannot compare.
-fn note_unlisted_platforms(name: &str, files: &ProfileFiles, unresolved: &mut Vec<String>) {
-    let mut others: Vec<&str> = files
-        .config
-        .platforms
-        .iter()
-        .filter(|(platform, config)| {
-            config.enabled
-                && !LISTENERS.contains(&platform.as_str())
-                && !BOT_CREDENTIALS.iter().any(|bot| bot.platform == *platform)
-        })
-        .map(|(platform, _)| platform.as_str())
-        .collect();
-    others.sort_unstable();
-    unresolved.extend(others.into_iter().map(|platform| {
-        format!(
-            "{name}: {platform} is enabled, and the dry run cannot compare {platform} credentials \
-             between profiles"
-        )
-    }));
-}
-
-/// `raw` with each `${VAR}` replaced from `env`, as `config.yaml` is read; `Err(VAR)` for the
-/// first one `env` lacks.
-pub(super) fn expand_env_refs(raw: &str, env: &BTreeMap<String, String>) -> Result<String, String> {
+/// Expand profile-local references without returning any credential text as an error.
+pub(super) fn expand_env_refs(raw: &str, env: &BTreeMap<String, String>) -> Option<String> {
     let mut out = String::new();
     let mut rest = raw;
     while let Some(start) = rest.find("${") {
@@ -213,11 +228,11 @@ pub(super) fn expand_env_refs(raw: &str, env: &BTreeMap<String, String>) -> Resu
             break;
         };
         let var = &rest[start + 2..start + 2 + len];
-        let value = env.get(var).ok_or_else(|| var.to_string())?;
+        let value = env.get(&env_name_key(var))?;
         out.push_str(&rest[..start]);
         out.push_str(value);
         rest = &rest[start + 3 + len..];
     }
     out.push_str(rest);
-    Ok(out)
+    Some(out)
 }

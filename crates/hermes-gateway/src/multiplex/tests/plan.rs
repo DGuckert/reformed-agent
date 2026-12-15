@@ -173,12 +173,9 @@ fn expected_unresolved(managed: &Path) -> Vec<String> {
         "work: telegram is enabled but TELEGRAM_BOT_TOKEN is in neither its .env nor its \
              config.yaml"
             .into(),
-        "work: the slack credential in config.yaml names ${SLACK_FOR_WORK}, which is not in \
-             work's .env"
+        "work: the slack credential in config.yaml cannot be resolved from this profile's .env"
             .into(),
-        "work: signal is enabled, and the dry run cannot compare signal credentials between \
-             profiles"
-            .into(),
+        "work: the dry run cannot compare credentials for all enabled platforms".into(),
         format!(
             "administrator-managed settings in {} can set credentials for every profile, and \
                  the dry run does not read them",
@@ -217,6 +214,52 @@ fn credentials_the_files_do_not_settle_are_unresolved_never_clean() {
     assert_eq!(
         plan_migration(root, &[], None).unwrap().status(),
         PlanStatus::Blocked
+    );
+}
+
+#[test]
+fn missing_or_empty_template_values_are_unresolved_and_never_printed() {
+    let tmp = tempfile::tempdir().unwrap();
+    profile(tmp.path(), "work", &format!(
+        "platforms:\n  slack: {{enabled: true, token: '${{{TOKEN}}}'}}\n  telegram: {{enabled: true, token: '${{EMPTY}}'}}\n"
+    ), "EMPTY='   '\n");
+    let p = plan(tmp.path());
+    assert_eq!(p.status(), PlanStatus::Unresolved);
+    assert_eq!(p.unresolved.len(), 2);
+    assert_no_piece_of(TOKEN, &p.render());
+    assert_no_piece_of(TOKEN, &p.to_json().to_string());
+}
+
+#[test]
+fn only_active_bots_claim_tokens_and_matrix_uses_its_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let switches = "platforms:\n  slack: {enabled: false}\n  weixin: {enabled: false}\n";
+    fs::write(root.join("config.yaml"), switches).unwrap();
+    let p = plan_migration(root, &["SLACK_BOT_TOKEN", "WEIXIN_TOKEN"], None).unwrap();
+    assert_eq!(p.status(), PlanStatus::Clean);
+    let env = "SLACK_BOT_TOKEN=test\nWEIXIN_TOKEN=test\nMATRIX_ACCESS_TOKEN=test\n";
+    fs::write(root.join(".env"), env).unwrap();
+    profile(
+        root,
+        "work",
+        "platforms:\n  matrix: {enabled: true, token: ' ', access_token: test}\n",
+        "SLACK_BOT_TOKEN=test\nWEIXIN_TOKEN=test\n",
+    );
+    let p = plan(root);
+    assert!(p.unresolved.is_empty());
+    assert_eq!(p.blockers.len(), 1);
+    assert!(p.blockers[0].contains("same matrix credential"));
+    let active = "platforms:\n  weixin: {enabled: true}\n";
+    profile(root, "first", active, env);
+    profile(root, "second", active, env);
+    assert_eq!(
+        plan(root)
+            .blockers
+            .iter()
+            .filter(|s| s.contains("same weixin credential"))
+            .count(),
+        1
     );
 }
 
@@ -276,11 +319,9 @@ fn the_default_profile_reports_its_flag_routes_and_ignored_markers() {
     assert_eq!(
         plan.blockers,
         [
+            "gateway.profile_routes entry 3: profile would not be served",
+            "gateway.profile_routes entry 4: profile would not be served",
             "gateway.profile_routes entry 5: it needs both platform and profile, so it is skipped",
-            "gateway.profile_routes sends slack chats to 'research', which would not be served, \
-             so those chats would be refused",
-            "gateway.profile_routes sends discord chats to 'ghost', which would not be served, so \
-             those chats would be refused",
         ]
     );
     assert_eq!(
@@ -310,6 +351,99 @@ fn invalid_profile_folders_are_noticed() {
         plan(tmp.path()).notices,
         ["profiles/Work is not a name --profile can select, so it is not served"]
     );
+}
+
+#[test]
+fn a_non_list_and_an_unserved_receiving_bot_block_the_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config = root.join("config.yaml");
+    fs::write(
+        &config,
+        "gateway:\n  profile_routes:\n    - ? [broken, key]\n      : value\n",
+    )
+    .unwrap();
+    assert_eq!(plan(root).blockers, ["gateway.profile_routes entry 1: it contains an unsupported mapping key, so it is skipped"]);
+    fs::write(&config, "gateway: {profile_routes: {platform: slack}}\n").unwrap();
+    assert_eq!(
+        plan(root).blockers,
+        ["gateway.profile_routes must be a list of rules"]
+    );
+    profile(root, "work", "model: {}\n", "");
+    profile(root, "solo", "gateway: {standalone: true}\n", "");
+    fs::write(&config, "gateway:\n  profile_routes:\n    - {platform: slack, profile: work, bot_profile: solo}\n    - {platform: slack, profile: default, bot_profile: work}\n    - {platform: discord, profile: work, bot_profile: absent, enabled: false}\n").unwrap();
+    assert_eq!(
+        plan(root).blockers,
+        ["gateway.profile_routes entry 1: bot_profile would not be served"]
+    );
+}
+
+#[test]
+fn route_errors_identify_bad_fields_without_echoing_aliases_or_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("config.yaml"),format!(
+        "platforms:\n  slack: {{enabled: true, token: &private '{TOKEN}'}}\ngateway:\n  profile_routes:\n    - {{platform: slack, profile: default, bot_profile: *private}}\n    - {{platform: slack, profile: *private}}\n    - {{platform: slack, profile: default, chatid: 1}}\n"
+    )).unwrap();
+    let p = plan(tmp.path());
+    assert_eq!(
+        p.blockers,
+        [
+            "gateway.profile_routes entry 1: bot_profile would not be served",
+            "gateway.profile_routes entry 2: profile is not a valid profile name, so it is skipped",
+            "gateway.profile_routes entry 3: it contains an unknown field, so it is skipped",
+        ]
+    );
+    assert_no_piece_of(TOKEN, &p.render());
+    assert_no_piece_of(TOKEN, &p.to_json().to_string());
+}
+
+#[test]
+fn startup_repairs_are_used_in_memory_and_platform_aliases_are_private() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let raw = format!("OTHER=abcTELEGRAM_BOT_TOKEN={TOKEN}\n");
+    fs::write(root.join(".env"), &raw).unwrap();
+    profile(root, "work", &format!(
+        "platforms:\n  telegram: {{enabled: true, token: &private '{TOKEN}'}}\n  *private : {{enabled: true}}\n"
+    ), "");
+    let p = plan(root);
+    assert_eq!(p.blockers.len(), 2);
+    assert!(p.blockers[0].contains("split concatenated .env assignments"));
+    assert!(p.blockers[1].contains("same telegram credential"));
+    assert_eq!(p.unresolved.len(), 1);
+    assert_no_piece_of(TOKEN, &p.render());
+    assert_no_piece_of(TOKEN, &p.to_json().to_string());
+    assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), raw);
+}
+
+#[test]
+fn profiles_with_only_auxiliary_settings_are_not_omitted() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, file) in [("first", "gateway.json"), ("second", "cli-config.yaml")] {
+        let home = profile(tmp.path(), name, "", "");
+        fs::write(home.join(file), "{}").unwrap();
+    }
+    let p = plan(tmp.path());
+    assert_eq!(p.served, ["default", "first", "second"]);
+    assert_eq!(p.unresolved.len(), 2);
+    assert_eq!(p.status(), PlanStatus::Unresolved);
+}
+
+#[test]
+fn ntfy_topic_activates_only_profiles_that_allow_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let env = "NTFY_TOPIC=sample\nNTFY_TOKEN=test\n";
+    profile(root, "active", "", env);
+    profile(root, "off", "platforms: {ntfy: {enabled: false}}\n", env);
+    profile(root, "on", "platforms: {ntfy: {enabled: true}}\n", env);
+    profile(root, "empty", "", "NTFY_TOPIC=' '\n");
+    let p = plan_migration(root, &["NTFY_TOPIC"], None).unwrap();
+    assert_eq!(p.status(), PlanStatus::Unresolved);
+    assert_eq!(p.unresolved.len(), 3);
+    assert!(p.unresolved[0].starts_with("NTFY_TOPIC is set"));
+    assert!(p.unresolved[1].starts_with("active: ntfy is enabled"));
+    assert!(p.unresolved[2].starts_with("on: ntfy is enabled"));
 }
 
 #[test]

@@ -2,8 +2,8 @@
 /// `reformed gateway migrate --multiplex --dry-run` reads it so far; the gateway
 /// still serves one profile a process whatever it says.
 ///
-/// Read leniently: a value of the wrong type reads as unset, so a mistake here
-/// never stops the rest of `config.yaml` loading.
+/// Read flags leniently. Preserve routes even when malformed so an unrelated
+/// save cannot discard them before the planner reports the error.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GatewayHostingConfig {
     /// In the default profile: serve every named profile from this profile's
@@ -14,7 +14,8 @@ pub struct GatewayHostingConfig {
     pub standalone: bool,
     /// In the default profile: rules that send chats reaching its bots to
     /// another profile, kept as written; `hermes_gateway::multiplex` checks them.
-    pub profile_routes: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_routes: Option<serde_yaml::Value>,
 }
 
 impl GatewayHostingConfig {
@@ -25,10 +26,10 @@ impl GatewayHostingConfig {
 
 impl<'de> Deserialize<'de> for GatewayHostingConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = serde_json::Value::deserialize(deserializer)?;
+        let raw = serde_yaml::Value::deserialize(deserializer)?;
         let flag = |key: &str| match raw.get(key) {
-            Some(serde_json::Value::Bool(on)) => *on,
-            Some(serde_json::Value::String(token)) => matches!(
+            Some(serde_yaml::Value::Bool(on)) => *on,
+            Some(serde_yaml::Value::String(token)) => matches!(
                 token.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes" | "on"
             ),
@@ -37,11 +38,7 @@ impl<'de> Deserialize<'de> for GatewayHostingConfig {
         Ok(Self {
             multiplex_profiles: flag("multiplex_profiles"),
             standalone: flag("standalone"),
-            profile_routes: raw
-                .get("profile_routes")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
+            profile_routes: raw.get("profile_routes").cloned(),
         })
     }
 }
@@ -61,7 +58,10 @@ mod gateway_hosting_tests {
         let config = GatewayConfig::default();
         assert!(!config.gateway.multiplex_profiles);
         assert!(config.gateway.is_default());
-        assert!(serde_json::to_value(&config).unwrap().get("gateway").is_none());
+        assert!(serde_json::to_value(&config)
+            .unwrap()
+            .get("gateway")
+            .is_none());
     }
 
     #[test]
@@ -73,8 +73,8 @@ mod gateway_hosting_tests {
         assert!(read.standalone);
         assert!(!read.is_default());
         assert_eq!(
-            read.profile_routes,
-            [serde_json::json!({"platform": "telegram", "profile": "work", "chat_id": 42})]
+            serde_json::to_value(read.profile_routes).unwrap(),
+            serde_json::json!([{"platform": "telegram", "profile": "work", "chat_id": 42}])
         );
         for token in ["1", "true", "on"] {
             let yaml = format!("gateway: {{multiplex_profiles: '{token}'}}\n");
@@ -91,13 +91,48 @@ mod gateway_hosting_tests {
         for yaml in [
             "gateway: on\nmax_turns: 7\n",
             "gateway: [1, 2]\nmax_turns: 7\n",
-            "gateway:\n  multiplex_profiles: [true]\n  standalone: 1\n  profile_routes: {platform: telegram}\nmax_turns: 7\n",
+            "gateway:\n  multiplex_profiles: [true]\n  standalone: 1\nmax_turns: 7\n",
             "gateway:\nmax_turns: 7\n",
         ] {
             let config: GatewayConfig = serde_yaml::from_str(yaml).expect(yaml);
             assert_eq!(config.max_turns, 7, "{yaml}");
             assert!(config.gateway.is_default(), "{yaml}");
         }
+    }
+
+    #[test]
+    fn a_non_list_route_setting_is_reportable_without_losing_the_rest() {
+        for value in ["{platform: telegram}", "false", "null"] {
+            let yaml = format!("gateway:\n  profile_routes: {value}\nmax_turns: 7\n");
+            let config: GatewayConfig = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(config.max_turns, 7);
+            assert!(config
+                .gateway
+                .profile_routes
+                .as_ref()
+                .is_some_and(|routes| !routes.is_sequence()));
+            let saved = serde_yaml::to_string(&config).unwrap();
+            assert_eq!(hosting(&saved), config.gateway);
+        }
+        assert_eq!(
+            hosting("gateway: {profile_routes: []}").profile_routes,
+            Some(serde_yaml::Value::Sequence(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_non_json_route_key_survives_loading_merging_and_saving() {
+        let yaml =
+            "max_turns: 7\ngateway:\n  profile_routes:\n    - ? [broken, key]\n      : value\n";
+        let config: GatewayConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.max_turns, 7);
+        let merged = crate::merge_configs(&config, &GatewayConfig::default());
+        assert_eq!(merged.max_turns, 7);
+        assert_eq!(merged.gateway, config.gateway);
+        assert_eq!(
+            hosting(&serde_yaml::to_string(&merged).unwrap()),
+            config.gateway
+        );
     }
 
     #[test]

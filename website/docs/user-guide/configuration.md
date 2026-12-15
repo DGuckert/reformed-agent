@@ -1453,7 +1453,7 @@ gateway:
 A named profile can opt out with `gateway.standalone: true` in its own `config.yaml`.
 
 :::note Not active yet
-The gateway does not act on these settings yet: it still serves one profile a process, whatever `multiplex_profiles` says. So far only `reformed gateway migrate --multiplex --dry-run` reads them, to check whether your profiles could share one gateway. See [Profiles: one gateway for several profiles](/docs/user-guide/profiles#one-gateway-for-several-profiles).
+The gateway does not act on these settings yet: it still serves one profile a process, whatever `multiplex_profiles` says. So far only `reformed gateway migrate --multiplex --dry-run` reads them, to check whether your profiles could share one gateway. See [Profiles: one gateway for several profiles](/user-guide/profiles#one-gateway-for-several-profiles).
 :::
 
 A route matches when every field it sets (`user_id`, `thread_id`, `chat_id`, `guild_id`) equals the message's; the most specific route wins (`user_id` outranks `thread_id`, which outranks `chat_id`, then `guild_id`). Write numeric IDs as quoted strings. `bot_profile` names the profile whose bot must have received the message; leave it out for the default profile's bots. A wrongly typed value in `gateway:` reads as unset and does not stop the rest of `config.yaml` loading.

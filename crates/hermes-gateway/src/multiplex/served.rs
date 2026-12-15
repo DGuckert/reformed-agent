@@ -25,7 +25,7 @@ pub struct ServedSet {
 /// Which profiles under `root` (the default profile's home) its gateway would serve.
 ///
 /// Only folders count: `profiles/` also holds `/profile` overlay files such as `aliases.json`
-/// and `<name>.yaml`. A folder counts once it has a `config.yaml` or `.env`. A missing
+/// and `<name>.yaml`. A folder counts when it contains a gateway settings file. A missing
 /// `profiles/` leaves `default` alone; any other read error is returned, so no caller takes an
 /// unreadable folder for an empty one.
 pub fn profiles_to_serve(root: &Path) -> std::io::Result<ServedSet> {
@@ -42,13 +42,20 @@ pub fn profiles_to_serve(root: &Path) -> std::io::Result<ServedSet> {
     for entry in entries {
         let entry = entry?;
         let home = entry.path();
-        if !home.is_dir() {
-            continue;
+        match std::fs::metadata(&home) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => continue,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == "default" || !is_profile_name(&name) {
             set.invalid.push(name);
-        } else if home.join("config.yaml").exists() || home.join(".env").exists() {
+        } else if home.join("config.yaml").try_exists()?
+            || home.join(".env").try_exists()?
+            || home.join("cli-config.yaml").try_exists()?
+            || home.join("gateway.json").try_exists()?
+        {
             named.push((name, home));
         }
     }
@@ -57,7 +64,7 @@ pub fn profiles_to_serve(root: &Path) -> std::io::Result<ServedSet> {
     for (name, home) in named {
         let list = if profile_is_standalone(&home) {
             &mut set.standalone
-        } else if profile_is_parked(&home) {
+        } else if home.join(PARKED_MARKER).try_exists()? {
             &mut set.parked
         } else {
             &mut set.served

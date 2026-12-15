@@ -168,7 +168,7 @@ Each profile gets its own service name. They run independently.
 
 ### One gateway for several profiles
 
-Reformed Agent runs one gateway a profile. Serving every profile from the default profile's gateway, switched on with `gateway.multiplex_profiles` (see [Configuration](/docs/user-guide/configuration#multi-profile-gateway-hosting)), is planned but not active: the setting exists, and only a read-only check uses it so far. The API server and webhook listener have no `/p/<profile>/` paths: every path under `/p/`, `/p/default/` included, returns 404, unless you set a webhook path there yourself.
+Reformed Agent runs one gateway a profile. Serving every profile from the default profile's gateway, switched on with `gateway.multiplex_profiles` (see [Configuration](/user-guide/configuration#multi-profile-gateway-hosting)), is planned but not active: the setting exists, and only a read-only check uses it so far. The API server and webhook listener have no `/p/<profile>/` paths: every path under `/p/`, `/p/default/` included, returns 404, unless you set a webhook path there yourself.
 
 ```bash
 reformed gateway migrate --multiplex --dry-run          # readable plan
