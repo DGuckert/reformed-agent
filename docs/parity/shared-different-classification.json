@@ -100,6 +100,20 @@
       "ticket": 305
     },
     {
+      "classification": "intentional_divergence",
+      "owner": "yungSNAT",
+      "path": "README.es.md",
+      "rationale": "Spanish README is a shortened translation of this repository's README.md, not upstream's Spanish README; README.md stays the complete source.",
+      "ticket": 305
+    },
+    {
+      "classification": "intentional_divergence",
+      "owner": "yungSNAT",
+      "path": "README.zh-CN.md",
+      "rationale": "Simplified Chinese README is a shortened translation of this repository's README.md, not upstream's Chinese README; README.md stays the complete source.",
+      "ticket": 305
+    },
+    {
       "classification": "policy_only",
       "owner": "yungSNAT",
       "path": "SECURITY.md",

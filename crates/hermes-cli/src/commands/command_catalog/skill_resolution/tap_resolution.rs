@@ -511,6 +511,6 @@ async fn fetch_clawhub_skill_files_with_retry_delay(
     )))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tap_resolution_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog_skill_resolution_tap_resolution;

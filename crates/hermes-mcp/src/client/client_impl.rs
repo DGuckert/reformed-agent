@@ -22,6 +22,8 @@ impl McpClient {
             ping_unsupported: false,
             modern_stdio: false,
             modern_http: false,
+            supports_resources: false,
+            supports_prompts: false,
             connect_timeout: Duration::from_secs(MCP_CONNECT_TIMEOUT_SECS),
         }
     }
@@ -132,10 +134,31 @@ impl McpClient {
         self.modern_http = false;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
         if let Some(mut transport) = self.transport.take() {
             transport.close().await?;
         }
         Ok(())
+    }
+
+    /// Returns `true` if the server advertised MCP resources capability.
+    pub fn supports_resources(&self) -> bool {
+        self.supports_resources
+    }
+
+    /// Returns `true` if the server advertised MCP prompts capability.
+    pub fn supports_prompts(&self) -> bool {
+        self.supports_prompts
+    }
+
+    fn record_server_capabilities(&mut self, capabilities: &Value) {
+        self.supports_resources = capabilities
+            .get("resources")
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+        self.supports_prompts = capabilities
+            .get("prompts")
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
     }
 
     /// Returns `true` if the client is currently connected.
@@ -349,6 +372,8 @@ impl McpClient {
         self.connected_at = None;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
 
         let mut replacement = McpClient::new(config);
         if let Some(config) = sampling_config {
@@ -1097,6 +1122,8 @@ impl McpClient {
         self.connected_at = None;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
     }
 
     async fn recover_modern_stdio(&mut self) -> Result<(), McpError> {
@@ -1130,7 +1157,8 @@ impl McpClient {
                 return Ok(false);
             }
         }
-        Self::validate_discovery(response)?;
+        let capabilities = Self::validate_discovery(response)?;
+        self.record_server_capabilities(&capabilities);
         Ok(true)
     }
 
@@ -1141,7 +1169,8 @@ impl McpClient {
         let Some(response) = response else {
             return Ok(false);
         };
-        Self::validate_discovery(response)?;
+        let capabilities = Self::validate_discovery(response)?;
+        self.record_server_capabilities(&capabilities);
         Ok(true)
     }
 
@@ -1149,7 +1178,7 @@ impl McpClient {
         self.modern_stdio || self.modern_http
     }
 
-    fn validate_discovery(response: Value) -> Result<(), McpError> {
+    fn validate_discovery(response: Value) -> Result<Value, McpError> {
         let result = Self::parse_modern_result(response)?;
         let versions = result["supportedVersions"]
             .as_array()
@@ -1171,7 +1200,7 @@ impl McpClient {
                 message: "MCP server did not offer the current protocol version".to_string(),
             });
         }
-        Ok(())
+        Ok(result["capabilities"].clone())
     }
 
     fn transport_mut(&mut self) -> Result<&mut Box<dyn McpTransport>, McpError> {
@@ -1331,6 +1360,7 @@ impl McpClient {
         let result = self.send_legacy_request("initialize", params).await?;
         let init_result: InitializeResult =
             serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
+        self.record_server_capabilities(&init_result.capabilities);
 
         let version = SUPPORTED_VERSIONS
             .iter()
@@ -1432,6 +1462,6 @@ impl ToolHandler for RegisteredMcpToolHandler {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "client_impl_coverage_gen.rs"]
 mod coverage_gen_client_client_impl;

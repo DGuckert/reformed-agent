@@ -1030,6 +1030,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "app_impl_interaction_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_interaction;

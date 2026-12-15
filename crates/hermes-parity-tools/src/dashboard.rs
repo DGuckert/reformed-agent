@@ -423,6 +423,6 @@ pub fn run(args: DashboardArgs) -> Result<i32, String> {
     Ok(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "dashboard_coverage_gen.rs"]
 mod coverage_gen;
