@@ -343,7 +343,7 @@ async fn fetch_nous_live_models() -> Vec<String> {
         .await
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "live_catalog_coverage_gen.rs"]
 mod coverage_gen_model_switch_live_catalog;
 

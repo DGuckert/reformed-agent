@@ -617,6 +617,6 @@ fn fal_model_spec(model_path: &str) -> Option<FalModelSpec> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "fal_payloads_coverage_gen.rs"]
 mod coverage_gen;

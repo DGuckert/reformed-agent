@@ -126,7 +126,7 @@ pub fn unavailable_browser_backend(message: impl Into<String>) -> Arc<dyn Browse
     Arc::new(UnavailableBrowserBackend::new(message.into()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn explicit_provider_requested_from_env_or_config(provider: &str) -> bool {
     for key in [
         "HERMES_BROWSER_BACKEND",
@@ -144,17 +144,17 @@ fn explicit_provider_requested_from_env_or_config(provider: &str) -> bool {
     configured_browser_cloud_provider() == Some(provider)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn explicit_browser_use_requested_from_env_or_config() -> bool {
     explicit_provider_requested_from_env_or_config("browser-use")
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn explicit_browserbase_requested_from_env_or_config() -> bool {
     explicit_provider_requested_from_env_or_config("browserbase")
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn explicit_firecrawl_requested_from_env_or_config() -> bool {
     explicit_provider_requested_from_env_or_config("firecrawl")
 }
@@ -830,6 +830,6 @@ include!("browser/local_backends.rs");
 #[cfg(test)]
 pub(crate) mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "browser_coverage_gen.rs"]
 mod coverage_gen;

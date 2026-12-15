@@ -1452,6 +1452,6 @@ async fn github_repo_tree_with_base(
 
 include!("command_catalog/skill_resolution.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_catalog_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog;

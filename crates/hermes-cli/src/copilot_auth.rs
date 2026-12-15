@@ -234,7 +234,7 @@ fn validate_device_code_response(
 /// Run GitHub device flow and return the OAuth access token (store as `GITHUB_COPILOT_TOKEN`).
 pub async fn start_copilot_device_flow() -> Result<String, AgentError> {
     let cfg = DeviceFlowConfig::from_env();
-    #[cfg(test)]
+    #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
     let cfg = coverage_gen_copilot_auth::device_fixture_or(cfg);
     complete_device_flow(&cfg).await
 }
@@ -424,6 +424,6 @@ async fn poll_device_token(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "copilot_auth_coverage_gen.rs"]
 mod coverage_gen_copilot_auth;
