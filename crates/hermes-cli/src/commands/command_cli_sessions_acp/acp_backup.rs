@@ -775,6 +775,7 @@ fn restore_archive_entry_target(
     }
 }
 
+// Fixed limits apply to the whole archive, including members skipped during extraction.
 const MAX_BACKUP_RESTORE_ENTRIES: usize = 10_000;
 const MAX_BACKUP_RESTORE_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BACKUP_RESTORE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
@@ -797,7 +798,7 @@ impl Default for BackupRestoreLimits {
 }
 
 fn restore_backup_archive(
-    archive: &mut tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
+    archive: tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
     hermes_dir: &Path,
     home_dir: &Path,
 ) -> Result<(usize, usize), hermes_core::AgentError> {
@@ -810,12 +811,30 @@ fn restore_backup_archive(
 }
 
 fn restore_backup_archive_with_limits(
-    archive: &mut tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
+    mut archive: tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
     hermes_dir: &Path,
     home_dir: &Path,
     limits: BackupRestoreLimits,
 ) -> Result<(usize, usize), hermes_core::AgentError> {
+    use std::io::Seek;
+
+    // Reject an over-budget archive before overwriting any files. Recheck while
+    // unpacking in case the file changes between passes. I/O errors during the
+    // second pass can still leave a partial restore.
+    read_backup_entries(&mut archive, limits, None)?;
+    let mut file = archive.into_inner().into_inner();
+    file.rewind()
+        .map_err(|e| hermes_core::AgentError::Io(format!("Rewind backup: {e}")))?;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     std::fs::create_dir_all(hermes_dir).map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+    read_backup_entries(&mut archive, limits, Some((hermes_dir, home_dir)))
+}
+
+fn read_backup_entries(
+    archive: &mut tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
+    limits: BackupRestoreLimits,
+    destinations: Option<(&Path, &Path)>,
+) -> Result<(usize, usize), hermes_core::AgentError> {
     let mut restored = 0usize;
     let mut restored_external = 0usize;
     let mut entry_count = 0usize;
@@ -838,25 +857,8 @@ fn restore_backup_archive_with_limits(
             .path()
             .map_err(|e| hermes_core::AgentError::Io(format!("Archive path error: {}", e)))?
             .into_owned();
-        let Some(target) = restore_archive_entry_target(&entry_path, hermes_dir, home_dir) else {
-            continue;
-        };
-        let is_external = safe_relative_archive_path(&entry_path)
-            .and_then(|p| p.components().next().map(|c| c.as_os_str().to_owned()))
-            .is_some_and(|first| first == CLI_BACKUP_EXTERNAL_PREFIX);
-        let entry_type = entry.header().entry_type();
-
-        if entry_type.is_dir() {
-            std::fs::create_dir_all(&target)
-                .map_err(|e| hermes_core::AgentError::Io(format!("Create dir error: {}", e)))?;
-            continue;
-        }
-        if !(entry_type.is_file() || entry_type == tar::EntryType::Regular) {
-            continue;
-        }
-        let entry_size = entry.header().size().map_err(|e| {
-            hermes_core::AgentError::Io(format!("Archive entry size error: {}", e))
-        })?;
+        // PAX metadata can override the size in the raw tar header.
+        let entry_size = entry.size();
         if entry_size > limits.max_entry_bytes {
             return Err(hermes_core::AgentError::Io(format!(
                 "Archive entry {} exceeds maximum size limit ({} > {} bytes)",
@@ -874,6 +876,25 @@ fn restore_backup_archive_with_limits(
                     limits.max_total_bytes
                 ))
             })?;
+        let Some((hermes_dir, home_dir)) = destinations else {
+            continue;
+        };
+        let Some(target) = restore_archive_entry_target(&entry_path, hermes_dir, home_dir) else {
+            continue;
+        };
+        let is_external = safe_relative_archive_path(&entry_path)
+            .and_then(|p| p.components().next().map(|c| c.as_os_str().to_owned()))
+            .is_some_and(|first| first == CLI_BACKUP_EXTERNAL_PREFIX);
+        let entry_type = entry.header().entry_type();
+
+        if entry_type.is_dir() {
+            std::fs::create_dir_all(&target)
+                .map_err(|e| hermes_core::AgentError::Io(format!("Create dir error: {}", e)))?;
+            continue;
+        }
+        if !(entry_type.is_file() || entry_type == tar::EntryType::Regular) {
+            continue;
+        }
         let parent = target.parent().expect("backup target has parent directory");
         std::fs::create_dir_all(parent)
             .map_err(|e| hermes_core::AgentError::Io(format!("Create dir error: {}", e)))?;
@@ -969,10 +990,6 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
     println!("Importing configuration from: {}", path);
 
     let hermes_dir = hermes_config::hermes_home();
-    tokio::fs::create_dir_all(&hermes_dir)
-        .await
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-
     let archive_path = path.clone();
     let restore_dir = hermes_dir.clone();
     let (restored, restored_external) = tokio::task::spawn_blocking(move || {
@@ -980,9 +997,9 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
             hermes_core::AgentError::Io(format!("Cannot open {}: {}", archive_path, e))
         })?;
         let dec = flate2::read::GzDecoder::new(file);
-        let mut archive = tar::Archive::new(dec);
+        let archive = tar::Archive::new(dec);
         let home_dir = crate::account_home().unwrap_or_else(|| PathBuf::from("."));
-        restore_backup_archive(&mut archive, &restore_dir, &home_dir)
+        restore_backup_archive(archive, &restore_dir, &home_dir)
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
@@ -1044,9 +1061,9 @@ mod restore_limit_tests {
             ],
         );
         let file = std::fs::File::open(&archive_path).unwrap();
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
         let err = restore_backup_archive_with_limits(
-            &mut archive,
+            archive,
             &hermes,
             &home,
             BackupRestoreLimits {
@@ -1057,6 +1074,7 @@ mod restore_limit_tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("maximum entry count limit"));
+        assert!(!hermes.exists());
     }
 
     #[test]
@@ -1067,9 +1085,9 @@ mod restore_limit_tests {
         let home = sandbox.path().join("home");
         build_tar_gz(&archive_path, &[("hermes/big.bin", b"0123456789")]);
         let file = std::fs::File::open(&archive_path).unwrap();
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
         let err = restore_backup_archive_with_limits(
-            &mut archive,
+            archive,
             &hermes,
             &home,
             BackupRestoreLimits {
@@ -1088,14 +1106,16 @@ mod restore_limit_tests {
         let archive_path = sandbox.path().join("big-total.tar.gz");
         let hermes = sandbox.path().join("hermes");
         let home = sandbox.path().join("home");
+        std::fs::create_dir_all(&hermes).unwrap();
+        std::fs::write(hermes.join("one.bin"), b"original").unwrap();
         build_tar_gz(
             &archive_path,
             &[("hermes/one.bin", b"12345"), ("hermes/two.bin", b"67890")],
         );
         let file = std::fs::File::open(&archive_path).unwrap();
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
         let err = restore_backup_archive_with_limits(
-            &mut archive,
+            archive,
             &hermes,
             &home,
             BackupRestoreLimits {
@@ -1105,7 +1125,50 @@ mod restore_limit_tests {
             },
         )
         .unwrap_err();
-        assert!(err.to_string().contains("maximum total extracted size limit"));
+        assert!(err
+            .to_string()
+            .contains("maximum total extracted size limit"));
+        assert_eq!(std::fs::read(hermes.join("one.bin")).unwrap(), b"original");
+        assert!(!hermes.join("two.bin").exists());
+    }
+
+    #[test]
+    fn restore_counts_the_effective_pax_size() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let path = sandbox.path().join("pax.tar.gz");
+        let file = std::fs::File::create(&path).unwrap();
+        let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut tar = tar::Builder::new(enc);
+        tar.append_pax_extensions([("size", b"5".as_slice())])
+            .unwrap();
+        let mut header = tar::Header::new_ustar();
+        header.set_size(0);
+        header.set_mode(0o600);
+        tar.append_data(&mut header, "hermes/data", b"hello".as_slice())
+            .unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+
+        let dest = sandbox.path().join("restore");
+        for (max_entry_bytes, max_total_bytes, reason) in [
+            (4, 5, "maximum size limit"),
+            (5, 4, "maximum total extracted size limit"),
+        ] {
+            let file = std::fs::File::open(&path).unwrap();
+            let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+            let limits = BackupRestoreLimits {
+                max_entries: 1,
+                max_entry_bytes,
+                max_total_bytes,
+            };
+            let err =
+                restore_backup_archive_with_limits(archive, &dest, &dest, limits).unwrap_err();
+            assert!(err.to_string().contains(reason), "{err}");
+            assert!(!dest.exists());
+        }
+        let file = std::fs::File::open(path).unwrap();
+        let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        restore_backup_archive(archive, &dest, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("data")).unwrap(), b"hello");
     }
 
     #[test]
@@ -1119,9 +1182,9 @@ mod restore_limit_tests {
             &[("hermes/one.txt", b"hello"), ("hermes/two.txt", b"world")],
         );
         let file = std::fs::File::open(&archive_path).unwrap();
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
         let (restored, external) = restore_backup_archive_with_limits(
-            &mut archive,
+            archive,
             &hermes,
             &home,
             BackupRestoreLimits {
