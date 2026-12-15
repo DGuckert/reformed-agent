@@ -31,7 +31,14 @@ pub mod handoff_switch;
 pub mod key_verify;
 pub mod local_policy;
 pub mod routing_policy;
+pub mod startup_fallback;
 pub mod zdr_policy;
+
+pub use startup_fallback::{
+    candidate_startup_routes, init_client_with_fallback_routes,
+    init_client_with_fallback_routes_async, StartupClientSelection, StartupFallbackError,
+    StartupRouteFailure,
+};
 
 pub use handoff_switch::{
     prepare_provider_handoff, DestinationCapabilities, HandoffSwitchError, HandoffTrigger,

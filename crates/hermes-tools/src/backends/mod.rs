@@ -28,3 +28,4 @@ pub mod video;
 pub mod video_gen;
 pub mod vision;
 pub mod web;
+pub mod web_search_guard;

@@ -347,14 +347,13 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
     }
 
     let root = server.uri();
-    assert_eq!(
-        execution_error(
-            parallel_at(&format!("{root}/status"))
-                .extract(ARTICLE_URL, false)
-                .await
-        ),
-        "Parallel API error (429 Too Many Requests): quota exhausted"
+    let parallel_status_err = execution_error(
+        parallel_at(&format!("{root}/status"))
+            .extract(ARTICLE_URL, false)
+            .await,
     );
+    assert_eq!(parallel_status_err, "Parallel API error (HTTP 429)");
+    assert!(!parallel_status_err.contains("quota exhausted"));
     assert!(
         execution_error(parallel_at(&root).extract(ARTICLE_URL, false).await)
             .starts_with("Failed to parse Parallel response:")
@@ -384,6 +383,45 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
     };
     assert!(execution_error(extract.extract(ARTICLE_URL, false).await)
         .starts_with("Failed to parse Firecrawl response:"));
+
+    for (route, code) in [
+        ("/err/responses", 502),
+        ("/err/v1/search", 503),
+        ("/err/v1/scrape", 500),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(code).set_body_string("secret-upstream-token"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let err_root = format!("{root}/err");
+    let xai_err = execution_error(xai_at(&err_root).search("weather", 1, None).await);
+    assert_eq!(xai_err, "xAI web search API error (HTTP 502)");
+    assert!(!xai_err.contains("secret-upstream-token"));
+
+    let fc_search_err = execution_error(
+        FirecrawlSearchBackend {
+            client: local_client(),
+            transport: direct_at(&err_root),
+        }
+        .search("weather", 1, None)
+        .await,
+    );
+    assert_eq!(fc_search_err, "Firecrawl search API error (HTTP 503)");
+    assert!(!fc_search_err.contains("secret-upstream-token"));
+
+    let fc_extract_err = execution_error(
+        FirecrawlExtractBackend {
+            client: local_client(),
+            transport: direct_at(&err_root),
+        }
+        .extract(ARTICLE_URL, false)
+        .await,
+    );
+    assert_eq!(fc_extract_err, "Firecrawl API error (HTTP 500)");
+    assert!(!fc_extract_err.contains("secret-upstream-token"));
 }
 
 #[tokio::test]

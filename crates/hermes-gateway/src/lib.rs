@@ -36,6 +36,7 @@ pub mod stream;
 pub mod tool_backends;
 pub mod voice;
 pub mod voice_mixer;
+pub mod voice_speech_guard;
 
 #[cfg(test)]
 #[allow(

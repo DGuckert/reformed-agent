@@ -488,10 +488,12 @@ mod web_search_env_tests {
             "data": {
                 "web": [{"title": "Rust", "url": "https://rust-lang.org", "description": "lang"}]
             }
-        }));
+        }))
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["title"], "Rust");
         assert_eq!(rows[0]["text"], "lang");
+        assert!(normalize_firecrawl_search_results(&json!({"data": "bad"})).is_err());
     }
 
     #[test]
@@ -551,10 +553,12 @@ mod web_search_env_tests {
                 ]
             }),
             1,
-        );
+        )
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["description"], "one two");
         assert_eq!(rows[0]["position"], 1);
+        assert!(normalize_parallel_search_results(&json!({"results": "bad"}), 1).is_err());
 
         let docs = normalize_parallel_extract_documents(
             &json!({

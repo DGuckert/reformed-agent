@@ -59,7 +59,7 @@ impl ParallelWebBackend {
                 &body,
             )
             .await?;
-        let formatted = normalize_parallel_search_results(&data, limit);
+        let formatted = normalize_parallel_search_results(&data, limit)?;
         let source_summary = source_quality_summary(&formatted);
         serde_json::to_string_pretty(&json!({
             "results": formatted,
@@ -106,14 +106,14 @@ impl ParallelWebBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Parallel request failed: {e}")))?;
         let status = resp.status();
+        if !status.is_success() {
+            return Err(
+                crate::backends::web_search_guard::sanitize_search_http_error("Parallel", status),
+            );
+        }
         let text = resp.text().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to read Parallel response: {e}"))
         })?;
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Parallel API error ({status}): {text}"
-            )));
-        }
         serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Parallel response: {e}"))
         })
@@ -165,50 +165,49 @@ fn parallel_search_mode_from_env() -> String {
     }
 }
 
-fn normalize_parallel_search_results(response: &Value, limit: usize) -> Vec<Value> {
-    let rows = response
-        .get("results")
-        .and_then(Value::as_array)
-        .or_else(|| response.pointer("/data/web").and_then(Value::as_array));
+fn normalize_parallel_search_results(
+    response: &Value,
+    limit: usize,
+) -> Result<Vec<Value>, ToolError> {
+    let rows = crate::backends::web_search_guard::extract_search_result_objects(
+        "Parallel",
+        response,
+        &["/results", "/data/web"],
+    )?;
     let normalized: Vec<Value> = rows
-        .map(|rows| {
-            rows.iter()
-                .enumerate()
-                .map(|(idx, row)| {
-                    let description = row
-                        .get("excerpts")
-                        .and_then(Value::as_array)
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .filter(|v| !v.trim().is_empty())
-                        .or_else(|| {
-                            ["description", "snippet", "text", "content"]
-                                .iter()
-                                .find_map(|key| {
-                                    row.get(*key).and_then(Value::as_str).map(str::to_string)
-                                })
-                        })
-                        .unwrap_or_default();
-                    search_result(
-                        row.get("title").and_then(Value::as_str).unwrap_or(""),
-                        row.get("url").and_then(Value::as_str).unwrap_or(""),
-                        description,
-                        row.get("score").and_then(Value::as_f64),
-                        idx + 1,
-                    )
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| {
+            let description = row
+                .get("excerpts")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 })
-                .collect()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| {
+                    ["description", "snippet", "text", "content"]
+                        .iter()
+                        .find_map(|key| row.get(*key).and_then(Value::as_str).map(str::to_string))
+                })
+                .unwrap_or_default();
+            search_result(
+                row.get("title").and_then(Value::as_str).unwrap_or(""),
+                row.get("url").and_then(Value::as_str).unwrap_or(""),
+                description,
+                row.get("score").and_then(Value::as_f64),
+                idx + 1,
+            )
         })
-        .unwrap_or_default();
-    ranked_search_results(normalized)
+        .collect();
+    Ok(ranked_search_results(normalized)
         .into_iter()
         .take(limit)
-        .collect()
+        .collect())
 }
 
 fn normalize_parallel_extract_documents(response: &Value, requested_urls: &[&str]) -> Vec<Value> {
@@ -681,14 +680,17 @@ impl WebSearchBackend for XaiWebSearchBackend {
             })?;
 
         let status = resp.status();
+        if !status.is_success() {
+            return Err(
+                crate::backends::web_search_guard::sanitize_search_http_error(
+                    "xAI web search",
+                    status,
+                ),
+            );
+        }
         let text = resp.text().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to read xAI web search response: {e}"))
         })?;
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "xAI web search API error ({status}): {text}"
-            )));
-        }
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse xAI web search response: {e}"))
@@ -1018,21 +1020,22 @@ impl WebSearchBackend for FirecrawlSearchBackend {
             ToolError::ExecutionFailed(format!("Firecrawl search request failed: {}", e))
         })?;
         let status = resp.status();
+        if !status.is_success() {
+            return Err(
+                crate::backends::web_search_guard::sanitize_search_http_error(
+                    "Firecrawl search",
+                    status,
+                ),
+            );
+        }
         let text = resp.text().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to read Firecrawl search response: {}", e))
         })?;
 
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Firecrawl search API error ({}): {}",
-                status, text
-            )));
-        }
-
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Firecrawl search response: {}", e))
         })?;
-        let formatted = normalize_firecrawl_search_results(&data);
+        let formatted = normalize_firecrawl_search_results(&data)?;
         let source_summary = source_quality_summary(&formatted);
         let out = json!({
             "results": formatted,
@@ -1043,22 +1046,14 @@ impl WebSearchBackend for FirecrawlSearchBackend {
     }
 }
 
-fn normalize_firecrawl_search_results(response: &Value) -> Vec<Value> {
-    let candidates = [
-        response.get("data"),
-        response.get("data").and_then(|d| d.get("web")),
-        response.get("data").and_then(|d| d.get("results")),
-        response.get("web"),
-        response.get("results"),
-    ];
-
-    let rows: Vec<Value> = candidates
-        .into_iter()
-        .flatten()
-        .find_map(|v| v.as_array())
-        .map(|results| {
-            results
-                .iter()
+fn normalize_firecrawl_search_results(response: &Value) -> Result<Vec<Value>, ToolError> {
+    let results = crate::backends::web_search_guard::extract_search_result_objects(
+        "Firecrawl search",
+        response,
+        &["/data", "/data/web", "/data/results", "/web", "/results"],
+    )?;
+    let rows: Vec<Value> = results
+        .iter()
                 .enumerate()
                 .map(|(idx, result)| {
                     let title = result.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -1078,10 +1073,8 @@ fn normalize_firecrawl_search_results(response: &Value) -> Vec<Value> {
                         idx + 1,
                     )
                 })
-                .collect()
-        })
-        .unwrap_or_default();
-    ranked_search_results(rows)
+        .collect();
+    Ok(ranked_search_results(rows))
 }
 
 /// Real Firecrawl API extract backend.
@@ -1173,16 +1166,14 @@ impl WebExtractBackend for FirecrawlExtractBackend {
         .map_err(|e| ToolError::ExecutionFailed(format!("Firecrawl API request failed: {}", e)))?;
 
         let status = resp.status();
+        if !status.is_success() {
+            return Err(
+                crate::backends::web_search_guard::sanitize_search_http_error("Firecrawl", status),
+            );
+        }
         let text = resp.text().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to read Firecrawl response: {}", e))
         })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Firecrawl API error ({}): {}",
-                status, text
-            )));
-        }
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Firecrawl response: {}", e))
