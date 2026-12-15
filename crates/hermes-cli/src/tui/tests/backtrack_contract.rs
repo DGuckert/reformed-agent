@@ -47,8 +47,7 @@ fn backtrack_stored_rows(app: &App) -> Vec<(String, bool)> {
             ))
         })
         .unwrap();
-    let rows = rows.collect::<Result<_, _>>().unwrap();
-    rows
+    rows.collect::<Result<_, _>>().unwrap()
 }
 
 fn backtrack_persist(app: &App, messages: &[Message]) {
@@ -408,16 +407,19 @@ fn a_pick_from_a_history_that_changed_while_the_picker_was_open_is_refused() {
     // Values that name no user message in this history arm nothing.
     let app = backtrack_fixture_app();
     let fp = format!("{:016x}", history_fingerprint(&app));
-    for value in [
+    for (case, value) in [
         format!("2:{fp}"),
         "3:0000000000000000".into(),
         format!("9:{fp}"),
         "3".into(),
         format!("x:{fp}"),
         "3:nothex".into(),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         state.backtrack_begin_edit(&app, &value);
-        assert!(state.backtrack_edit.is_none(), "{value}");
+        assert!(state.backtrack_edit.is_none(), "case {case}");
         assert_eq!(state.status_message, BACKTRACK_STALE_PICK);
     }
 }
@@ -429,7 +431,8 @@ fn a_history_that_changed_after_the_pick_refuses_the_rewind_and_keeps_the_edit()
     ) {
         return;
     }
-    let changes: [(&str, fn(&mut App)); 5] = [
+    type HistoryChange = (&'static str, fn(&mut App));
+    let changes: [HistoryChange; 5] = [
         // Same text at the same user-turn position, different message.
         ("a duplicate prompt inserted before it", |app| {
             app.messages.splice(

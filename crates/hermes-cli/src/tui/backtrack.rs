@@ -35,25 +35,24 @@ pub(super) struct BacktrackEdit {
     content: Option<String>,
 }
 
-/// Deterministic FNV-1a fingerprint over the session id and every message in
-/// the conversation so any insertion, deletion, or same-length replacement
-/// invalidates an open picker or armed edit.
+/// Deterministic SHA-256 fingerprint (first 64 bits) over the session id and
+/// every message in the conversation so any insertion, deletion, or same-length
+/// replacement invalidates an open picker or armed edit.
 pub(super) fn history_fingerprint(app: &App) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mix = |h: &mut u64, bytes: &[u8]| {
-        for &b in bytes {
-            *h ^= u64::from(b);
-            *h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-        *h ^= 0xff;
-        *h = h.wrapping_mul(0x0100_0000_01b3);
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    let mix = |hasher: &mut Sha256, bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
     };
-    mix(&mut hash, app.session_id.as_bytes());
-    mix(&mut hash, &(app.messages.len() as u64).to_le_bytes());
+    mix(&mut hasher, app.session_id.as_bytes());
+    hasher.update((app.messages.len() as u64).to_le_bytes());
     for m in &app.messages {
-        mix(&mut hash, &serde_json::to_vec(m).unwrap_or_default());
+        mix(&mut hasher, &serde_json::to_vec(m).unwrap_or_default());
     }
-    hash
+    let digest = hasher.finalize();
+    u64::from_le_bytes(digest[..8].try_into().expect("SHA-256 yields 32 bytes"))
 }
 
 /// Positions of every user turn, oldest first: the turns `/undo` counts.
