@@ -168,6 +168,11 @@ pub(crate) mod tests {
             typing.send("typed for a\n").unwrap();
             assert_eq!(shown.recv_timeout(WAIT).unwrap(), "b> ");
             asks.recv_timeout(WAIT).unwrap();
+            assert_eq!(
+                shown.recv_timeout(POLL * 2),
+                Err(RecvTimeoutError::Timeout),
+                "a slow answer should leave the prompt open without repeating it"
+            );
             typing.send("fresh\n").unwrap();
             assert_eq!(second.join().unwrap().unwrap(), "fresh\n");
         });
