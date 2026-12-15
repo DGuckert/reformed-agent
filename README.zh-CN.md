@@ -58,14 +58,14 @@ curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/r
 brew install local/reformed/reformed-agent
 ```
 
-Debian、Ubuntu、Fedora 和 Rocky Linux（`x86_64`、`aarch64`）：从 v0.22.0 之后的第一个版本起，每个版本还会为每种架构提供 `.deb` 和 `.rpm` 包（v0.22.0 本身没有）。它们会把 `reformed` 安装到 `/usr/bin`：
+Debian、Ubuntu、Fedora 和 Rocky Linux（`x86_64`、`aarch64`）：从 v0.22.0 之后的第一个版本起，每个版本还会为每种架构提供 `.deb` 和 `.rpm` 包（v0.22.0 本身没有）。它们会把 `reformed` 安装到 `/usr/bin`，请使用系统包管理器（具备管理员权限）安装：
 
 ```bash
-sudo dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
-sudo rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
-`x86_64` 包使用静态 musl 构建，可安装在任何 glibc 系统上；`aarch64` 包使用 glibc 构建，需要 glibc 2.39 或更高版本。安装前请先用 `SHA256SUMS` 校验文件。卸载命令为 `sudo dpkg --purge reformed-agent` 或 `sudo rpm -e reformed-agent`。这些包不运行任何脚本。
+`x86_64` 包使用静态 musl 构建，可安装在任何 glibc 系统上；`aarch64` 包使用 glibc 构建，需要 glibc 2.39 或更高版本。安装前请先用 `SHA256SUMS` 校验文件。卸载命令为 `dpkg --purge reformed-agent` 或 `rpm -e reformed-agent`。这些包不运行任何脚本。
 
 **校验与签名。** `install.sh` 和 [`scripts/install.ps1`](./scripts/install.ps1) 在解包前会用发布中的 `SHA256SUMS` 校验文件；如果 `PATH` 中有 `cosign`，还会校验 `SHA256SUMS` 的签名。v0.22.0 之后的版本使用 cosign 3 签名，请用 cosign 3.0 或更高版本校验。设置 `HERMES_REQUIRE_SIGNATURE=true` 后，无法通过这种方式校验的安装会被拒绝。`install.sh` 会拒绝低于 3.1.3 的 cosign（2.x 系列为低于 2.6.5），因为旧版本可能接受伪造的签名包。
 
@@ -91,7 +91,7 @@ docker run --rm ghcr.io/yungsnat/reformed-agent:<version> --version
 
 ### 桌面应用
 
-从 v0.23.0 起，可以在 [Releases](https://github.com/yungSNAT/reformed-agent/releases) 下载桌面安装包，并用 `SHA256SUMS` 校验：Windows x86_64 用 MSI，Apple 芯片 Mac 用 DMG，Linux x86_64 用 AppImage。如果 Windows 安装完成后 v0.23.0 无法打开，请安装 [v0.23.1](./docs/releases/v0.23.1.md) 或更高版本。在 Linux 上，AppImage 需要 `libxkbcommon-x11` 才能在 X11 下打开窗口；Debian 或 Ubuntu 可运行 `sudo apt install libxkbcommon-x11-0` 安装。
+从 v0.23.0 起，可以在 [Releases](https://github.com/yungSNAT/reformed-agent/releases) 下载桌面安装包，并用 `SHA256SUMS` 校验：Windows x86_64 用 MSI，Apple 芯片 Mac 用 DMG，Linux x86_64 用 AppImage。如果 Windows 安装完成后 v0.23.0 无法打开，请安装 [v0.23.1](./docs/releases/v0.23.1.md) 或更高版本。在 Linux 上，AppImage 需要 `libxkbcommon-x11` 才能在 X11 下打开窗口；Debian 或 Ubuntu 可使用管理员权限运行 `apt install libxkbcommon-x11-0` 安装 `libxkbcommon-x11-0` 包。
 
 ```bash
 chmod +x reformed-desktop-linux-x86_64.AppImage
