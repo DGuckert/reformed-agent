@@ -72,7 +72,7 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         .expect("open tmp dir");
     for name in [String::new(), "bad\0name".into(), "a".repeat(32_768)] {
         assert!(matches!(
-            super::windows::nt_open_relative(&tmp_handle, std::ffi::OsStr::new(&name), false),
+            super::windows::nt_open_relative(Some(&tmp_handle), std::ffi::OsStr::new(&name), false),
             Err(ManagedPolicyError::Unreadable(_))
         ));
     }
@@ -84,11 +84,11 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         .open(tmp.path().join("locked"))
         .unwrap();
     assert!(matches!(
-        super::windows::nt_open_relative(&tmp_handle, std::ffi::OsStr::new("locked"), false),
+        super::windows::nt_open_relative(Some(&tmp_handle), std::ffi::OsStr::new("locked"), false),
         Err(ManagedPolicyError::Unreadable(_))
     ));
     let junc_handle =
-        super::windows::nt_open_relative(&tmp_handle, std::ffi::OsStr::new("junc_dir"), true)
+        super::windows::nt_open_relative(Some(&tmp_handle), std::ffi::OsStr::new("junc_dir"), true)
             .expect("nt_open_relative junction")
             .expect("junction handle");
     assert!(matches!(

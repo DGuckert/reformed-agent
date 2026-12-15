@@ -362,6 +362,6 @@ mod git_output_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "release_readiness_coverage_gen.rs"]
 mod coverage_gen;
