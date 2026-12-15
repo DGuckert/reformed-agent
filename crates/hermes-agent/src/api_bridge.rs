@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_core::{
-    AgentError, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole, StreamChunk,
-    StreamDelta, ToolCallDelta, ToolSchema, UsageStats,
+    AgentError, LlmProvider, LlmResponse, Message, MessageRole, StreamChunk, StreamDelta,
+    ToolSchema, UsageStats,
 };
 #[cfg(test)]
 use hermes_core::{FunctionCall, ToolCall};
@@ -64,6 +64,9 @@ pub struct CodexProvider {
     replaced_api_key: ReplacedKey,
     /// Whether `api_key` was loaded from the OAuth token store.
     credential_from_oauth_store: bool,
+    /// Deferred client construction error so builder calls never silently
+    /// retain a previous redirect-capable client.
+    client_build_error: Option<String>,
 }
 
 impl CodexProvider {
@@ -82,26 +85,55 @@ impl CodexProvider {
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
             credential_from_oauth_store: false,
+            client_build_error: None,
+        }
+    }
+
+    fn policy_allows_redirects(policy: HttpTransportPolicy) -> bool {
+        matches!(
+            policy,
+            HttpTransportPolicy::Default | HttpTransportPolicy::SameOriginRedirect
+        )
+    }
+
+    fn effective_transport_policy(&self) -> HttpTransportPolicy {
+        if self.credential_from_oauth_store()
+            && Self::policy_allows_redirects(self.transport_policy)
+        {
+            HttpTransportPolicy::NoRedirect
+        } else {
+            self.transport_policy
+        }
+    }
+
+    fn rebuild_client_with(
+        &mut self,
+        build: impl FnOnce(Option<Duration>, HttpTransportPolicy) -> Result<Client, AgentError>,
+    ) {
+        match build(self.request_timeout, self.effective_transport_policy()) {
+            Ok(client) => {
+                self.client = client;
+                self.client_build_error = None;
+            }
+            Err(err) => self.client_build_error = Some(err.to_string()),
         }
     }
 
     /// Record whether this provider's credential came from the OAuth store.
     /// OAuth-backed Codex requests never follow redirects so credentials cannot
-    /// leave the official endpoint.
+    /// leave the official endpoint, while preserving stricter no-proxy policies.
     pub fn with_oauth_store_credential(mut self, from_oauth_store: bool) -> Self {
         self.credential_from_oauth_store = from_oauth_store;
         if from_oauth_store {
-            self.transport_policy = HttpTransportPolicy::NoRedirect;
-            if let Ok(client) =
-                build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
-            {
-                self.client = client;
-            }
+            self.rebuild_client_with(build_provider_http_client_with_policy);
         }
         self
     }
 
     fn ensure_oauth_endpoint_allowed(&self) -> Result<(), AgentError> {
+        if let Some(err) = &self.client_build_error {
+            return Err(AgentError::Config(err.clone()));
+        }
         if self.credential_from_oauth_store() && !is_official_codex_base_url(&self.base_url) {
             return Err(AgentError::AuthFailed(
                 "Refusing to send Codex OAuth credentials to a non-official endpoint; configure an explicit API key for custom endpoints.".to_string(),
@@ -127,23 +159,28 @@ impl CodexProvider {
 
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        if let Ok(client) =
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
-        {
-            self.client = client;
-        }
+        self.rebuild_client_with(build_provider_http_client_with_policy);
         self
     }
 
     /// Apply a transport-level isolation policy (e.g. `LocalOnly`, `NoRedirect`,
-    /// or explicit `Default` opt-out).
+    /// or explicit `Default` opt-out). Rejects redirect-enabling policies when
+    /// OAuth store credentials are active.
     pub fn with_transport_policy(
         mut self,
         policy: HttpTransportPolicy,
     ) -> Result<Self, AgentError> {
+        if self.credential_from_oauth_store() && Self::policy_allows_redirects(policy) {
+            return Err(AgentError::Config(
+                "Codex OAuth credentials require a no-redirect transport policy.".to_string(),
+            ));
+        }
         self.transport_policy = policy;
-        self.client =
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
+        self.client = build_provider_http_client_with_policy(
+            self.request_timeout,
+            self.effective_transport_policy(),
+        )?;
+        self.client_build_error = None;
         Ok(self)
     }
 
@@ -484,7 +521,7 @@ impl CodexProvider {
         {
             if parsed.message.content.is_some()
                 || parsed.message.tool_calls.is_some()
-                || parsed.finish_reason.as_deref() != Some("stop")
+                || parsed.finish_reason.as_deref().is_some_and(|r| r != "stop")
             {
                 return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
             }
@@ -707,6 +744,7 @@ impl LlmProvider for CodexProvider {
                 }
             };
 
+            let mut tool_buffer = codex_guard::StreamToolCallBuffer::default();
             while let Some(event_block) = events.next().await {
                 let event_block = match event_block {
                     Ok(block) => block,
@@ -733,32 +771,31 @@ impl LlmProvider for CodexProvider {
                             });
                         }
                     }
+                    "response.output_item.added" => {
+                        tool_buffer.push_output_item_added(&json);
+                    }
                     "response.function_call_arguments.delta" => {
-                        let call_id = json.get("call_id").and_then(|i| i.as_str()).map(|s| s.to_string());
-                        let name = json.get("name").and_then(|n| n.as_str()).map(|s| s.to_string());
-                        let args_delta = json.get("delta").and_then(|d| d.as_str()).map(|s| s.to_string());
-                        yield Ok(StreamChunk {
-                            delta: Some(StreamDelta {
-                                content: None,
-                                tool_calls: Some(vec![ToolCallDelta {
-                                    index: 0,
-                                    id: call_id,
-                                    function: Some(FunctionCallDelta {
-                                        name,
-                                        arguments: args_delta,
-                                    }),
-                                }]),
-                                extra: None,
-                            }),
-                            finish_reason: None,
-                            usage: None,
-                        });
+                        tool_buffer.push_arguments_delta(&json);
                     }
                     "response.completed" => {
-                        let usage = json.get("response").and_then(|r| r.get("usage")).map(responses_usage);
+                        let resp_obj = json.get("response");
+                        let usage = resp_obj.and_then(|r| r.get("usage")).map(responses_usage);
+                        let (validated_calls, finish_reason) =
+                            tool_buffer.finalize_completed(resp_obj);
+                        if !validated_calls.is_empty() {
+                            yield Ok(StreamChunk {
+                                delta: Some(StreamDelta {
+                                    content: None,
+                                    tool_calls: Some(validated_calls),
+                                    extra: None,
+                                }),
+                                finish_reason: None,
+                                usage: None,
+                            });
+                        }
                         yield Ok(StreamChunk {
                             delta: None,
-                            finish_reason: Some("stop".to_string()),
+                            finish_reason: Some(finish_reason),
                             usage,
                         });
                         return;
@@ -1225,6 +1262,10 @@ mod tests {
 #[cfg(test)]
 #[path = "api_bridge/codex_guard_tests.rs"]
 mod codex_guard_tests;
+
+#[cfg(test)]
+#[path = "api_bridge/codex_guard_stream_tests.rs"]
+mod codex_guard_stream_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "api_bridge_coverage_gen.rs"]

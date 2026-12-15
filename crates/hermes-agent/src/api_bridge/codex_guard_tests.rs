@@ -54,7 +54,10 @@ async fn oauth_store_codex_provider_refuses_non_official_base_url() {
     let provider = CodexProvider::openai_pro("oauth-secret", "gpt-5.5")
         .with_oauth_store_credential(true)
         .with_base_url(server.uri());
-    assert_eq!(provider.transport_policy, HttpTransportPolicy::NoRedirect);
+    assert_eq!(
+        provider.effective_transport_policy(),
+        HttpTransportPolicy::NoRedirect
+    );
 
     let err = provider
         .chat_completion(&[Message::user("hi")], &[], None, None, None, None)

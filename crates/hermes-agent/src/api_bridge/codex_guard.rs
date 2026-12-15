@@ -186,3 +186,154 @@ pub(super) fn response_status_is_cut_off(status: Option<&str>) -> bool {
         )
     })
 }
+
+#[derive(Default)]
+struct BufferedCall {
+    key: Option<String>,
+    call_id: Option<String>,
+    name: Option<String>,
+    arguments: String,
+}
+
+/// Buffers streaming Responses API `function_call` fragments until
+/// `response.completed`, validating every call through the shared completeness
+/// parser before emitting anything downstream.
+#[derive(Default)]
+pub(super) struct StreamToolCallBuffer {
+    calls: Vec<BufferedCall>,
+}
+
+impl StreamToolCallBuffer {
+    fn slot_mut(&mut self, key: Option<&str>, call_id: Option<&str>) -> &mut BufferedCall {
+        let lookup = key.or(call_id);
+        let found = lookup
+            .and_then(|k| {
+                self.calls
+                    .iter()
+                    .position(|c| c.key.as_deref() == Some(k) || c.call_id.as_deref() == Some(k))
+            })
+            .or_else(|| (lookup.is_none() && !self.calls.is_empty()).then_some(0));
+        let idx = match found {
+            Some(i) => i,
+            None => {
+                self.calls.push(BufferedCall::default());
+                self.calls.len() - 1
+            }
+        };
+        let slot = &mut self.calls[idx];
+        if let Some(k) = key {
+            slot.key.get_or_insert_with(|| k.to_string());
+        }
+        if let Some(id) = call_id {
+            slot.call_id.get_or_insert_with(|| id.to_string());
+        }
+        slot
+    }
+
+    pub(super) fn push_output_item_added(&mut self, json: &Value) {
+        let Some(item) = json
+            .get("item")
+            .filter(|i| i.get("type").and_then(Value::as_str) == Some("function_call"))
+        else {
+            return;
+        };
+        let slot = self.slot_mut(
+            item.get("id").and_then(Value::as_str),
+            item.get("call_id").and_then(Value::as_str),
+        );
+        if let Some(name) = item.get("name").and_then(Value::as_str) {
+            slot.name = Some(name.to_string());
+        }
+        if let Some(args) = item.get("arguments").and_then(Value::as_str) {
+            slot.arguments.push_str(args);
+        }
+    }
+
+    pub(super) fn push_arguments_delta(&mut self, json: &Value) {
+        let slot = self.slot_mut(
+            json.get("item_id").and_then(Value::as_str),
+            json.get("call_id").and_then(Value::as_str),
+        );
+        if let Some(name) = json.get("name").and_then(Value::as_str) {
+            slot.name = Some(name.to_string());
+        }
+        if let Some(delta) = json.get("delta").and_then(Value::as_str) {
+            slot.arguments.push_str(delta);
+        }
+    }
+
+    /// Validates buffered or final `response.output` function calls on
+    /// `response.completed`, returning `(validated_deltas, finish_reason)`.
+    pub(super) fn finalize_completed(
+        &mut self,
+        response: Option<&Value>,
+    ) -> (Vec<hermes_core::ToolCallDelta>, String) {
+        let buffered = std::mem::take(&mut self.calls);
+        if let Some(resp) = response {
+            let raw_status = resp.get("status").and_then(Value::as_str);
+            if let Some(status) = raw_status.filter(|s| response_status_is_cut_off(Some(s))) {
+                return (
+                    Vec::new(),
+                    map_responses_status(status, extract_incomplete_reason(resp)),
+                );
+            }
+            if resp.get("output").and_then(Value::as_array).is_some() {
+                return finalize_from_output(resp, raw_status);
+            }
+        }
+        finalize_from_buffered(buffered)
+    }
+}
+
+fn finalize_from_output(
+    resp: &Value,
+    raw_status: Option<&str>,
+) -> (Vec<hermes_core::ToolCallDelta>, String) {
+    let items = parse_output_items(resp);
+    if items.has_incomplete_tool {
+        return (Vec::new(), "incomplete".to_string());
+    }
+    let finish = raw_status
+        .map(|s| map_responses_status(s, extract_incomplete_reason(resp)))
+        .unwrap_or_else(|| "stop".to_string());
+    let deltas = items
+        .tool_calls
+        .into_iter()
+        .enumerate()
+        .map(|(index, tc)| hermes_core::ToolCallDelta {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            id: Some(tc.id),
+            function: Some(hermes_core::FunctionCallDelta {
+                name: Some(tc.function.name),
+                arguments: Some(tc.function.arguments),
+            }),
+        })
+        .collect();
+    (deltas, finish)
+}
+
+fn finalize_from_buffered(
+    buffered: Vec<BufferedCall>,
+) -> (Vec<hermes_core::ToolCallDelta>, String) {
+    let mut deltas = Vec::with_capacity(buffered.len());
+    for (index, call) in buffered.into_iter().enumerate() {
+        let synthetic = serde_json::json!({
+            "type": "function_call",
+            "call_id": call.call_id,
+            "name": call.name,
+            "arguments": call.arguments,
+        });
+        if !function_call_item_is_complete(&synthetic) {
+            return (Vec::new(), "incomplete".to_string());
+        }
+        deltas.push(hermes_core::ToolCallDelta {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            id: call.call_id,
+            function: Some(hermes_core::FunctionCallDelta {
+                name: call.name,
+                arguments: Some(call.arguments),
+            }),
+        });
+    }
+    (deltas, "stop".to_string())
+}
