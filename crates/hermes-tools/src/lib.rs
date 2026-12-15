@@ -20,6 +20,7 @@ pub mod git_checkpoint;
 pub mod git_hook_approval;
 pub mod hashline;
 pub mod mcp_gateway;
+pub mod mcp_hints;
 pub mod register_builtins;
 pub mod registry;
 pub mod repo;
