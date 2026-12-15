@@ -249,54 +249,60 @@ pub fn run_ended(
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
-    let timed_out = |child: &mut Child| {
-        kill_tree(child);
-        WorkerError::TimedOut {
-            command: command.clone(),
-            after: timeout,
+    let wait_error = |error| WorkerError::Wait {
+        command: command.clone(),
+        error,
+    };
+    let mut reaped = false;
+    let exited = wait_until(deadline, stop, || {
+        poll_exit(&mut child, deadline, stop, &mut reaped)
+    })
+    .map_err(|error| {
+        // A failed wait can mean the leader has already been reaped.
+        if matches!(child.try_wait(), Ok(None)) && kill_tree(&mut child).is_ok() {
+            let _ = child.wait();
+        }
+        wait_error(error)
+    })?;
+    let interrupted = || {
+        if stop.load(Ordering::SeqCst) {
+            WorkerError::Stopped {
+                command: command.clone(),
+            }
+        } else {
+            WorkerError::TimedOut {
+                command: command.clone(),
+                after: timeout,
+            }
         }
     };
-    let status = match wait_until(deadline, stop, || child.try_wait()) {
-        Ok(Some(status)) => status,
-        // The group is killed before the child is reaped, so its id cannot
-        // have been reused. A child that exited just before the kill keeps
-        // its own status.
-        Ok(None) if stop.load(Ordering::SeqCst) => match kill_tree(&mut child) {
-            Some(status) if !killed(status) => status,
-            _ => return Err(WorkerError::Stopped { command }),
-        },
-        Ok(None) => return Err(timed_out(&mut child)),
-        Err(error) => {
-            kill_tree(&mut child);
-            return Err(WorkerError::Wait { command, error });
-        }
-    };
+    let interruption = (!exited).then(interrupted);
+    if interruption.is_some() {
+        kill_tree(&mut child).map_err(wait_error)?;
+    }
+    let mut signalled = !exited || reaped;
     let mut text = |stream: Receiver<io::Result<Vec<u8>>>| {
-        let not_utf8 = || WorkerError::NotUtf8 {
-            command: command.clone(),
-        };
-        // Here and at the timeout below the child is already reaped, so the
-        // group id is still taken only whilst a process of the group runs
-        // (as one holding the pipe usually does); one that left the group
-        // could let the id be reused before this kill.
-        match collect(&command, &stream, deadline, stop) {
-            None if stop.load(Ordering::SeqCst) => {
-                kill_tree(&mut child);
-                Err(WorkerError::Stopped {
+        let result = match collect(&command, &stream, deadline, stop) {
+            Some(read) => read.and_then(|bytes| {
+                decode(bytes).ok_or_else(|| WorkerError::NotUtf8 {
                     command: command.clone(),
                 })
-            }
-            Some(read) => {
-                let text = read.and_then(|bytes| decode(bytes).ok_or_else(not_utf8));
-                if text.is_err() {
-                    kill_tree(&mut child);
-                }
-                text
-            }
-            None => Err(timed_out(&mut child)),
+            }),
+            None => Err(interrupted()),
+        };
+        if result.is_err() && !signalled {
+            let _ = kill_tree(&mut child);
+            signalled = true;
         }
+        result
     };
     let (stdout, stderr) = (text(stdout), text(stderr));
+    let status = child.wait().map_err(wait_error)?;
+    if let Some(error) = interruption {
+        if killed(status) || matches!(error, WorkerError::TimedOut { .. }) {
+            return Err(error);
+        }
+    }
     Ok(Ended {
         success: status.success(),
         code: exit_code(status),
@@ -329,20 +335,99 @@ fn killed(_: ExitStatus) -> bool {
     true
 }
 
-/// Polls until `poll` gives a status, `deadline` passes or `stop` is set
-/// (`None`), or `poll` fails, which ends the wait at once rather than at
-/// the deadline.
+/// Keep the exited leader waitable until both pipes have been handled, so
+/// its process group ID cannot be reused while cleanup is still possible.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "horizon",
+        target_os = "cygwin"
+    ))
+))]
+fn poll_exit(
+    child: &mut Child,
+    _deadline: Instant,
+    _stop: &AtomicBool,
+    _reaped: &mut bool,
+) -> io::Result<bool> {
+    use rustix::process::{waitid, Pid, WaitId, WaitIdOptions as W};
+    let flags = W::EXITED | W::NOHANG | W::NOWAIT;
+    Ok(rustix::io::retry_on_intr(|| waitid(WaitId::Pid(Pid::from_child(child)), flags))?.is_some())
+}
+
+// Only needed on Unix targets without waitid. A missing observer must not
+// break normal commands, and the observer shares the command's deadline.
+#[cfg(all(
+    unix,
+    any(
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "horizon",
+        target_os = "cygwin"
+    )
+))]
+fn probe_exit(child: &Child, deadline: Instant, stop: &AtomicBool) -> io::Result<bool> {
+    let mut probe = Command::new("ps")
+        .args(["-o", "stat=", "-p"])
+        .arg(child.id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let output = drain(probe.stdout.take());
+    if !wait_until(deadline, stop, || probe.try_wait().map(|s| s.is_some()))? {
+        if probe.kill().is_ok() {
+            let _ = probe.wait();
+        }
+        return Ok(false);
+    }
+    let Some(state) = collect("ps", &output, deadline, stop) else {
+        return Ok(false);
+    };
+    let state = state.map_err(|error| io::Error::other(error.to_string()))?;
+    if !probe.wait()?.success() || state.trim_ascii().is_empty() {
+        return Err(io::Error::other("could not read child state"));
+    }
+    Ok(state.trim_ascii_start().starts_with(b"Z"))
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "horizon",
+        target_os = "cygwin"
+    ))
+)))]
+fn poll_exit(
+    child: &mut Child,
+    _deadline: Instant,
+    _stop: &AtomicBool,
+    reaped: &mut bool,
+) -> io::Result<bool> {
+    #[cfg(unix)]
+    if let Ok(exited) = probe_exit(child, _deadline, _stop) {
+        return Ok(exited);
+    }
+    *reaped = child.try_wait()?.is_some();
+    Ok(*reaped)
+}
+
+/// False when the deadline or stop request wins.
 fn wait_until(
     deadline: Instant,
     stop: &AtomicBool,
-    mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
-) -> io::Result<Option<ExitStatus>> {
+    mut poll: impl FnMut() -> io::Result<bool>,
+) -> io::Result<bool> {
     loop {
-        if let Some(status) = poll()? {
-            return Ok(Some(status));
+        if poll()? {
+            return Ok(true);
         }
         if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
-            return Ok(None);
+            return Ok(false);
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -375,17 +460,16 @@ fn collect(
     }))
 }
 
-/// Kills `child` and, on Unix, the process group it leads, then reaps it
-/// and gives its status. The group goes by `kill`, which needs no `unsafe`
-/// or new dependency; if that cannot run, only the child is killed.
-fn kill_tree(child: &mut Child) -> Option<ExitStatus> {
+/// The caller owns the unreaped leader and waits after collecting both pipes.
+fn kill_tree(child: &mut Child) -> io::Result<()> {
     #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-KILL", "--"])
-        .arg(format!("-{}", child.id()))
-        .status();
-    let _ = child.kill();
-    child.wait().ok()
+    {
+        use rustix::process::{kill_process_group, Pid, Signal};
+        if kill_process_group(Pid::from_child(child), Signal::KILL).is_ok() {
+            return Ok(());
+        }
+    }
+    child.kill()
 }
 
 /// How long recovery waits for a stranded sync's group after SIGTERM, and
@@ -576,13 +660,9 @@ mod tests {
             error,
         };
         assert_eq!(error.to_string(), "git show: not waited for: no child");
-        assert!(wait_until(Instant::now(), &go, || Ok(None))
-            .unwrap()
-            .is_none());
+        assert!(!wait_until(Instant::now(), &go, || Ok(false)).unwrap());
         let began = Instant::now();
-        assert!(wait_until(far, &AtomicBool::new(true), || Ok(None))
-            .unwrap()
-            .is_none());
+        assert!(!wait_until(far, &AtomicBool::new(true), || Ok(false)).unwrap());
         assert!(began.elapsed() < Duration::from_secs(2));
     }
 

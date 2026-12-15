@@ -14,6 +14,55 @@ use crate::worker_git_tests::{case, drift, repository, work, write_script};
 
 static NO_STOP: AtomicBool = AtomicBool::new(false);
 
+#[test]
+fn early_invalid_stdout_does_not_discard_the_exit_code_or_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = crate::command::run_ended(
+        std::path::Path::new("sh"),
+        &[
+            "-c",
+            r"printf '\377'; exec 1>&-; sleep 0.1; printf detail >&2; exit 7",
+        ],
+        dir.path(),
+        Duration::from_secs(5),
+        &[],
+        &NO_STOP,
+        |bytes| String::from_utf8(bytes).ok(),
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(output.code, 7);
+    assert!(matches!(output.stdout, Err(WorkerError::NotUtf8 { .. })));
+    assert_eq!(output.stderr.unwrap(), "detail");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_group_leader_stays_owned_until_output_is_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = std::cell::Cell::new(0);
+    let leader = || std::path::PathBuf::from(format!("/proc/{}", pid.get()));
+    let output = crate::command::run_ended(
+        std::path::Path::new("sh"),
+        &["-c", "printf ok"],
+        dir.path(),
+        Duration::from_secs(5),
+        &[],
+        &NO_STOP,
+        |bytes| {
+            assert!(
+                leader().exists(),
+                "reaped whilst group cleanup was still possible"
+            );
+            String::from_utf8(bytes).ok()
+        },
+        &|id| pid.set(id),
+    )
+    .unwrap();
+    assert_eq!(output.stdout.unwrap(), "ok");
+    assert!(!leader().exists(), "child was not reaped");
+}
+
 /// (e) A commit argument that begins with a dash is never read as an option
 /// by `git show`, which would write the file `--output=` names.
 #[test]

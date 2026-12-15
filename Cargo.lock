@@ -3185,6 +3185,7 @@ dependencies = [
  "jiff",
  "regex",
  "rusqlite",
+ "rustix 1.1.6",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
