@@ -31,6 +31,7 @@ use hermes_core::{AgentError, LlmProvider, Message, ToolSchema};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::task::AbortHandle;
 use tokio::time::timeout;
 
 use crate::agent_loop::{AgentConfig, AgentLoop, ToolRegistry};
@@ -357,19 +358,11 @@ impl SubAgentOrchestrator {
         }
     }
 
-    fn spawn_parent_watcher(
-        &self,
-        child_ctrl: InterruptController,
-    ) -> (
-        Arc<std::sync::atomic::AtomicBool>,
-        tokio::task::JoinHandle<()>,
-    ) {
+    fn spawn_parent_watcher(&self, child_ctrl: InterruptController) -> tokio::task::JoinHandle<()> {
         let parent_ctrl = self.cfg.parent_interrupt.clone();
         let parent_liveness = self.parent_liveness.clone();
-        let watcher_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = watcher_stop.clone();
-        let handle = tokio::spawn(async move {
-            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+        tokio::spawn(async move {
+            loop {
                 if parent_ctrl.is_interrupted() {
                     child_ctrl.interrupt(Some("parent cancelled".to_string()));
                     return;
@@ -383,8 +376,7 @@ impl SubAgentOrchestrator {
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        });
-        (watcher_stop, handle)
+        })
     }
 
     async fn run_child(
@@ -393,10 +385,9 @@ impl SubAgentOrchestrator {
         live: &live_control::LiveRun,
     ) -> Result<hermes_core::AgentResult, SubAgentError> {
         let child_interrupt = live.interrupt.clone();
-        let (watcher_stop, watcher) = self.spawn_parent_watcher(child_interrupt.clone());
-
         let child_config = live.retained.config.clone();
         let child_provider = self.child_llm_provider(&child_config)?;
+        let watcher = self.spawn_parent_watcher(child_interrupt.clone());
         let child_interrupt_for_spawn = child_interrupt.clone();
         let tool_registry = self.cfg.tool_registry.clone();
         let child_depth = req.child_depth;
@@ -424,6 +415,7 @@ impl SubAgentOrchestrator {
             child_agent.set_session_spent_usd(spent_usd);
             child_agent.run(initial, inherited_tools).await
         });
+        let _cancel_tasks = AbortChildTasks([watcher.abort_handle(), join.abort_handle()]);
 
         let result = match timeout(self.cfg.timeout, &mut join).await {
             // Stopped by its parent: its partial answer is its result.
@@ -436,7 +428,7 @@ impl SubAgentOrchestrator {
             }
         };
 
-        watcher_stop.store(true, std::sync::atomic::Ordering::Release);
+        watcher.abort();
         let _ = watcher.await;
         result
     }
@@ -636,6 +628,17 @@ impl std::fmt::Display for SubAgentError {
             SubAgentError::Timeout => write!(f, "sub-agent timed out"),
             SubAgentError::Cancelled => write!(f, "sub-agent cancelled"),
             SubAgentError::Agent(e) => write!(f, "sub-agent error: {}", e),
+        }
+    }
+}
+
+/// Dropping a foreground tool future must cancel its detached tasks too.
+struct AbortChildTasks([AbortHandle; 2]);
+
+impl Drop for AbortChildTasks {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
         }
     }
 }

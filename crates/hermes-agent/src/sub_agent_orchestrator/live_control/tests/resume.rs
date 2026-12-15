@@ -323,7 +323,7 @@ async fn continue_refuses_a_child_whose_model_route_the_session_dropped() {
 }
 
 #[tokio::test]
-async fn continue_narrows_a_toolset_child_to_the_tools_the_parent_offers() {
+async fn continue_intersects_original_registry_tools_with_the_parent_offer() {
     let provider = Script::new(|_| text("done"));
     let schema = |name: &str| ToolSchema::new(name, name, JsonSchema::new("object"));
     let mut registry = probe_registry(|| "probed".into());
@@ -347,7 +347,7 @@ async fn continue_narrows_a_toolset_child_to_the_tools_the_parent_offers() {
     )
     .await
     .unwrap();
-    assert_eq!(provider.seen(continued).1, ["probe", "web_search"]);
+    assert_eq!(provider.seen(continued).1, ["probe"]);
 }
 
 /// The model's delegate_task call, at even calls; its final answer at odd.

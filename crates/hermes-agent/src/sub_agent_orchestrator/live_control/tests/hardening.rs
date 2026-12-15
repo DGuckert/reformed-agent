@@ -96,6 +96,36 @@ async fn timed_out_child_task_is_aborted_before_return() {
     );
 }
 
+#[tokio::test]
+async fn cancelled_foreground_delegation_aborts_the_child() {
+    let started = Arc::new(Notify::new());
+    let (lifetime, mut closed) = mpsc::unbounded_channel::<()>();
+    let lifetime = Mutex::new(Some(lifetime));
+    let provider_started = Arc::clone(&started);
+    let provider = Script::new(move |_| {
+        let lifetime = lifetime.lock().unwrap().take();
+        let started = Arc::clone(&provider_started);
+        Box::pin(async move {
+            let _lifetime = lifetime;
+            started.notify_one();
+            futures::future::pending::<Result<LlmResponse, AgentError>>().await
+        })
+    });
+    let fx = fixture(None, "m", provider, ToolRegistry::new());
+    let orchestrator = Arc::clone(&fx.orch);
+    let parent = tokio::spawn(async move { orchestrator.execute(request("hang", false)).await });
+
+    tokio::time::timeout(HANG, started.notified())
+        .await
+        .unwrap();
+    parent.abort();
+    assert!(parent.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        tokio::time::timeout(HANG, closed.recv()).await.unwrap(),
+        None
+    );
+}
+
 /// S3: oversized steer and continue messages are rejected without changing state.
 #[tokio::test]
 async fn oversized_steer_and_continue_are_rejected_without_state_change() {

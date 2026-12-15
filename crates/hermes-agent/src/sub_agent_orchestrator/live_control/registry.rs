@@ -56,6 +56,8 @@ pub(in crate::sub_agent_orchestrator) struct Retained {
     /// The conversation the run starts from; once finished, the one it left.
     pub(in crate::sub_agent_orchestrator) messages: Vec<Message>,
     pub(in crate::sub_agent_orchestrator) inherited_tools: Option<Vec<ToolSchema>>,
+    /// Registry schemas available to a spawn without an explicit inherited list.
+    pub(super) spawn_registry_tools: Vec<ToolSchema>,
     /// The `model` the spawn asked for, from which its route was built.
     pub(super) requested_model: Option<String>,
     pub(super) toolset: Option<String>,
@@ -77,10 +79,19 @@ impl Retained {
             max_concurrency: config.max_concurrent_delegates.max(1) as usize,
             max_depth: req.max_depth.max(1),
         };
+        let inherited_tools = (req.toolset.is_none() && !req.inherited_tool_schemas.is_empty())
+            .then(|| req.inherited_tool_schemas.clone());
+        let spawn_registry_tools = if inherited_tools.is_none() {
+            let mut tools = orch.cfg.tool_registry.schemas();
+            tools.sort_by(|a, b| a.name.cmp(&b.name));
+            tools
+        } else {
+            Vec::new()
+        };
         Self {
             messages: initial_messages(&req.task, req.context.as_deref()),
-            inherited_tools: (req.toolset.is_none() && !req.inherited_tool_schemas.is_empty())
-                .then(|| req.inherited_tool_schemas.clone()),
+            inherited_tools,
+            spawn_registry_tools,
             requested_model: req.model.clone(),
             toolset: req.toolset.clone(),
             usage: SubAgentBudgetUsage {

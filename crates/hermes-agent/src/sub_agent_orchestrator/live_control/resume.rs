@@ -92,11 +92,12 @@ impl SubAgentOrchestrator {
         config.max_cost_usd = budget.max_spend_usd;
         // The child's own delegation gate reads this, not the budget.
         config.max_delegate_depth = config.max_delegate_depth.min(budget.max_depth);
-        // A child spawned with a toolset was offered every registered tool.
-        let tools = narrowed
+        let mut tools = narrowed
             .inherited_tools
-            .get_or_insert_with(|| turn.tool_schemas.to_vec());
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut narrowed.spawn_registry_tools));
         tools.retain(|tool| turn.tool_schemas.iter().any(|now| now.name == tool.name));
+        narrowed.inherited_tools = Some(tools);
         Ok(narrowed)
     }
 
