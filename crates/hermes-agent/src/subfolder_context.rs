@@ -163,7 +163,7 @@ mod tests {
         std::fs::write(pkg.join("AGENTS.override.md"), "BILLING_OVERRIDE").unwrap();
         std::fs::write(pkg.join("lib.rs"), "pub fn x() {}").unwrap();
 
-        let mut tracker = SubfolderInstructionTracker::new();
+        let mut tracker = SubfolderInstructionTracker::default();
 
         // Root file returns None (startup already loaded root).
         assert!(tracker
@@ -207,7 +207,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("AGENTS.md"), "OUTSIDE_SECRET").unwrap();
 
-        let mut tracker = SubfolderInstructionTracker::new();
+        let mut tracker = SubfolderInstructionTracker::default();
         assert!(tracker
             .load_for_target(&root, Path::new("../outside/file.rs"))
             .is_none());
@@ -246,7 +246,7 @@ mod tests {
             extra_content: None,
         };
         let calls = vec![
-            mk_call("1", "read_file", r#"{"path":"api/mod.rs"}"#),
+            mk_call("1", "read_file", r#"{"path":"./api/mod.rs"}"#),
             mk_call("2", "read_file", r#"{"path":"api/mod.rs"}"#),
             mk_call("3", "terminal", r#"{"path":"api/mod.rs"}"#),
             mk_call("4", "read_file", "not-json"),
@@ -262,7 +262,7 @@ mod tests {
             ToolResult::err("6", "failed"),
             ToolResult::ok("orphan", "no matching call"),
         ];
-        let mut tracker = SubfolderInstructionTracker::new();
+        let mut tracker = SubfolderInstructionTracker::default();
         attach_to_tool_results(root, &mut tracker, &calls, &mut results);
 
         assert!(results[0].content.contains("API_SUBFOLDER_RULE"));
@@ -286,7 +286,7 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("untrusted/file.txt"), "hello").unwrap();
 
-        let mut tracker = SubfolderInstructionTracker::new();
+        let mut tracker = SubfolderInstructionTracker::default();
         let loaded = tracker
             .load_for_target(root, Path::new("untrusted/file.txt"))
             .unwrap_or_default();
