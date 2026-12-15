@@ -1421,6 +1421,6 @@ impl ToolHandler for RegisteredMcpToolHandler {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "client_impl_coverage_gen.rs"]
 mod coverage_gen_client_client_impl;

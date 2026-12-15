@@ -1289,8 +1289,26 @@ include!("teams_pipeline/subscriptions.rs");
 mod tests;
 
 #[cfg(test)]
+pub(crate) fn run_exact_test_in_child(
+    test: &str,
+    configure: impl FnOnce(&mut std::process::Command),
+) {
+    let (_, test_name) = test.split_once("::").unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.arg("--exact").arg(test_name).arg("--nocapture");
+    configure(&mut command);
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stdout
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed;")),
+        "isolated test {test} failed or did not run:\n{stdout}\n{stderr}"
+    );
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "teams_pipeline_coverage_gen.rs"]
 mod coverage_gen_teams_pipeline;
-
-#[cfg(test)]
-pub(crate) use coverage_gen_teams_pipeline::run_exact_test_in_child;
