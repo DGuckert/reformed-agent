@@ -45,6 +45,9 @@ mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
+mod catalog_mcp_rpc;
+#[cfg(test)]
+mod catalog_mcp_rpc_tests;
 #[cfg(test)]
 mod code_index_tests;
 mod defaults;
@@ -321,6 +324,7 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 /// Every area's methods; a new area adds its table here.
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
+    catalog_mcp_rpc::METHODS,
     defaults::METHODS,
     history::METHODS,
     images::METHODS,
