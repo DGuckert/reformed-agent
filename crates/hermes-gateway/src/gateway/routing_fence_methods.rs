@@ -369,11 +369,9 @@ impl Gateway {
         let session_key = turn.session_key;
         let generation = turn.generation.clone();
         let turn_started = std::time::Instant::now();
-        let result = if self.config.streaming_enabled {
-            self.route_streaming(turn).await
-        } else {
-            self.route_non_streaming(turn).await
-        };
+        let result = self
+            .route_agent_turn(turn, self.config.streaming_enabled)
+            .await;
         // A command approval is good only for the turn that retries it.
         self.session_manager
             .with_current_generation(session_key, Some(generation), || {

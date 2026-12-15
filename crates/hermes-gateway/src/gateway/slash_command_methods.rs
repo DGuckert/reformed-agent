@@ -1237,14 +1237,17 @@ impl Gateway {
                     .await?;
                     return Ok(true);
                 }
-                self.route_non_streaming(TurnDeliveryContext {
-                    incoming,
-                    messages,
-                    session_key,
-                    browser: browser.cloned(),
-                    generation,
-                    fence: None,
-                })
+                self.route_agent_turn(
+                    TurnDeliveryContext {
+                        incoming,
+                        messages,
+                        session_key,
+                        browser: browser.cloned(),
+                        generation,
+                        fence: None,
+                    },
+                    false,
+                )
                 .await?;
                 Ok(true)
             }

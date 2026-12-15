@@ -956,6 +956,124 @@ async fn delayed_policy_finalization_keeps_the_admitted_browser_generation() {
 }
 
 #[tokio::test]
+async fn skill_reload_notes_reach_each_handler_once_without_leaking_runtime_hints() {
+    for streaming_enabled in [false, true] {
+        for contextual in [false, true] {
+            let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+            let key = sessions.compose_session_key("test", "chat1", "user1");
+            let mut dm = DmManager::with_pair_behavior();
+            dm.authorize_user("user1");
+            let gateway = Gateway::new(
+                sessions,
+                dm,
+                GatewayConfig {
+                    streaming_enabled,
+                    ..GatewayConfig::default()
+                },
+            );
+            gateway
+                .register_adapter(
+                    "test",
+                    Arc::new(TestAdapter {
+                        messages: Arc::default(),
+                    }),
+                )
+                .await;
+            gateway.runtime_state.write().await.insert(
+                key,
+                SessionRuntimeState {
+                    pending_system_notes: vec!["skills reloaded".into()],
+                    model: Some("fixture".into()),
+                    ..SessionRuntimeState::default()
+                },
+            );
+
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let capture = seen.clone();
+            let handler: MessageHandler = Arc::new(move |messages| {
+                let system: Vec<_> = messages
+                    .iter()
+                    .filter(|m| m.role == MessageRole::System)
+                    .filter_map(|m| m.content.as_deref())
+                    .collect();
+                let notes = system.iter().filter(|&&s| s == "skills reloaded").count();
+                let hints = system.iter().any(|s| s.contains("[gateway_runtime]"));
+                capture.lock().unwrap().push((notes, hints));
+                Box::pin(async { Ok("reply".into()) })
+            });
+            match (streaming_enabled, contextual) {
+                (false, false) => gateway.set_message_handler(handler).await,
+                (true, false) => {
+                    gateway
+                        .set_streaming_handler(Arc::new(move |m, _| handler(m)))
+                        .await
+                }
+                (false, true) => {
+                    gateway
+                        .set_message_handler_with_context(Arc::new(move |m, _| handler(m)))
+                        .await
+                }
+                (true, true) => {
+                    gateway
+                        .set_streaming_handler_with_context(Arc::new(move |m, _, _| handler(m)))
+                        .await
+                }
+            }
+            for text in ["first", "second"] {
+                gateway.route_message(&test_incoming(text)).await.unwrap();
+            }
+            assert_eq!(
+                seen.lock().unwrap().as_slice(),
+                [(1, !contextual), (0, !contextual)],
+                "streaming={streaming_enabled}, contextual={contextual}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn skill_reload_notes_survive_a_late_turn_from_before_reset() {
+    let (gateway, sessions, _) = super::compress_fencing::setup_fencing_gateway("queue").await;
+    let key = sessions.compose_session_key("test", "chat1", "user1");
+    let incoming = test_incoming("question");
+    let old = sessions
+        .admit_session("test", "chat1", "user1", None)
+        .await
+        .unwrap();
+    let stale = gateway
+        .build_runtime_context(&incoming, &key, None, &old.generation)
+        .await;
+    let reset = sessions
+        .reset_session_for_command("test", "chat1", "user1", None)
+        .await
+        .unwrap();
+    gateway
+        .runtime_state
+        .write()
+        .await
+        .entry(key.clone())
+        .or_default()
+        .pending_system_notes
+        .push("replacement".into());
+    assert!(gateway
+        .handler_messages(vec![], &stale, false)
+        .await
+        .is_empty());
+
+    let current = gateway
+        .build_runtime_context(&incoming, &key, None, &reset.replacement_generation)
+        .await;
+    assert_eq!(
+        gateway.handler_messages(vec![], &current, false).await,
+        [Message::system("replacement")]
+    );
+    assert!(gateway
+        .handler_messages(vec![], &current, false)
+        .await
+        .is_empty());
+}
+
+#[tokio::test]
 async fn gateway_emits_agent_start_and_end_hooks() {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let adapter = Arc::new(TestAdapter {
