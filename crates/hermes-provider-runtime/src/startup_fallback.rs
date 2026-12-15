@@ -243,6 +243,16 @@ mod tests {
     #[tokio::test]
     async fn async_startup_walk_recovers_on_fallback_and_reports_total_failure() {
         let cfg = config_with_fallbacks(&["anthropic:claude-sonnet-4-6"], None);
+        let primary_ok =
+            init_client_with_fallback_routes_async("openai:gpt-5.5", &cfg, |model| async move {
+                Ok::<_, &'static str>(model)
+            })
+            .await
+            .unwrap();
+        assert!(!primary_ok.fallback_used);
+        assert_eq!(primary_ok.selected_model, "openai:gpt-5.5");
+        assert!(primary_ok.failed_routes.is_empty());
+
         let ok =
             init_client_with_fallback_routes_async("openai:gpt-5.5", &cfg, |model| async move {
                 if model == "anthropic:claude-sonnet-4-6" {

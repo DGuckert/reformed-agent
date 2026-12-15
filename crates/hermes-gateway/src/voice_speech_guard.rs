@@ -144,6 +144,12 @@ mod tests {
             require_speech_output_for_conversation(&listen_only).unwrap(),
             SpeechOutputReadiness::ListenOnly
         );
+        assert_eq!(
+            non_empty_trimmed(Some("  key-1  ".to_string())),
+            Some("key-1".to_string())
+        );
+        assert_eq!(non_empty_trimmed(Some("   ".to_string())), None);
+        assert_eq!(non_empty_trimmed(None), None);
     }
 
     #[test]
