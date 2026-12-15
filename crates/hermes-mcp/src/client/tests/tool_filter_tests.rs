@@ -101,4 +101,30 @@ async fn manager_filters_registered_tools_and_blocks_disallowed_calls() {
         .await
         .expect("allowed tool must succeed");
     assert_eq!(ok, Value::String("ok".to_string()));
+
+    // Defense-in-depth: register_mcp_tools_in_registry itself skips disallowed tools even if unfiltered.
+    let direct_registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let shared_client = Arc::new(tokio::sync::Mutex::new(McpClient::new(config.clone())));
+    let unfiltered = vec![
+        hermes_core::ToolSchema {
+            name: "read_doc".to_string(),
+            description: "read".to_string(),
+            parameters: hermes_core::JsonSchema::new("object"),
+        },
+        hermes_core::ToolSchema {
+            name: "delete_doc".to_string(),
+            description: "delete".to_string(),
+            parameters: hermes_core::JsonSchema::new("object"),
+        },
+    ];
+    let registered = crate::client::register_mcp_tools_in_registry(
+        &direct_registry,
+        "direct",
+        &config,
+        shared_client,
+        &unfiltered,
+        Arc::new(AtomicBool::new(true)),
+    );
+    assert_eq!(registered, vec!["mcp_direct_read_doc".to_string()]);
+    assert!(direct_registry.get_tool("mcp_direct_delete_doc").is_none());
 }
