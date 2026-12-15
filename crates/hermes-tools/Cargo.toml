@@ -12,7 +12,9 @@ hermes-config = { workspace = true }
 hermes-intelligence = { workspace = true }
 hermes-skills = { workspace = true }
 tokio = { workspace = true }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
@@ -49,3 +51,9 @@ hermes-environments = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 wiremock = "0.6"
+
+[features]
+coverage-gen = []
+
+[lints]
+workspace = true

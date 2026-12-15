@@ -490,7 +490,7 @@ fn inspect_plugin_install(root: &std::path::Path) -> (Vec<String>, bool) {
 }
 
 /// Static scan of a cloned plugin tree: risky patterns in scripts/config.
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn scan_plugin_security(root: &std::path::Path) -> Vec<String> {
     inspect_plugin_install(root).0
 }
@@ -802,7 +802,7 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "plugins_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_plugins_memory_mcp_plugins;
 

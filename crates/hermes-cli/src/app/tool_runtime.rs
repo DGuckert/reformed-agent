@@ -312,6 +312,6 @@ pub fn build_provider(config: &GatewayConfig, model: &str) -> Arc<dyn LlmProvide
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tool_runtime_coverage_gen.rs"]
 mod coverage_gen_app_tool_runtime;

@@ -1217,6 +1217,6 @@ impl WebExtractBackend for FirecrawlExtractBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "parallel_xai_firecrawl_coverage_gen.rs"]
 mod coverage_gen_backends_web_parallel_xai_firecrawl;

@@ -1293,6 +1293,6 @@ impl AgentLoop {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "methods_run_coverage_gen.rs"]
 mod coverage_gen_agent_loop_methods_run;

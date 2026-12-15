@@ -1226,6 +1226,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "holographic_coverage_gen.rs"]
 mod coverage_gen;

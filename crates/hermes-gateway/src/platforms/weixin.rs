@@ -1427,6 +1427,6 @@ impl PlatformAdapter for WeChatAdapter {
 
 include!("weixin/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "weixin_coverage_gen.rs"]
 mod coverage_gen_platforms_weixin;
