@@ -68,7 +68,7 @@ The descriptions are the binary's own `--help` text.
 | `reformed status` | Show running status (active sessions, model, uptime) |
 | `reformed kanban` | Manage the local Kanban board without starting an interactive session |
 | `reformed dashboard` | Serve the read-only web dashboard on this machine (127.0.0.1:9119 by default) |
-| `reformed serve` | Start the headless dashboard-compatible HTTP API helper |
+| `reformed serve` | Alias of `dashboard` |
 | `reformed desktop-gateway` | Serve the desktop gateway as the private child of a desktop app |
 | `reformed debug` | Debug diagnostics and support report helpers |
 | `reformed logs` | Show recent logs |
