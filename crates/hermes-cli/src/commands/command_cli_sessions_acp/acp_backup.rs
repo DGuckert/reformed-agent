@@ -1133,6 +1133,38 @@ mod restore_limit_tests {
     }
 
     #[test]
+    fn skipped_entries_count_towards_limits_on_both_passes() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let path = sandbox.path().join("skipped.tar.gz");
+        let dest = sandbox.path().join("restore");
+        // A prefix without a relative path is skipped during extraction.
+        build_tar_gz(&path, &[("hermes", b"1234"), ("hermes/ok", b"56")]);
+        let open = || {
+            let file = std::fs::File::open(&path).unwrap();
+            tar::Archive::new(flate2::read::GzDecoder::new(file))
+        };
+        let limits = |max_entries, max_entry_bytes, max_total_bytes| BackupRestoreLimits {
+            max_entries,
+            max_entry_bytes,
+            max_total_bytes,
+        };
+        for (budget, reason) in [
+            (limits(1, 4, 6), "maximum entry count limit"),
+            (limits(2, 3, 6), "maximum size limit"),
+            (limits(2, 4, 5), "maximum total extracted size limit"),
+        ] {
+            for destinations in [None, Some((dest.as_path(), dest.as_path()))] {
+                let err = read_backup_entries(&mut open(), budget, destinations).unwrap_err();
+                assert!(err.to_string().contains(reason), "{err}");
+                assert!(!dest.exists());
+            }
+        }
+        let count = restore_backup_archive_with_limits(open(), &dest, &dest, limits(2, 4, 6));
+        assert_eq!(count.unwrap(), (1, 0));
+        assert_eq!(std::fs::read(dest.join("ok")).unwrap(), b"56");
+    }
+
+    #[test]
     fn restore_counts_the_effective_pax_size() {
         let sandbox = tempfile::tempdir().unwrap();
         let path = sandbox.path().join("pax.tar.gz");
