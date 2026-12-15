@@ -76,6 +76,17 @@ async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
     assert_eq!(inst["entries"].as_array().unwrap().len(), 1);
     assert_eq!(inst["entries"][0]["id"], "custom_plugin");
 
+    let at_limit = chat
+        .call(
+            &conn,
+            "plugins.catalog.lookup",
+            json!({"installed_only": true, "limit": 2}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(at_limit["total"], 2);
+    assert_eq!(at_limit["truncated"], false);
+
     // Exact query length ceiling (128) + limit ceiling (100) + null optionals
     let exact = chat
         .call(

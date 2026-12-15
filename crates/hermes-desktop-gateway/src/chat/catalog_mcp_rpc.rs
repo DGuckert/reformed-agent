@@ -355,7 +355,7 @@ pub(super) fn sanitize_reason(reason: &str) -> String {
     }
     let mut end = trimmed.len().min(MAX_REASON_LEN);
     while !trimmed.is_char_boundary(end) {
-        end -= 1;
+        end = end.saturating_sub(1);
     }
     trimmed[..end].trim_end().to_string()
 }
