@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tracing::{debug, info, warn};
@@ -606,7 +607,7 @@ impl PlatformAdapter for EmailAdapter {
                 "Content-Disposition: attachment; filename=\"{file_name}\"\r\n"
             ));
             email_body.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-            email_body.push_str(&base64_encode_lines(&file_bytes));
+            append_base64_lines(&mut email_body, &file_bytes);
             email_body.push_str(&format!("\r\n--{boundary}--\r\n"));
 
             smtp_send_raw(SmtpSendRaw {
@@ -740,10 +741,10 @@ fn smtp_send_raw(req: SmtpSendRaw<'_>) -> Result<(), GatewayError> {
     require_code("AUTH LOGIN", send_cmd(&mut stream, "AUTH LOGIN")?, "334")?;
     require_code(
         "username",
-        send_cmd(&mut stream, &base64_encode_simple(username.as_bytes()))?,
+        send_cmd(&mut stream, &STANDARD.encode(username))?,
         "334",
     )?;
-    let auth_resp = send_cmd(&mut stream, &base64_encode_simple(password.as_bytes()))?;
+    let auth_resp = send_cmd(&mut stream, &STANDARD.encode(password))?;
     if !auth_resp.starts_with("235") {
         return Err(GatewayError::SendFailed(format!(
             "SMTP AUTH failed: {}",
@@ -944,62 +945,17 @@ fn read_unseen_imap_messages(
     Ok(messages)
 }
 
-// ---------------------------------------------------------------------------
-// Base64 helpers
-// ---------------------------------------------------------------------------
-
-fn base64_encode_simple(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        result.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        result.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    result
-}
-
-fn base64_encode_lines(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(data.len().div_ceil(3) * 4 + data.len() / 57 * 2);
-    let mut col = 0;
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        result.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        result.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        col += 4;
-        if col >= 76 {
-            result.push_str("\r\n");
-            col = 0;
+fn append_base64_lines(body: &mut String, data: &[u8]) {
+    // Each 57-byte chunk encodes to one 76-column MIME line, including padding.
+    let encoded_len = data.len().div_ceil(3) * 4;
+    body.reserve(encoded_len + encoded_len / 76 * 2);
+    for chunk in data.chunks(57) {
+        let start = body.len();
+        STANDARD.encode_string(chunk, body);
+        if body.len() - start == 76 {
+            body.push_str("\r\n");
         }
     }
-    result
 }
 
 #[cfg(test)]
@@ -1469,11 +1425,23 @@ mod tests {
         });
         assert!(imap_fetch_unseen("127.0.0.1", port, "u", &fixture_pw, policy).is_err());
         peer.join().unwrap();
+    }
 
-        // base64_encode_lines padding & 76-col wrapping
-        assert_eq!(base64_encode_lines(b"a"), "YQ==");
-        assert_eq!(base64_encode_lines(b"ab"), "YWI=");
-        assert!(base64_encode_lines(&[b'x'; 60]).contains("\r\n"));
+    #[test]
+    fn attachment_encoding_preserves_padding_and_line_breaks() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        for len in 0..=bytes.len() {
+            let mut body = String::from("header\r\n");
+            append_base64_lines(&mut body, &bytes[..len]);
+            let mut expected = String::from("header\r\n");
+            for (index, ch) in STANDARD.encode(&bytes[..len]).chars().enumerate() {
+                expected.push(ch);
+                if (index + 1) % 76 == 0 {
+                    expected.push_str("\r\n");
+                }
+            }
+            assert_eq!(body, expected, "attachment size {len}");
+        }
     }
 
     #[tokio::test]
