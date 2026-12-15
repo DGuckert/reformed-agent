@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use hermes_core::{FunctionCall, ToolCall, ToolResult};
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt as _;
 
 use crate::code_index::{CodeIndex, CodeIndexConfig};
 
@@ -205,6 +206,31 @@ async fn transport_drop_stop_notify_and_child_stderr_mutants() {
     assert_eq!(child.stderr_lines(), vec!["diag-stderr-line".to_string()]);
     child.wait_or_kill(Duration::from_millis(50)).await;
     assert!(child.child.lock().unwrap().is_none());
+
+    // Dropping SpawnedChild kills the process immediately (kills Drop -> ()).
+    let (drop_child, mut drop_out, _drop_in) =
+        SpawnedChild::spawn(&sleeper, dir.path()).expect("spawn");
+    drop(drop_child);
+    let mut out_buf = Vec::new();
+    tokio::time::timeout(
+        Duration::from_millis(1500),
+        drop_out.read_to_end(&mut out_buf),
+    )
+    .await
+    .expect("Drop must kill child promptly")
+    .expect("stdout eof");
+
+    // validate_argv allows long flags containing 'c' (kills && -> || at transport.rs:87).
+    assert!(LspCommandSpec::new(vec!["bash".into(), "--check".into()]).is_ok());
+    assert!(LspCommandSpec::new(vec!["bash".into(), "-xc".into()]).is_err());
+
+    // uri_to_path rejects query-only and fragment-only file URIs independently (kills || -> && at uri.rs:163).
+    let policy = WorkspaceUriPolicy::new(dir.path()).unwrap();
+    let sample = dir.path().join("q.rs");
+    std::fs::write(&sample, "").unwrap();
+    let base_uri = policy.path_to_uri(&sample).unwrap();
+    assert!(policy.uri_to_path(&format!("{base_uri}?k=1")).is_err());
+    assert!(policy.uri_to_path(&format!("{base_uri}#L1")).is_err());
 }
 
 #[tokio::test]
