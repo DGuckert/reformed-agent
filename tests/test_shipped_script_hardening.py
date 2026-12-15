@@ -316,6 +316,23 @@ class HolographicRetrievalTests(unittest.TestCase):
         self.assertEqual([(p["fact_a"]["fact_id"], p["fact_b"]["fact_id"]) for p in pairs],
                          [(502, 1), (502, 2), (1, 2)])
 
+    def test_sqlite_without_json_keeps_category_filter_and_other_errors_propagate(self):
+        db = self.retriever.store._conn
+        expected = self.retriever.contradict(category="work's")
+        self.retriever.store._conn = mock.Mock(wraps=db)
+
+        def execute(query, params):
+            if "json_each" in query:
+                raise sqlite3.OperationalError("no such table: json_each")
+            return db.execute(query, params)
+
+        self.retriever.store._conn.execute.side_effect = execute
+        self.assertEqual(self.retriever.contradict(category="work's"), expected)
+        self.retriever.store._conn = db
+        db.execute("DROP TABLE fact_entities")
+        with self.assertRaisesRegex(sqlite3.OperationalError, "fact_entities"):
+            self.retriever.contradict()
+
 
 class MapsRouteTests(unittest.TestCase):
     def test_only_directions_request_steps_and_empty_routes_fail(self):

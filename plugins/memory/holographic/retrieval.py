@@ -6,7 +6,9 @@ Jaccard similarity reranking and trust-weighted scoring.
 
 from __future__ import annotations
 
+import json
 import math
+import sqlite3
 from datetime import datetime, timezone
 from functools import cache
 from heapq import nlargest
@@ -313,14 +315,26 @@ class FactRetriever:
 
         facts = {row["fact_id"]: dict(row) for row in rows}
         entities = {fid: set() for fid in facts}
-        placeholders = ",".join("?" for _ in facts)
-        for fid, name in conn.execute(
-            f"""SELECT fe.fact_id, e.name FROM fact_entities fe
-                JOIN entities e ON fe.entity_id = e.entity_id
-                WHERE fe.fact_id IN ({placeholders})""",
-            tuple(facts),
-        ):
-            entities[fid].add(name.lower())
+        try:
+            links = conn.execute(
+                """SELECT fe.fact_id, e.name FROM fact_entities fe
+                   JOIN entities e ON fe.entity_id = e.entity_id
+                   WHERE fe.fact_id IN (SELECT value FROM json_each(?))""",
+                (json.dumps(list(facts)),),
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such table: json_each" not in str(exc):
+                raise
+            # SQLite builds without JSON support can still scan the selected ID range.
+            links = conn.execute(
+                """SELECT fe.fact_id, e.name FROM fact_entities fe
+                   JOIN entities e ON fe.entity_id = e.entity_id
+                   WHERE fe.fact_id BETWEEN ? AND ?""",
+                (min(facts), max(facts)),
+            )
+        for fid, name in links:
+            if fid in entities:
+                entities[fid].add(name.lower())
 
         @cache
         def vector(fid: int):
