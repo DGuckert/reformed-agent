@@ -13,6 +13,27 @@ use hermes_core::{ToolCall, ToolResult};
 
 use crate::code_index::{CodeIndex, SymbolInfo};
 
+pub mod client;
+pub mod framing;
+pub mod protocol;
+pub mod tool;
+pub mod transport;
+pub mod uri;
+
+pub use client::{LspClient, LspClientConfig};
+pub use protocol::{Diagnostic, HoverResult, Location, LspAction, LspError, Position, Range};
+pub use tool::{
+    build_lsp_context_note_with_client, format_lsp_diagnostics_section, format_lsp_hover_section,
+    LspTool,
+};
+pub use transport::LspCommandSpec;
+pub use uri::WorkspaceUriPolicy;
+
+#[cfg(test)]
+mod client_tests;
+#[cfg(test)]
+mod unit_tests;
+
 const DEFAULT_MAX_CHARS: usize = 2_800;
 const DEFAULT_MAX_REF_HITS: usize = 12;
 const DEFAULT_MAX_SYMBOLS_PER_FILE: usize = 10;
