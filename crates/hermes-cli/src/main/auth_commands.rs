@@ -1057,6 +1057,6 @@ mod coverage_close_auth_commands {
 
 include!("auth_commands/portal_secrets.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "auth_commands_coverage_gen.rs"]
 mod coverage_gen_main_auth_commands;

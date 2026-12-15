@@ -57,3 +57,9 @@ hermes-config = { workspace = true, features = ["test-helpers"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 wiremock = "0.6"
+
+[features]
+coverage-gen = []
+
+[lints]
+workspace = true

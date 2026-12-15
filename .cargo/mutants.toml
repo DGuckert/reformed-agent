@@ -1,3 +1,8 @@
+# Mutation testing runs on Linux (ubuntu-latest); Windows-only modules are not
+# compiled or executed there and would otherwise produce false-negative misses.
 # The fake `whisper-cli` the local speech-to-text tests run is a test fixture built as a
 # binary target, so cargo-mutants would otherwise mutate it.
-exclude_globs = ["crates/hermes-tools/tests/support/fake_whisper_cli.rs"]
+exclude_globs = [
+    "crates/hermes-config/src/managed_policy/windows.rs",
+    "crates/hermes-tools/tests/support/fake_whisper_cli.rs",
+]

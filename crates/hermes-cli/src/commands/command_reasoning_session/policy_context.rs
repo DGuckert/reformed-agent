@@ -757,6 +757,6 @@ fn handle_toolsets_command(app: &mut App) -> Result<CommandResult, AgentError> {
 
 include!("skills_memory_cron.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "policy_context_coverage_gen.rs"]
 mod coverage_gen_commands_command_reasoning_session_policy_context;

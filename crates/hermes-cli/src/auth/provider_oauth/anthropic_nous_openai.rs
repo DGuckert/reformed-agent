@@ -692,6 +692,6 @@ pub async fn logout(provider: &str) -> Result<String, AgentError> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "anthropic_nous_openai_coverage_gen.rs"]
 mod coverage_gen_auth_provider_oauth_anthropic_nous_openai;

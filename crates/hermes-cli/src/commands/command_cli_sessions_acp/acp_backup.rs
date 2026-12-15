@@ -943,6 +943,6 @@ pub fn handle_cli_version() -> Result<(), hermes_core::AgentError> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "acp_backup_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_sessions_acp_acp_backup;
