@@ -16,6 +16,8 @@ fn strip_quoted_handles_escapes_substitutions_comments_and_nested_parens() {
     // Unquoted # comment at word start vs mid-word, plus newline termination.
     assert_eq!(strip_quoted("echo a#b # trailing\nnext"), "echo a#b \nnext");
     assert_eq!(strip_quoted("echo ok;# c\nnext"), "echo ok;\nnext");
+    // Top-level parentheses must not trigger early return (kills paren_depth > 0 -> true).
+    assert_eq!(strip_quoted("(foo) bar"), "(foo) bar");
     // Unquoted backslash escape and single quotes.
     assert_eq!(strip_quoted("echo \\a 'b c' d"), "echo \\a   d");
 }
@@ -63,11 +65,16 @@ fn split_shell_commands_preserves_quotes_escapes_and_separators() {
 
 #[test]
 fn fork_bomb_tokeniser_handles_escapes_nesting_process_sub_and_boundaries() {
-    // Escaped double-quote inside double quotes keeps the payload inert.
-    assert!(!is_fork_bomb("echo \"\\\":(){ :|:& };:\""));
-    // Nested parentheses inside $(...) both before and around a fork bomb.
+    // Escaped double-quote inside double quotes keeps the payload inert (kills '\\' arm & '!').
+    assert!(!is_fork_bomb("echo \"\\\"; :(){ :|:& };:\""));
+    // Line continuation before $(...) inside double quotes must not consume '$'.
+    assert!(is_fork_bomb("echo \"\\\n$(:(){ :|:& };:)\""));
+    // Nested parentheses inside $(...) both before and around a fork bomb, plus top-level parens.
     assert!(is_fork_bomb("echo \"$( (true) ; :(){ :|:& };: )\""));
     assert!(is_fork_bomb("echo \"$( (true) )\" ; :(){ :|:& };:"));
+    assert!(is_fork_bomb("(true) ; :(){ :|:& };:"));
+    // Double-quoted backticks with leading text before fork bomb (kills stop_at == -> !=).
+    assert!(is_fork_bomb("echo \"`echo ok; :(){ :|:& };:`\""));
     // Process substitution <(...) triggers, plain redirection < does not.
     assert!(is_fork_bomb("cat <(:(){ :|:& };:)"));
     assert!(!is_fork_bomb("echo a < b"));
@@ -75,8 +82,9 @@ fn fork_bomb_tokeniser_handles_escapes_nesting_process_sub_and_boundaries() {
     assert!(is_fork_bomb("echo ` # c` ; :(){ :|:& };:"));
     assert!(!is_fork_bomb("echo ` # c` ; echo ok"));
     assert!(is_fork_bomb("echo `# c\n:(){ :|:& };:`"));
-    // Non-command-position colon or non-recursive body must not match.
+    // Non-command-position colon, malformed header, or non-recursive body must not match.
     assert!(!is_fork_bomb("echo :(){ :|:& };:"));
+    assert!(!is_fork_bomb(":(x { :|:& };:"));
     assert!(!is_fork_bomb(":(){ echo :|:& };:"));
     assert!(!is_fork_bomb(":(){ :|echo & };:"));
 }

@@ -198,10 +198,10 @@ pub(super) fn is_fork_bomb(command: &str) -> bool {
         while tokens.get(body_start) == Some(&Tok::Op('\n')) {
             body_start += 1;
         }
-        if tokens.get(body_start) != Some(&Tok::Op('{')) {
+        let Some((Tok::Op('{'), rest)) = tokens.get(body_start..).and_then(<[Tok]>::split_first)
+        else {
             continue;
-        }
-        let rest = &tokens[body_start + 1..];
+        };
         if let Some(end) = rest.iter().position(|t| *t == Tok::Op('}')) {
             if body_has_recursive_colon_pipe(&rest[..end]) {
                 return true;
