@@ -60,6 +60,9 @@ mod interrupt_tests;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
+mod project_facts;
+#[cfg(test)]
+mod project_facts_tests;
 mod proposals;
 mod pty_buffer;
 #[cfg(test)]
@@ -332,6 +335,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     model::METHODS,
     oneshot::METHODS,
     profiles::METHODS,
+    project_facts::METHODS,
     proposals::METHODS,
     pty_rpc::METHODS,
     relay::METHODS,
