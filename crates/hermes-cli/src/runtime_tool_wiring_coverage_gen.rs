@@ -382,7 +382,7 @@ fn session_mcp_server_configs_merges_allowed_and_denied_tools() {
         },
     ];
     let records = crate::mcp_config::parse_mcp_config_json(&format!(
-        r#"{{"mcpServers":{{"inherit":{{"url":"{URL}","allowed_tools":["read_doc","write_doc"],"denied_tools":["drop_db","write_doc"]}},"explicit":{{"url":"{URL}","allowed_tools":["other"],"denied_tools":["exec_sql"]}}}}}}"#
+        r#"{{"inherit":{{"url":"{URL}","allowed_tools":["read_doc","write_doc"],"denied_tools":["drop_db","write_doc"]}},"explicit":{{"url":"{URL}","allowed_tools":["other"],"denied_tools":["exec_sql"]}}}}"#
     ))
     .expect("parse mcp records");
 
