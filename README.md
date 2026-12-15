@@ -115,8 +115,8 @@ gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 
 ### Container image
 
-From v0.24.0, releases also publish a Linux image (`amd64`, `arm64`) holding the release's
-own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
+From v0.24.0, releases also publish a Linux image (`amd64`, `arm64`, `arm/v7`, `386` and `riscv64`)
+holding the release's own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
 `<version>` is the release without its `v`; `latest` names the highest stable release.
 The image runs as user 10000 and keeps its profile in `/data`; for a bind mount, add
 `--user "$(id -u):$(id -g)"`.
@@ -144,7 +144,7 @@ docker run --rm "$image@$digest" --version
 ```
 
 The release workflow signs the image index and each platform's image, so `cosign verify`
-also accepts the digest of the `amd64` or `arm64` image.
+also accepts the digest of any one platform's image.
 
 ### Desktop app
 
@@ -466,7 +466,7 @@ What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch
 | Importing another agent | From Hermes ([`migrate`](./crates/hermes-cli/src/commands/hermes_migrate.rs), with a dry run by default), Claude Code, Codex and Cursor ([`import-agent`](./crates/hermes-cli/src/agent_import.rs), likewise) and OpenClaw ([`claw migrate`](./crates/hermes-cli/src/claw_migrate.rs)) | From OpenClaw, Claude Code, Codex and others through the official `agent-importers` plugin ([catalogue](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/plugin-catalog/agent-importers.yaml)) |
 | Cron, MCP, ACP, skills, subagents | Yes ([`hermes-cron`](./crates/hermes-cron), [`hermes-mcp`](./crates/hermes-mcp), [`hermes-acp`](./crates/hermes-acp), [`hermes-skills`](./crates/hermes-skills), [`delegation.rs`](./crates/hermes-tools/src/tools/delegation.rs)) | Yes ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L26-L28), [MCP](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L178), [`acp_adapter`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/acp_adapter)) |
 | Batch trajectories and RL training | None. The `rl_*` training tools and the batch runners behind them were removed: they reported simulated runs and wrote fixed text without calling a model | Yes ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L30), [`batch_runner.py`](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/batch_runner.py), [`trajectory_compressor.py`](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/trajectory_compressor.py)) |
-| Documentation | This README and the guides under [Documentation](#documentation), in the repository; no published site | A site at [hermes-agent.nousresearch.com/docs](https://hermes-agent.nousresearch.com/docs/) |
+| Documentation | This README, the guides under [Documentation](#documentation) and a site at [yungsnat.github.io/reformed-agent](https://yungsnat.github.io/reformed-agent/) | A site at [hermes-agent.nousresearch.com/docs](https://hermes-agent.nousresearch.com/docs/) |
 | Licence | MIT ([LICENSE](./LICENSE)) | MIT ([LICENSE](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/LICENSE)) |
 
 Slash-command and surface parity is measured against upstream v0.23.6, the pinned revision; see [Status](#status).
@@ -556,7 +556,7 @@ These are start-up and size figures from 1 machine, not a general speed comparis
 
 ## Documentation
 
-Guides for this fork live in the repository; there is no published documentation site yet.
+Guides for this fork live in the repository, and the documentation site is at [yungsnat.github.io/reformed-agent](https://yungsnat.github.io/reformed-agent/).
 
 - [README_QUICKSTART.md](./README_QUICKSTART.md): install, setup and a first session.
 - [Installer troubleshooting](./docs/installer-troubleshooting.md): `command not found` and other install problems.
@@ -570,7 +570,7 @@ Guides for this fork live in the repository; there is no published documentation
 - [Decision records](./docs/decisions/README.md): the pinned upstream parity reference and the Rust runtime without Python.
 - [CONTRIBUTING.md](./CONTRIBUTING.md): development setup, PR rules and the no-stub gate.
 
-The user guide under [`website/docs`](./website/docs) is inherited from Hermes Agent and the original Rust port and is only partly updated for this fork. Where it disagrees with this README, the README describes this fork; for example, its configuration page lists 7 terminal backends, but this fork's build has 4: local, Docker, SSH and Singularity (see [Against Hermes Agent](#against-hermes-agent)).
+The user guide under [`website/docs`](./website/docs) is inherited from Hermes Agent and the original Rust port and is only partly updated for this fork; the site leaves out the pages not yet checked against it. Where it disagrees with this README, the README describes this fork; for example, its configuration page lists 7 terminal backends, but this fork's build has 4: local, Docker, SSH and Singularity (see [Against Hermes Agent](#against-hermes-agent)).
 
 ## Development
 

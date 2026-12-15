@@ -124,6 +124,8 @@ async fn manager_filters_registered_tools_and_blocks_disallowed_calls() {
         shared_client,
         &unfiltered,
         Arc::new(AtomicBool::new(true)),
+        false,
+        false,
     );
     assert_eq!(registered, vec!["mcp_direct_read_doc".to_string()]);
     assert!(direct_registry.get_tool("mcp_direct_delete_doc").is_none());
