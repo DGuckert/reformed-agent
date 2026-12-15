@@ -353,10 +353,7 @@ pub(super) fn sanitize_reason(reason: &str) -> String {
     if trimmed.is_empty() {
         return "reply persistence failed".to_string();
     }
-    let mut end = trimmed.len().min(MAX_REASON_LEN);
-    while !trimmed.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
+    let end = trimmed.floor_char_boundary(MAX_REASON_LEN);
     trimmed[..end].trim_end().to_string()
 }
 

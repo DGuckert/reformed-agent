@@ -110,6 +110,12 @@ async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
     assert_eq!(nulls["total"], all["total"]);
 
     // Case-insensitive query matching id/title/category/description
+    let by_id = chat
+        .call(&conn, "plugins.catalog.lookup", json!({"query": "CRON"}))
+        .await
+        .unwrap();
+    assert_eq!(by_id["total"], 1);
+    assert_eq!(by_id["entries"][0]["id"], "cron");
     let by_desc = chat
         .call(&conn, "plugins.catalog.lookup", json!({"query": "PTY"}))
         .await
