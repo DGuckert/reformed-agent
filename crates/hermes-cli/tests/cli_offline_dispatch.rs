@@ -7,6 +7,21 @@ use std::time::Duration;
 use support::isolated_hermes;
 
 #[tokio::test]
+async fn isolated_child_resolves_the_machine_policy_location() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes(sandbox.path())
+            .args(["policy", "status"])
+            .output(),
+    )
+    .await
+    .expect("policy status timed out")
+    .unwrap();
+    assert!(output.status.success(), "policy status: {output:?}");
+}
+
+#[tokio::test]
 async fn offline_oneshot_app_and_chat_stdin_print_the_model_reply() {
     use serde_json::json;
     use std::process::Stdio;
@@ -1607,10 +1622,16 @@ async fn offline_update_apply_trusts_only_the_built_in_repository() {
     });
     let rollback = concat!(env!("CARGO_BIN_EXE_reformed"), ".previous");
     let ignored = "HERMES_UPDATE_REPO is set (attacker/evil), and `update --apply` ignores it";
+    // Windows has no release build, so it refuses before looking for cosign.
+    let refused = if cfg!(windows) {
+        "no release build for this platform"
+    } else {
+        "cosign is not on PATH"
+    };
     for (variable, dotenv, expected) in [
         (Some("attacker/evil"), false, ignored),
         (None, true, ignored),
-        (None, false, "cosign is not on PATH"),
+        (None, false, refused),
     ] {
         let sandbox = tempfile::tempdir().unwrap();
         if dotenv {

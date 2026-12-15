@@ -43,7 +43,7 @@ pub use self::config::{
     Audience, DashboardAuthConfig, DashboardAuthMode, DashboardIdTokenClaims, DashboardOidcConfig,
     DashboardSessionClaims, OidcProviderMetadata, OidcTokenResponse,
 };
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 pub(crate) use self::cookies::sign_json;
 pub use self::cookies::verify_session_from_headers;
 pub use self::jwt::verify_id_token_with_jwks;
@@ -455,7 +455,7 @@ async fn verify_id_token(
     verify_id_token_with_jwks(token, &jwks, config, expected_nonce)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "dashboard_oidc_coverage_gen.rs"]
 mod coverage_gen;
 

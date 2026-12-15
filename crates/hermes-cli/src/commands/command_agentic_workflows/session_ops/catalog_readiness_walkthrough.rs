@@ -818,6 +818,6 @@ fn print_help(app: &mut App) {
     emit_command_output(app, render_command_catalog(None));
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "catalog_readiness_walkthrough_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_session_ops_catalog_readiness_walkthrough;

@@ -1449,7 +1449,7 @@ fn build_gateway_message_handlers(
     (msg_handler, stream_handler)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "gateway_command_coverage_gen.rs"]
 mod coverage_gen_main_gateway_command;
 
