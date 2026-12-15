@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
 use hermes_core::errors::GatewayError;
-use hermes_core::traits::{ParseMode, PlatformAdapter};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
@@ -465,13 +465,6 @@ pub fn markdown_to_signal(text: &str) -> (String, Vec<String>) {
     }
 
     (out, styles)
-}
-
-fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-    match caption.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => format!("{c}\n{image_url}"),
-        None => image_url.to_string(),
-    }
 }
 
 #[async_trait]

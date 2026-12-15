@@ -163,6 +163,14 @@ impl SendMessageOptions {
     }
 }
 
+/// Plain-text fallback for an image that cannot be sent natively.
+pub fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
+    match caption.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => format!("{c}\n{image_url}"),
+        None => image_url.to_string(),
+    }
+}
+
 /// Trait for platform communication adapters (Telegram, Discord, etc.).
 #[async_trait]
 pub trait PlatformAdapter: Send + Sync {
@@ -266,10 +274,7 @@ pub trait PlatformAdapter: Send + Sync {
         image_url: &str,
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
-        let content = match caption.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(c) => format!("{c}\n{image_url}"),
-            None => image_url.to_string(),
-        };
+        let content = image_fallback_text(image_url, caption);
         self.send_message(chat_id, &content, Some(ParseMode::Plain))
             .await
     }
@@ -517,6 +522,18 @@ pub trait SkillProvider: Send + Sync {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn image_fallback_trims_only_the_caption() {
+        let url = "https://example.org/plot.png?width=420#preview";
+        for caption in [None, Some(" \t\n")] {
+            assert_eq!(image_fallback_text(url, caption), url);
+        }
+        assert_eq!(
+            image_fallback_text(url, Some("  Daily chart\n")),
+            format!("Daily chart\n{url}")
+        );
+    }
 
     struct DummyTerminal {
         written: Mutex<Option<(String, String)>>,

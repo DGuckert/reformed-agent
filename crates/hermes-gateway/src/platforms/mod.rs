@@ -71,5 +71,16 @@ pub mod webhook_replay;
 
 pub mod helpers;
 
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "feishu",
+    feature = "matrix",
+    feature = "mattermost",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+))]
+mod remote_image;
+
 #[cfg(any(feature = "webhook", feature = "wecom-callback"))]
 mod listener;
