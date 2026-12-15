@@ -618,6 +618,7 @@ fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     let c_dst = CString::new(dst.as_os_str().as_bytes())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     // SAFETY: c_src and c_dst are valid NUL-terminated paths; RENAME_NOREPLACE fails atomically with EEXIST.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let rc = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
@@ -644,6 +645,7 @@ fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     let c_dst = CString::new(dst.as_os_str().as_bytes())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     // SAFETY: c_src and c_dst are valid NUL-terminated paths; RENAME_EXCL fails atomically with EEXIST.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { libc::renamex_np(c_src.as_ptr(), c_dst.as_ptr(), libc::RENAME_EXCL) } == 0 {
         Ok(())
     } else {
@@ -673,6 +675,7 @@ fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     let src_wide = to_wide(src);
     let dst_wide = to_wide(dst);
     // SAFETY: src_wide and dst_wide are NUL-terminated UTF-16 strings; flags=0 omits MOVEFILE_REPLACE_EXISTING.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { MoveFileExW(src_wide.as_ptr(), dst_wide.as_ptr(), 0) } != 0 {
         Ok(())
     } else {
