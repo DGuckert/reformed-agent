@@ -1592,6 +1592,6 @@ fn config_refresh_lock_handles_parentless_invalid_path() {
     assert!(lock.file.is_none());
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "honcho_coverage_gen.rs"]
 mod coverage_gen;

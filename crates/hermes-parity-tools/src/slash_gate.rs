@@ -280,6 +280,6 @@ pub fn run(args: SlashGateArgs) -> Result<i32, String> {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "slash_gate_coverage_gen.rs"]
 mod coverage_gen;

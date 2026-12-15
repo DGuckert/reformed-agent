@@ -188,11 +188,14 @@ fn every_hosted_test_job_gate_runs_as_a_whole_command() {
     assert!(run
         .iter()
         .any(|line| line == "cargo nextest run --locked --workspace --no-fail-fast"));
+    const PARITY_RUN_PREFIX: &str = "cargo run --locked -q -p hermes-parity-tools -- ";
+    // CI builds hermes-parity-tools once with --locked and invokes the built binary directly.
     for command in [
+        "cargo build --locked -p hermes-parity-tools",
         r#"cargo metadata --locked --format-version 1 > "$metadata/cargo.json""#,
         r#"cargo nextest list --locked --workspace --list-type binaries-only --message-format json > "$metadata/binaries.json""#,
         r#"cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast"#,
-        r#"cargo run --locked -q -p hermes-parity-tools -- check-fork-carry --nextest-metadata "$RUNNER_TEMP/fork-carry""#,
+        r#"./target/debug/hermes-parity-tools check-fork-carry --nextest-metadata "$RUNNER_TEMP/fork-carry""#,
     ] {
         assert!(
             workflow
@@ -202,7 +205,13 @@ fn every_hosted_test_job_gate_runs_as_a_whole_command() {
         );
     }
     for gate in SHARED_GATES {
-        assert!(workflow.contains(gate), "ci.yml lacks: {gate}");
+        let in_workflow = if let Some(subcmd) = gate.strip_prefix(PARITY_RUN_PREFIX) {
+            workflow.contains(&format!("./target/debug/hermes-parity-tools {subcmd}"))
+                || workflow.contains(&format!("\"$pt\" {subcmd}"))
+        } else {
+            workflow.contains(gate)
+        };
+        assert!(in_workflow, "ci.yml lacks: {gate}");
         assert!(
             run.iter()
                 .any(|line| line == gate || line.starts_with(&format!("{gate} "))),
