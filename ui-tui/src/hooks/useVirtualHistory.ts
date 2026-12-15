@@ -1,10 +1,11 @@
-import type { ScrollBoxHandle } from '@hermes/ink'
+import { type ScrollBoxHandle, useStdout } from '@hermes/ink'
 import {
   type RefObject,
   useCallback,
   useDeferredValue,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore
@@ -24,11 +25,6 @@ const OVERSCAN = 20
 // even when items are tiny.
 const MAX_MOUNTED = 120
 const COLD_START = 30
-// Floor on unmeasured row height used when computing coverage — guarantees
-// the mounted span physically reaches the viewport bottom regardless of how
-// small items actually are (at the cost of over-mounting when items are
-// larger; overscan absorbs that).
-const PESSIMISTIC = 1
 // Tightest safe scrollTop bin for the useSyncExternalStore snapshot. Small
 // wheel ticks that don't cross a bin short-circuit React's commit entirely;
 // Ink keeps painting via ScrollBox.forceRender + direct scrollTop reads.
@@ -102,156 +98,159 @@ export function useVirtualHistory(
   {
     estimate = ESTIMATE,
     estimateHeight,
-    initialHeights,
+    heightCache,
     liveTailActive = false,
-    onHeightsChange,
     overscan = OVERSCAN,
     maxMounted = MAX_MOUNTED,
     coldStartCount = COLD_START
   }: VirtualHistoryOptions = {}
 ) {
+  const { stdout } = useStdout()
   const nodes = useRef(new Map<string, unknown>())
-  const heights = useRef(new Map(initialHeights))
-  const initialHeightsRef = useRef(initialHeights)
-  const refs = useRef(new Map<string, (el: unknown) => void>())
-  const onHeightsChangeRef = useRef(onHeightsChange)
-  // Bump whenever heightCache mutates so offsets rebuild on next read.
-  // Ref (not state) — checked during render phase, zero extra commits.
-  const offsetVersion = useRef(0)
 
-  // Cached offsets: reused Float64Array keyed on (itemCount, version) so we
-  // only rebuild when something actually changed. Previous approach allocated
-  // a fresh Array(n+1) every render — at n=10k that's ~80KB/render of GC
-  // pressure during streaming.
-  const offsetsCache = useRef<{ arr: Float64Array; n: number; version: number }>({
-    arr: new Float64Array(0),
-    n: -1,
-    version: -1
-  })
+  const [layout, setLayout] = useState(() => ({
+    columns,
+    heights: heightCache ?? new Map<string, number>()
+  }))
 
-  const [hasScrollRef, setHasScrollRef] = useState(false)
-  // Height cache writes happen in layout effects; bump once so offsets and
-  // clamp bounds rebuild without waiting for the next scroll/input event.
-  const [measuredHeightVersion, bumpMeasuredHeightVersion] = useState(0)
-  const metrics = useRef({ sticky: true, top: 0, vp: 0 })
-  const lastScrollTopRef = useRef(0)
+  const { heights } = layout
 
-  // Width change: scale cached heights by oldCols/newCols instead of clearing
-  // (clearing forces a pessimistic back-walk mounting ~190 rows at once, each
-  // a fresh marked.lexer + syntax highlight ≈ 3ms). Freeze the mount range
-  // for 2 renders so warm memos survive; skip one measurement pass so
-  // useLayoutEffect doesn't poison the scaled cache with pre-resize Yoga
-  // heights.
-  const prevColumns = useRef(columns)
-  const skipMeasurement = useRef(false)
-  const prevRange = useRef<null | readonly [number, number]>(null)
-  const freezeRenders = useRef(0)
+  if (columns !== layout.columns || (heightCache && heightCache !== heights)) {
+    // A restored width already has measurements. Only scale an unkeyed cache.
+    const next = heightCache ?? new Map<string, number>()
 
-  onHeightsChangeRef.current = onHeightsChange
-
-  if (initialHeightsRef.current !== initialHeights) {
-    initialHeightsRef.current = initialHeights
-    heights.current = new Map(initialHeights)
-    offsetVersion.current++
-  }
-
-  if (prevColumns.current !== columns && prevColumns.current > 0 && columns > 0) {
-    const ratio = prevColumns.current / columns
-
-    prevColumns.current = columns
-
-    for (const [k, h] of heights.current) {
-      heights.current.set(k, Math.max(1, Math.round(h * ratio)))
+    if (!heightCache && columns > 0 && layout.columns > 0) {
+      for (const [key, h] of heights) {
+        next.set(key, Math.max(1, Math.round(h * layout.columns / columns)))
+      }
     }
 
-    offsetVersion.current++
-    skipMeasurement.current = true
-    freezeRenders.current = FREEZE_RENDERS
+    setLayout({ columns, heights: next })
   }
 
-  useLayoutEffect(() => {
-    setHasScrollRef(Boolean(scrollRef.current))
-  }, [scrollRef])
+  const committedHeights = useRef(heights)
+  const refs = useRef(new Map<string, (el: unknown) => void>())
 
-  // Quantized snapshot: same-bin scrolls (most wheel ticks) produce the same
-  // number → React.Object.is short-circuits the commit entirely. sticky state
-  // is folded in via the sign bit so sticky→broken transitions also trigger.
-  // Uses the TARGET (committed + pendingDelta), not committed scrollTop, so
-  // scrollBy notifications immediately remount for the destination before
-  // Ink's drain frames need the children.
-  const subscribe = useCallback(
-    (cb: () => void) => (hasScrollRef ? scrollRef.current?.subscribe(cb) : null) ?? NOOP,
-    [hasScrollRef, scrollRef]
-  )
+  const frame = useRef({
+    columns,
+    freeze: 0,
+    range: null as null | readonly [number, number],
+    top: 0
+  })
 
-  useSyncExternalStore(
-    subscribe,
-    () => {
+  // Keep the last committed range for fast pans and the first two resize frames.
+  // A speculative render must not consume either frame.
+  const readViewport = useMemo(() => {
+    const read = () => {
       const s = scrollRef.current
+      const previous = frame.current
+      const resized = columns !== previous.columns && columns > 0 && previous.columns > 0
 
-      if (!s) {
-        return NaN
+      return {
+        freeze: resized ? FREEZE_RENDERS : previous.freeze,
+        pendingDelta: s?.getPendingDelta() ?? 0,
+        previous,
+        recentManual: !!s && Date.now() - s.getLastManualScrollAt() < 1200,
+        sticky: s?.isSticky() ?? true,
+        top: Math.max(0, s?.getScrollTop() ?? 0),
+        vp: Math.max(0, s?.getViewportHeight() ?? 0)
+      }
+    }
+
+    let saved: ReturnType<typeof read> | undefined
+
+    return () => {
+      const view = read()
+
+      if (
+        !saved ||
+        saved.freeze !== view.freeze ||
+        saved.top !== view.top ||
+        saved.pendingDelta !== view.pendingDelta ||
+        saved.sticky !== view.sticky ||
+        saved.recentManual !== view.recentManual ||
+        saved.vp !== view.vp ||
+        saved.previous.top !== view.previous.top ||
+        saved.previous.range?.[0] !== view.previous.range?.[0] ||
+        saved.previous.range?.[1] !== view.previous.range?.[1]
+      ) {
+        saved = view
       }
 
-      const target = s.getScrollTop() + s.getPendingDelta()
-      const bin = Math.floor(target / QUANTUM)
+      return saved
+    }
+  }, [columns, scrollRef])
 
-      return s.isSticky() ? ~bin : bin
-    },
-    () => NaN
-  )
+  const subscribe = useCallback((notify: () => void) => {
+    const s = scrollRef.current
+
+    if (!s) {
+      return NOOP
+    }
+
+    const bin = () => {
+      const target = Math.floor(Math.max(0, s.getScrollTop() + s.getPendingDelta()) / QUANTUM)
+
+      return s.isSticky() ? ~target : target
+    }
+
+    let last = bin()
+    let height = s.getViewportHeight()
+
+    const sync = () => {
+      const next = bin()
+      const vp = s.getViewportHeight()
+
+      if (last !== next || height !== vp) {
+        last = next
+        height = vp
+        notify()
+      }
+    }
+
+    // Ink updates the viewport in its resize microtask, without a scroll event.
+    const resize = () => queueMicrotask(sync)
+    const unsubscribe = s.subscribe(sync)
+    stdout?.on('resize', resize)
+
+    return () => {
+      stdout?.off('resize', resize)
+      unsubscribe()
+    }
+  }, [scrollRef, stdout])
+
+  const { freeze, pendingDelta, previous, recentManual, sticky, top, vp } =
+    useSyncExternalStore(subscribe, readViewport, readViewport)
+
+  const target = Math.max(0, top + pendingDelta)
+  const n = items.length
+  const frozenRange = freeze > 0 && previous.range && previous.range[0] < n ? previous.range : null
 
   useEffect(() => {
     const keep = new Set(items.map(i => i.key))
-    let dirty = false
 
-    for (const k of heights.current.keys()) {
-      if (!keep.has(k)) {
-        heights.current.delete(k)
-        nodes.current.delete(k)
-        refs.current.delete(k)
-        dirty = true
+    for (const key of heights.keys()) {
+      if (!keep.has(key)) {
+        heights.delete(key)
+        nodes.current.delete(key)
+        refs.current.delete(key)
       }
     }
+  }, [heights, items])
 
-    if (dirty) {
-      offsetVersion.current++
-    }
-  }, [items])
+  // Recompute only after a measurement, a layout change or a different list.
+  // Replacing a capped history can change all the keys without changing its length.
+  const offsets = useMemo(() => {
+    const arr = new Float64Array(items.length + 1)
 
-  // Offsets: Float64Array reused across renders, invalidated by offsetVersion
-  // bumps from heightCache writers (measureRef, resize-scale, GC). Binary
-  // search tolerates either monotone source, so no need to rebuild unless
-  // something changed.
-  const n = items.length
-
-  if (offsetsCache.current.version !== offsetVersion.current || offsetsCache.current.n !== n) {
-    const arr = offsetsCache.current.arr.length >= n + 1 ? offsetsCache.current.arr : new Float64Array(n + 1)
-
-    arr[0] = 0
-
-    for (let i = 0; i < n; i++) {
-      arr[i + 1] = arr[i]! + ensureVirtualItemHeight(heights.current, items[i]!.key, i, estimate, estimateHeight)
+    for (let i = 0; i < items.length; i++) {
+      arr[i + 1] = arr[i]! + ensureVirtualItemHeight(layout.heights, items[i]!.key, i, estimate, estimateHeight)
     }
 
-    offsetsCache.current = { arr, n, version: offsetVersion.current }
-  }
+    return arr
+  }, [estimate, estimateHeight, items, layout])
 
-  const offsets = offsetsCache.current.arr
   const total = offsets[n] ?? 0
-  const top = Math.max(0, scrollRef.current?.getScrollTop() ?? 0)
-  const pendingDelta = scrollRef.current?.getPendingDelta() ?? 0
-  const target = Math.max(0, top + pendingDelta)
-  const vp = Math.max(0, scrollRef.current?.getViewportHeight() ?? 0)
-  const sticky = scrollRef.current?.isSticky() ?? true
-  const recentManual = Date.now() - (scrollRef.current?.getLastManualScrollAt() ?? 0) < 1200
-
-  // During a freeze, drop the frozen range if items shrank past its start
-  // (/clear, compaction) — clamping would collapse to an empty mount and
-  // flash blank. Fall through to the normal path in that case.
-  const frozenRange =
-    freezeRenders.current > 0 && prevRange.current && prevRange.current[0] < n ? prevRange.current : null
-
   let start = 0
   let end = n
 
@@ -294,30 +293,20 @@ export function useVirtualHistory(
     sticky ? (start = Math.max(0, end - maxMounted)) : (end = Math.min(n, start + maxMounted))
   }
 
-  // Coverage guarantee: ensure sum(real or pessimistic heights) ≥
-  // viewportH + 2*overscan so the viewport is physically covered even when
-  // items are tiny. Pessimistic because uncached items use a floor of 1 —
-  // over-mounts when items are large, never leaves blank spacer showing.
+  // The offset table already contains every measured or estimated row height.
   if (n > 0 && vp > 0 && !frozenRange) {
     const needed = vp + 2 * overscan
-    let coverage = 0
-
-    for (let i = start; i < end; i++) {
-      coverage += ensureVirtualItemHeight(heights.current, items[i]!.key, i, PESSIMISTIC, estimateHeight)
-    }
 
     if (sticky) {
       const minStart = Math.max(0, end - maxMounted)
 
-      while (start > minStart && coverage < needed) {
+      while (start > minStart && offsets[end]! - offsets[start]! < needed) {
         start--
-        coverage += ensureVirtualItemHeight(heights.current, items[start]!.key, start, PESSIMISTIC, estimateHeight)
       }
     } else {
       const maxEnd = Math.min(n, start + maxMounted)
 
-      while (end < maxEnd && coverage < needed) {
-        coverage += ensureVirtualItemHeight(heights.current, items[end]!.key, end, PESSIMISTIC, estimateHeight)
+      while (end < maxEnd && offsets[end]! - offsets[start]! < needed) {
         end++
       }
     }
@@ -330,11 +319,12 @@ export function useVirtualHistory(
   // PageUp skips this; the clamp holds the viewport at the mounted edge
   // during catch-up so there's no blank screen. Only caps range GROWTH;
   // shrinking is unbounded.
-  if (!frozenRange && prevRange.current && vp > 0) {
-    const velocity = Math.abs(top - lastScrollTopRef.current) + Math.abs(pendingDelta)
+  if (!sticky && !frozenRange && previous.range && previous.range[0] < n && vp > 0) {
+    const velocity = Math.abs(top - previous.top) + Math.abs(pendingDelta)
 
-    if (velocity > vp * 2) {
-      const [pS, pE] = prevRange.current
+    // A jump to a disjoint range must mount its destination on the first event.
+    if (velocity > vp * 2 && end > previous.range[0] && start < previous.range[1]) {
+      const [pS, pE] = previous.range
 
       start = Math.max(start, pS - SLIDE_STEP)
       end = Math.min(end, pE + SLIDE_STEP)
@@ -348,13 +338,15 @@ export function useVirtualHistory(
     }
   }
 
-  lastScrollTopRef.current = top
-
-  if (freezeRenders.current > 0) {
-    freezeRenders.current--
-  } else {
-    prevRange.current = [start, end]
-  }
+  useLayoutEffect(() => {
+    committedHeights.current = heights
+    frame.current = {
+      columns,
+      freeze: Math.max(0, freeze - 1),
+      range: frozenRange ?? [start, end],
+      top
+    }
+  })
 
   // Time-slice range growth via useDeferredValue. Urgent render keeps Ink
   // painting with the OLD range (all memo hits, fast); deferred render
@@ -419,10 +411,9 @@ export function useVirtualHistory(
         const existing = nodes.current.get(key) as MeasuredNode | undefined
         const h = Math.ceil(existing?.yogaNode?.getComputedHeight?.() ?? 0)
 
-        if (h > 0 && heights.current.get(key) !== h) {
-          heights.current.set(key, h)
-          offsetVersion.current++
-          onHeightsChangeRef.current?.(heights.current)
+        if (h > 0 && committedHeights.current.get(key) !== h) {
+          committedHeights.current.set(key, h)
+          setLayout(current => ({ ...current }))
         }
 
         nodes.current.delete(key)
@@ -436,7 +427,6 @@ export function useVirtualHistory(
 
   useLayoutEffect(() => {
     const s = scrollRef.current
-    let dirty = false
     let heightDirty = false
 
     // Give the renderer the mounted-row coverage for passive scroll clamping.
@@ -463,9 +453,7 @@ export function useVirtualHistory(
       s?.setClampBounds(undefined, undefined)
     }
 
-    if (skipMeasurement.current) {
-      skipMeasurement.current = false
-    } else {
+    if (freeze < FREEZE_RENDERS) {
       for (let i = effStart; i < effEnd; i++) {
         const k = items[i]?.key
 
@@ -475,40 +463,17 @@ export function useVirtualHistory(
 
         const h = Math.ceil((nodes.current.get(k) as MeasuredNode | undefined)?.yogaNode?.getComputedHeight?.() ?? 0)
 
-        if (h > 0 && heights.current.get(k) !== h) {
-          heights.current.set(k, h)
-          dirty = true
+        if (h > 0 && heights.get(k) !== h) {
+          heights.set(k, h)
           heightDirty = true
         }
       }
     }
 
-    if (s) {
-      const next = {
-        sticky: s.isSticky(),
-        top: Math.max(0, s.getScrollTop() + s.getPendingDelta()),
-        vp: Math.max(0, s.getViewportHeight())
-      }
-
-      if (
-        next.sticky !== metrics.current.sticky ||
-        next.top !== metrics.current.top ||
-        next.vp !== metrics.current.vp
-      ) {
-        metrics.current = next
-        dirty = true
-      }
-    }
-
-    if (dirty) {
-      offsetVersion.current++
-      onHeightsChangeRef.current?.(heights.current)
-    }
-
     if (heightDirty) {
-      bumpMeasuredHeightVersion(n => n + 1)
+      setLayout({ columns, heights })
     }
-  }, [effEnd, effStart, items, liveTailActive, measuredHeightVersion, n, offsets, scrollRef, sticky, total, vp])
+  }, [columns, effEnd, effStart, freeze, heights, items, liveTailActive, n, offsets, scrollRef, sticky, total, vp])
 
   return {
     bottomSpacer: Math.max(0, total - (offsets[effEnd] ?? total)),
@@ -528,9 +493,8 @@ interface VirtualHistoryOptions {
   coldStartCount?: number
   estimate?: number
   estimateHeight?: (index: number, key: string) => number
-  initialHeights?: ReadonlyMap<string, number>
+  heightCache?: Map<string, number>
   liveTailActive?: boolean
   maxMounted?: number
-  onHeightsChange?: (heights: ReadonlyMap<string, number>) => void
   overscan?: number
 }

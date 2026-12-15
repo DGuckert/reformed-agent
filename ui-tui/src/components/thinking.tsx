@@ -151,7 +151,7 @@ function TreeNode({
   )
 }
 
-export function Spinner({ color, variant = 'think' }: { color: string; variant?: 'think' | 'tool' }) {
+function Spinner({ color, variant = 'think' }: { color: string; variant?: 'think' | 'tool' }) {
   const spin = useMemo(() => {
     const raw = spinners[pick(variant === 'tool' ? TOOL : THINK)]
 
@@ -161,16 +161,12 @@ export function Spinner({ color, variant = 'think' }: { color: string; variant?:
   const [frame, setFrame] = useState(0)
 
   useEffect(() => {
-    setFrame(0)
-  }, [spin])
-
-  useEffect(() => {
     const id = setInterval(() => setFrame(f => (f + 1) % spin.frames.length), spin.interval)
 
     return () => clearInterval(id)
   }, [spin])
 
-  return <Text color={color}>{spin.frames[frame]}</Text>
+  return <Text color={color}>{spin.frames[frame % spin.frames.length]}</Text>
 }
 
 interface DetailRow {
@@ -191,42 +187,16 @@ function Detail({
   return <TreeTextRow branch={branch} color={color} content={content} dimColor={dimColor} rails={rails} t={t} />
 }
 
-function StreamCursor({
-  color,
-  dimColor,
-  streaming = false,
-  visible = false
-}: {
-  color: string
-  dimColor?: boolean
-  streaming?: boolean
-  visible?: boolean
-}) {
+function StreamCursor() {
   const [on, setOn] = useState(true)
 
   useEffect(() => {
-    if (!visible || !streaming) {
-      setOn(true)
-
-      return
-    }
-
     const id = setInterval(() => setOn(v => !v), 420)
 
     return () => clearInterval(id)
-  }, [streaming, visible])
+  }, [])
 
-  if (!visible) {
-    return null
-  }
-
-  return dimColor ? (
-    <Text color={color} dim>
-      {streaming && on ? '▍' : ' '}
-    </Text>
-  ) : (
-    <Text color={color}>{streaming && on ? '▍' : ' '}</Text>
-  )
+  return on ? '▍' : ' '
 }
 
 function Chevron({
@@ -300,18 +270,7 @@ function SubagentAccordion({
   const [openNotes, setOpenNotes] = useState(expanded)
   const [openKids, setOpenKids] = useState(expanded)
 
-  useEffect(() => {
-    if (!expanded) {
-      return
-    }
-
-    setOpen(true)
-    setDeep(true)
-    setOpenThinking(true)
-    setOpenTools(true)
-    setOpenNotes(true)
-    setOpenKids(true)
-  }, [expanded])
+  const [wasExpanded, setWasExpanded] = useState(expanded)
 
   const expandAll = () => {
     setOpen(true)
@@ -320,6 +279,14 @@ function SubagentAccordion({
     setOpenTools(true)
     setOpenNotes(true)
     setOpenKids(true)
+  }
+
+  if (wasExpanded !== expanded) {
+    setWasExpanded(expanded)
+
+    if (expanded) {
+      expandAll()
+    }
   }
 
   const item = node.item
@@ -643,6 +610,8 @@ export const Thinking = memo(function Thinking({
     return null
   }
 
+  const cursor = active ? (streaming ? <StreamCursor /> : ' ') : null
+
   return (
     <TreeRow branch={branch} rails={rails} t={t}>
       <Box flexDirection="column" flexGrow={1}>
@@ -651,21 +620,17 @@ export const Thinking = memo(function Thinking({
             lines.map((line, index) => (
               <Text color={t.color.muted} key={index} wrap="wrap-trim">
                 {line || ' '}
-                {index === lines.length - 1 ? (
-                  <StreamCursor color={t.color.muted} streaming={streaming} visible={active} />
-                ) : null}
+                {index === lines.length - 1 ? cursor : null}
               </Text>
             ))
           ) : (
             <Text color={t.color.muted} wrap="truncate-end">
               {preview}
-              <StreamCursor color={t.color.muted} streaming={streaming} visible={active} />
+              {cursor}
             </Text>
           )
         ) : (
-          <Text color={t.color.muted}>
-            <StreamCursor color={t.color.muted} streaming={streaming} visible={active} />
-          </Text>
+          <Text color={t.color.muted}>{cursor}</Text>
         )}
       </Box>
     </TreeRow>

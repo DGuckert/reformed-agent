@@ -5,9 +5,9 @@ import { join } from 'node:path'
 
 import { useStdin, withInkSuspended } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo, useState } from 'react'
+import { type SetStateAction, useCallback, useMemo, useState } from 'react'
 
-import type { PasteEvent } from '../components/textInput.js'
+import type { InputDraft, PasteEvent } from '../components/textInput.js'
 import { LARGE_PASTE } from '../config/limits.js'
 import type { ImageAttachResponse, InputDetectDropResponse } from '../gatewayTypes.js'
 import { useCompletion } from '../hooks/useCompletion.js'
@@ -104,7 +104,13 @@ export function useComposerState({
   onImageAttached,
   submitRef
 }: UseComposerStateOptions): UseComposerStateResult {
-  const [input, setInput] = useState('')
+  const [draft, updateInput] = useState<InputDraft>({ text: '' })
+  const input = draft.text
+
+  const setInput = useCallback((next: SetStateAction<string>) => {
+    updateInput(prev => ({ text: typeof next === 'function' ? next(prev.text) : next }))
+  }, [])
+
   const [inputBuf, setInputBuf] = useState<string[]>([])
   const [pasteSnips, setPasteSnips] = useState<PasteSnippet[]>([])
   const isBlocked = useStore($isBlocked)
@@ -133,7 +139,7 @@ export function useComposerState({
     setQueueEdit(null)
     setHistoryIdx(null)
     historyDraftRef.current = ''
-  }, [historyDraftRef, setQueueEdit, setHistoryIdx])
+  }, [historyDraftRef, setQueueEdit, setHistoryIdx, setInput])
 
   const handleResolvedPaste = useCallback(
     async ({
@@ -294,7 +300,7 @@ export function useComposerState({
     } finally {
       rmSync(dir, { force: true, recursive: true })
     }
-  }, [input, inputBuf, submitRef])
+  }, [input, inputBuf, setInput, submitRef])
 
   const actions = useMemo(
     () => ({
@@ -312,7 +318,8 @@ export function useComposerState({
       setInputBuf,
       setPasteSnips,
       setQueueEdit,
-      syncQueue
+      syncQueue,
+      updateInput
     }),
     [
       clearIn,
@@ -325,6 +332,7 @@ export function useComposerState({
       replaceQ,
       setCompIdx,
       setHistoryIdx,
+      setInput,
       setQueueEdit,
       syncQueue
     ]
@@ -346,6 +354,7 @@ export function useComposerState({
       compIdx,
       compReplace,
       completions,
+      draft,
       historyIdx,
       input,
       inputBuf,
@@ -353,7 +362,7 @@ export function useComposerState({
       queueEditIdx,
       queuedDisplay
     }),
-    [compIdx, compReplace, completions, historyIdx, input, inputBuf, pasteSnips, queueEditIdx, queuedDisplay]
+    [compIdx, compReplace, completions, draft, historyIdx, input, inputBuf, pasteSnips, queueEditIdx, queuedDisplay]
   )
 
   return {

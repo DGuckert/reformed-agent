@@ -78,7 +78,7 @@ export function ApprovalPrompt({ onChoice, req, t }: ApprovalPromptProps) {
 
 export function ClarifyPrompt({ cols = 80, onAnswer, onCancel, req, t }: ClarifyPromptProps) {
   const [sel, setSel] = useState(0)
-  const [custom, setCustom] = useState('')
+  const [custom, setCustom] = useState({ text: '' })
   const [typing, setTyping] = useState(false)
   const choices = req.choices ?? []
 
@@ -126,7 +126,7 @@ export function ClarifyPrompt({ cols = 80, onAnswer, onCancel, req, t }: Clarify
 
         <Box>
           <Text color={t.color.label}>{'> '}</Text>
-          <TextInput columns={Math.max(20, cols - 6)} onChange={setCustom} onSubmit={onAnswer} value={custom} />
+          <TextInput columns={Math.max(20, cols - 6)} draft={custom} onChange={setCustom} onSubmit={onAnswer} />
         </Box>
 
         <Text color={t.color.muted}>

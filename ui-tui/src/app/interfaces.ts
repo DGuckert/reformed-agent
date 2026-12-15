@@ -1,7 +1,7 @@
 import type { ScrollBoxHandle } from '@hermes/ink'
 import type { MutableRefObject, ReactNode, RefObject, SetStateAction } from 'react'
 
-import type { PasteEvent } from '../components/textInput.js'
+import type { InputDraft, PasteEvent } from '../components/textInput.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { ImageAttachResponse } from '../gatewayTypes.js'
 import type { ParsedVoiceRecordKey } from '../lib/platform.js'
@@ -114,6 +114,7 @@ export interface UiState {
   statusBar: StatusBarMode
   streaming: boolean
   theme: Theme
+  turnStartedAt: null | number
   usage: Usage
 }
 
@@ -149,6 +150,7 @@ export interface ComposerActions {
   setPasteSnips: StateSetter<PasteSnippet[]>
   setQueueEdit: (index: null | number) => void
   syncQueue: () => void
+  updateInput: (draft: InputDraft) => void
 }
 
 export interface ComposerRefs {
@@ -163,6 +165,7 @@ export interface ComposerState {
   compIdx: number
   compReplace: number
   completions: CompletionItem[]
+  draft: InputDraft
   historyIdx: null | number
   input: string
   inputBuf: string[]
@@ -316,15 +319,15 @@ export interface AppLayoutComposerProps {
   cols: number
   compIdx: number
   completions: CompletionItem[]
+  draft: InputDraft
   empty: boolean
   handleTextPaste: (event: PasteEvent) => MaybePromise<ComposerPasteResult | null>
-  input: string
   inputBuf: string[]
   pagerPageSize: number
   queueEditIdx: null | number
   queuedDisplay: string[]
   submit: (value: string) => void
-  updateInput: StateSetter<string>
+  updateInput: (draft: InputDraft) => void
   voiceRecordKey: ParsedVoiceRecordKey
 }
 
@@ -339,7 +342,6 @@ export interface AppLayoutStatusProps {
   showStickyPrompt: boolean
   statusColor: string
   stickyPrompt: string
-  turnStartedAt: null | number
   voiceLabel: string
 }
 

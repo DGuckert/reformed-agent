@@ -1,6 +1,6 @@
 import { Box, NoSelect, ScrollBox, type ScrollBoxHandle, Text, useInput, useStdout } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   $delegationState,
@@ -8,7 +8,6 @@ import {
   applyDelegationStatus,
   toggleOverlaySection
 } from '../app/delegationStore.js'
-import { patchOverlayState } from '../app/overlayStore.js'
 import { $spawnDiff, $spawnHistory, clearDiffPair, type SpawnSnapshot } from '../app/spawnHistoryStore.js'
 import { useTurnSelector } from '../app/turnStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -32,6 +31,8 @@ import {
 import { compactPreview } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 import type { SubagentNode, SubagentProgress } from '../types.js'
+
+import { Scrollbar } from './appChrome.js'
 
 // ── Types + lookup tables ────────────────────────────────────────────
 
@@ -127,91 +128,6 @@ const diffMetricLine = (name: string, a: number, b: number, fmt: (n: number) => 
 }
 
 // ── Sub-components ───────────────────────────────────────────────────
-
-/** Polled on parent `tick` so accordions can resize the thumb without a scroll event. */
-function OverlayScrollbar({
-  scrollRef,
-  t,
-  tick
-}: {
-  scrollRef: RefObject<null | ScrollBoxHandle>
-  t: Theme
-  tick: number
-}) {
-  void tick // ensures re-render when the parent clock advances
-
-  const [hover, setHover] = useState(false)
-  const [grab, setGrab] = useState<null | number>(null)
-
-  const s = scrollRef.current
-  const vp = Math.max(0, s?.getViewportHeight() ?? 0)
-
-  if (!vp) {
-    return <Box width={1} />
-  }
-
-  const total = Math.max(vp, s?.getScrollHeight() ?? vp)
-  const scrollable = total > vp
-  const thumb = scrollable ? Math.max(1, Math.round((vp * vp) / total)) : vp
-  const travel = Math.max(1, vp - thumb)
-  const pos = Math.max(0, (s?.getScrollTop() ?? 0) + (s?.getPendingDelta() ?? 0))
-  const thumbTop = scrollable ? Math.round((pos / Math.max(1, total - vp)) * travel) : 0
-  const below = Math.max(0, vp - thumbTop - thumb)
-
-  const vBar = (n: number) => (n > 0 ? `${'│\n'.repeat(n - 1)}│` : '')
-  const thumbBody = `${'┃\n'.repeat(Math.max(0, thumb - 1))}┃`
-  const thumbColor = grab !== null ? t.color.primary : t.color.accent
-  const trackColor = hover ? t.color.border : t.color.muted
-
-  const jump = (row: number, offset: number) => {
-    if (!s || !scrollable) {
-      return
-    }
-
-    s.scrollTo(Math.round((Math.max(0, Math.min(travel, row - offset)) / travel) * Math.max(0, total - vp)))
-  }
-
-  return (
-    <Box
-      flexDirection="column"
-      onMouseDown={(e: { localRow?: number }) => {
-        const row = Math.max(0, Math.min(vp - 1, e.localRow ?? 0))
-        const off = row >= thumbTop && row < thumbTop + thumb ? row - thumbTop : Math.floor(thumb / 2)
-        setGrab(off)
-        jump(row, off)
-      }}
-      onMouseDrag={(e: { localRow?: number }) =>
-        jump(Math.max(0, Math.min(vp - 1, e.localRow ?? 0)), grab ?? Math.floor(thumb / 2))
-      }
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      onMouseUp={() => setGrab(null)}
-      width={1}
-    >
-      {!scrollable ? (
-        <Text color={trackColor} dim>
-          {vBar(vp)}
-        </Text>
-      ) : (
-        <>
-          {thumbTop > 0 ? (
-            <Text color={trackColor} dim={!hover}>
-              {vBar(thumbTop)}
-            </Text>
-          ) : null}
-
-          <Text color={thumbColor}>{thumbBody}</Text>
-
-          {below > 0 ? (
-            <Text color={trackColor} dim={!hover}>
-              {vBar(below)}
-            </Text>
-          ) : null}
-        </>
-      )}
-    </Box>
-  )
-}
 
 function GanttStrip({
   cols,
@@ -703,14 +619,14 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   const [mode, setMode] = useState<'detail' | 'list'>('list')
 
   const detailScrollRef = useRef<null | ScrollBoxHandle>(null)
-  const prevLiveCountRef = useRef(liveSubagents.length)
+  const hasLive = liveSubagents.length > 0
+  const [hadLive, setHadLive] = useState(hasLive)
 
   // ── Derived state ──────────────────────────────────────────────────
 
   const activeSnapshot = historyIndex > 0 ? history[historyIndex - 1] : null
-  // Instant fallback to history[0] the moment the live list clears — avoids
-  // a one-frame "no subagents" flash while the auto-follow effect fires.
-  const justFinishedSnapshot = historyIndex === 0 && liveSubagents.length === 0 ? (history[0] ?? null) : null
+  // History can arrive separately from the live turn clearing.
+  const justFinishedSnapshot = historyIndex === 0 && !hasLive ? (history[0] ?? null) : null
   const effectiveSnapshot = activeSnapshot ?? justFinishedSnapshot
   const replayMode = effectiveSnapshot != null
   const subagents = replayMode ? effectiveSnapshot.subagents : liveSubagents
@@ -728,37 +644,33 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   const rowsH = Math.max(8, (stdout?.rows ?? 24) - 10)
   const listWindowStart = Math.max(0, cursor - Math.floor(rowsH / 2))
 
-  // ── Effects ────────────────────────────────────────────────────────
+  // Follow a finished live turn once, without overriding manual replay navigation.
+  if (hadLive !== hasLive) {
+    setHadLive(hasLive)
 
-  useEffect(() => {
-    // Ticker drives both the live gantt and OverlayScrollbar content-reflow
-    // detection.  Slower in replay (nothing's growing) but not stopped
-    // because accordions still expand.
-    const id = setInterval(() => setNow(Date.now()), replayMode ? 300 : 500)
-
-    return () => clearInterval(id)
-  }, [replayMode])
-
-  useEffect(() => {
-    // Clamp stale index when history grows/shrinks beneath us.
-    if (historyIndex > history.length) {
-      setHistoryIndex(history.length)
-    }
-  }, [history.length, historyIndex])
-
-  useEffect(() => {
-    // Auto-follow the just-finished turn onto history[1] so the user isn't
-    // dropped into an empty live view.  Fires only when transitioning from
-    // "had live subagents" → "live empty" while in live mode.
-    const prev = prevLiveCountRef.current
-    prevLiveCountRef.current = liveSubagents.length
-
-    if (historyIndex === 0 && prev > 0 && liveSubagents.length === 0 && history.length > 0) {
+    if (justFinishedSnapshot) {
       setHistoryIndex(1)
       setCursor(0)
       setFlash('turn finished · inspect freely · q to close')
     }
-  }, [history.length, historyIndex, liveSubagents.length])
+  }
+
+  if (historyIndex > history.length) {
+    setHistoryIndex(history.length)
+  }
+
+  const lastRow = Math.max(0, rows.length - 1)
+
+  if (cursor > lastRow && !(hadLive && justFinishedSnapshot)) {
+    setCursor(lastRow)
+  }
+
+  useEffect(() => {
+    // Replay accordions can resize the scrollbar even when the gantt is idle.
+    const id = setInterval(() => setNow(Date.now()), replayMode ? 300 : 500)
+
+    return () => clearInterval(id)
+  }, [replayMode])
 
   useEffect(() => {
     // Reset detail scroll on navigation so the top of the new node shows.
@@ -771,12 +683,6 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
       .then(r => applyDelegationStatus(asRpcResult<DelegationStatusResponse>(r)))
       .catch(() => {})
   }, [gw])
-
-  useEffect(() => {
-    if (cursor >= rows.length) {
-      setCursor(Math.max(0, rows.length - 1))
-    }
-  }, [cursor, rows.length])
 
   // ── Actions ────────────────────────────────────────────────────────
 
@@ -1026,7 +932,7 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
           </ScrollBox>
 
           <NoSelect flexShrink={0} marginLeft={1}>
-            <OverlayScrollbar scrollRef={detailScrollRef} t={t} tick={now} />
+            <Scrollbar overlay scrollRef={detailScrollRef} t={t} />
           </NoSelect>
         </Box>
       )}
@@ -1057,6 +963,3 @@ interface AgentsOverlayProps {
   onClose: () => void
   t: Theme
 }
-
-export const closeAgentsOverlay = () => patchOverlayState({ agents: false })
-export const openAgentsOverlay = () => patchOverlayState({ agents: true })

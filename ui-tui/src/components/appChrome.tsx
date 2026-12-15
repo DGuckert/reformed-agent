@@ -215,11 +215,10 @@ function SessionDuration({ startedAt }: { startedAt: number }) {
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    setNow(Date.now())
     const id = setInterval(() => setNow(Date.now()), 1000)
 
     return () => clearInterval(id)
-  }, [startedAt])
+  }, [])
 
   return fmtDuration(now - startedAt)
 }
@@ -245,29 +244,17 @@ const shortModelLabel = (model: string) =>
 const modelLabel = (model: string, effort?: string, fast?: boolean) =>
   [shortModelLabel(model), effortLabel(effort), fast ? 'fast' : ''].filter(Boolean).join(' ')
 
-export function GoodVibesHeart({ tick, t }: { tick: number; t: Theme }) {
-  const [active, setActive] = useState(false)
-  const [color, setColor] = useState(t.color.accent)
+export function GoodVibesHeart({ t }: { t: Theme }) {
+  const [active, setActive] = useState(true)
+  const [color] = useState(() => (['error', 'warn', 'accent'] as const)[Math.floor(Math.random() * 3)]!)
 
   useEffect(() => {
-    if (tick <= 0) {
-      return
-    }
-
-    const palette = [t.color.error, t.color.warn, t.color.accent]
-    setColor(palette[Math.floor(Math.random() * palette.length)]!)
-    setActive(true)
-
     const id = setTimeout(() => setActive(false), 650)
 
     return () => clearTimeout(id)
-  }, [t.color.accent, tick])
+  }, [])
 
-  if (!active) {
-    return null
-  }
-
-  return <Text color={color}>♥</Text>
+  return active ? <Text color={t.color[color]}>♥</Text> : null
 }
 
 export function StatusRule({
@@ -320,7 +307,7 @@ export function StatusRule({
           {sessionStartedAt ? (
             <Text color={t.color.muted}>
               {' │ '}
-              <SessionDuration startedAt={sessionStartedAt} />
+              <SessionDuration key={sessionStartedAt} startedAt={sessionStartedAt} />
             </Text>
           ) : null}
           {typeof usage.compressions === 'number' && usage.compressions > 0 ? (
@@ -380,25 +367,29 @@ export function StickyPromptTracker({ messages, offsets, scrollRef, onChange }: 
   return null
 }
 
-export function TranscriptScrollbar({ scrollRef, t }: TranscriptScrollbarProps) {
+const bar = (char: string, height: number) => `${(char + '\n').repeat(height - 1)}${char}`
+
+export function Scrollbar({ overlay = false, scrollRef, t }: ScrollbarProps) {
   const [hover, setHover] = useState(false)
   const [grab, setGrab] = useState<number | null>(null)
   const grabRef = useRef<number | null>(null)
-  const { scrollHeight: total, top: pos, viewportHeight: vp } = useScrollbarSnapshot(scrollRef)
+  const { scrollHeight: total, top: pos, viewportHeight: vp } = useScrollbarSnapshot(scrollRef, overlay)
 
   if (!vp) {
     return <Box width={1} />
   }
 
-  const s = scrollRef.current
   const scrollable = total > vp
   const thumb = scrollable ? Math.max(1, Math.round((vp * vp) / total)) : vp
   const travel = Math.max(1, vp - thumb)
   const thumbTop = scrollable ? Math.round((pos / Math.max(1, total - vp)) * travel) : 0
-  const thumbColor = grab !== null ? t.color.primary : hover ? t.color.accent : t.color.border
+  const below = vp - thumbTop - thumb
+  const thumbColor = grab !== null ? t.color.primary : overlay || hover ? t.color.accent : t.color.border
   const trackColor = hover ? t.color.border : t.color.muted
 
   const jump = (row: number, offset: number) => {
+    const s = scrollRef.current
+
     if (!s || !scrollable) {
       return
     }
@@ -430,21 +421,19 @@ export function TranscriptScrollbar({ scrollRef, t }: TranscriptScrollbarProps) 
     >
       {!scrollable ? (
         <Text color={trackColor} dim>
-          {' \n'.repeat(Math.max(0, vp - 1))}{' '}
+          {bar(overlay ? '│' : ' ', vp)}
         </Text>
       ) : (
         <>
           {thumbTop > 0 ? (
             <Text color={trackColor} dim={!hover}>
-              {`${'│\n'.repeat(Math.max(0, thumbTop - 1))}${thumbTop > 0 ? '│' : ''}`}
+              {bar('│', thumbTop)}
             </Text>
           ) : null}
-          {thumb > 0 ? (
-            <Text color={thumbColor}>{`${'┃\n'.repeat(Math.max(0, thumb - 1))}${thumb > 0 ? '┃' : ''}`}</Text>
-          ) : null}
-          {vp - thumbTop - thumb > 0 ? (
+          <Text color={thumbColor}>{bar('┃', thumb)}</Text>
+          {below > 0 ? (
             <Text color={trackColor} dim={!hover}>
-              {`${'│\n'.repeat(Math.max(0, vp - thumbTop - thumb - 1))}${vp - thumbTop - thumb > 0 ? '│' : ''}`}
+              {bar('│', below)}
             </Text>
           ) : null}
         </>
@@ -478,7 +467,8 @@ interface StickyPromptTrackerProps {
   scrollRef: RefObject<ScrollBoxHandle | null>
 }
 
-interface TranscriptScrollbarProps {
+interface ScrollbarProps {
+  overlay?: boolean
   scrollRef: RefObject<ScrollBoxHandle | null>
   t: Theme
 }

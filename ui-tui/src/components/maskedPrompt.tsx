@@ -6,7 +6,7 @@ import type { Theme } from '../theme.js'
 import { TextInput } from './textInput.js'
 
 export function MaskedPrompt({ cols = 80, icon, label, onSubmit, sub, t }: MaskedPromptProps) {
-  const [value, setValue] = useState('')
+  const [draft, setDraft] = useState({ text: '' })
 
   return (
     <Box flexDirection="column">
@@ -18,7 +18,7 @@ export function MaskedPrompt({ cols = 80, icon, label, onSubmit, sub, t }: Maske
 
       <Box>
         <Text color={t.color.label}>{'> '}</Text>
-        <TextInput columns={Math.max(20, cols - 6)} mask="*" onChange={setValue} onSubmit={onSubmit} value={value} />
+        <TextInput columns={Math.max(20, cols - 6)} draft={draft} mask="*" onChange={setDraft} onSubmit={onSubmit} />
       </Box>
     </Box>
   )

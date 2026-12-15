@@ -1,6 +1,6 @@
 import { type ScrollBoxHandle, useApp, useHasSelection, useSelection, useStdout, useTerminalTitle } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { STARTUP_RESUME_ID } from '../config/env.js'
 import { FULL_RENDER_TAIL_ITEMS, MAX_HISTORY, WHEEL_SCROLL_STEP } from '../config/limits.js'
@@ -45,6 +45,23 @@ const GOOD_VIBES_RE = /\b(good bot|thanks|thank you|thx|ty|ily|love you)\b/i
 const BRACKET_PASTE_ON = '\x1b[?2004h'
 const BRACKET_PASTE_OFF = '\x1b[?2004l'
 const MAX_HEIGHT_CACHE_BUCKETS = 12
+
+// Keep repeated messages distinct, including when the history limit shifts their indices.
+const createMessageId = () => {
+  const keys = new WeakMap<Msg, string>()
+  let sequence = 0
+
+  return (msg: Msg) => {
+    let key = keys.get(msg)
+
+    if (!key) {
+      key = `${messageHeightKey(msg)}:${++sequence}`
+      keys.set(msg, key)
+    }
+
+    return key
+  }
+}
 
 const capHistory = (items: Msg[]): Msg[] => {
   if (items.length <= MAX_HISTORY) {
@@ -107,7 +124,6 @@ export function useMainApp(gw: GatewayClient) {
   const [voiceProcessing, setVoiceProcessing] = useState(false)
   const [voiceRecordKey, setVoiceRecordKey] = useState<ParsedVoiceRecordKey>(DEFAULT_VOICE_RECORD_KEY)
   const [sessionStartedAt, setSessionStartedAt] = useState(() => Date.now())
-  const [turnStartedAt, setTurnStartedAt] = useState<null | number>(null)
   const [goodVibesTick, setGoodVibesTick] = useState(0)
   const [bellOnComplete, setBellOnComplete] = useState(false)
 
@@ -137,13 +153,14 @@ export function useMainApp(gw: GatewayClient) {
   const terminalHintsShownRef = useRef(new Set<string>())
   const historyItemsRef = useRef(historyItems)
   const lastUserMsgRef = useRef(lastUserMsg)
-  const msgIdsRef = useRef(new WeakMap<Msg, string>())
-  const msgIdSeqRef = useRef(0)
-  const heightCachesRef = useRef(new Map<string, Map<string, number>>())
+  const [messageId] = useState(createMessageId)
+  const [heightCaches] = useState(() => new Map<string, Map<string, number>>())
 
-  colsRef.current = cols
-  historyItemsRef.current = historyItems
-  lastUserMsgRef.current = lastUserMsg
+  useLayoutEffect(() => {
+    colsRef.current = cols
+    historyItemsRef.current = historyItems
+    lastUserMsgRef.current = lastUserMsg
+  }, [cols, historyItems, lastUserMsg])
 
   const hasSelection = useHasSelection()
   const selection = useSelection()
@@ -220,20 +237,6 @@ export function useMainApp(gw: GatewayClient) {
       .catch(() => {})
   }, [])
 
-  const messageId = useCallback((msg: Msg) => {
-    const hit = msgIdsRef.current.get(msg)
-
-    if (hit) {
-      return hit
-    }
-
-    const next = `${messageHeightKey(msg)}:${++msgIdSeqRef.current}`
-
-    msgIdsRef.current.set(msg, next)
-
-    return next
-  }, [])
-
   const virtualRows = useMemo<TranscriptRow[]>(
     () => historyItems.map((msg, index) => ({ index, key: messageId(msg), msg })),
     [historyItems, messageId]
@@ -250,20 +253,18 @@ export function useMainApp(gw: GatewayClient) {
   const userPromptWidth = composerPromptWidth(ui.theme.brand.prompt)
   const heightCacheKey = `${ui.sid ?? 'draft'}:${cols}:${userPromptWidth}:${ui.compact ? '1' : '0'}:${detailsLayoutKey}`
 
-  const heightCache = useMemo(() => {
-    let cache = heightCachesRef.current.get(heightCacheKey)
+  const heightCache = useMemo(
+    () => heightCaches.get(heightCacheKey) ?? new Map<string, number>(),
+    [heightCaches, heightCacheKey]
+  )
 
-    if (!cache) {
-      cache = new Map()
-      heightCachesRef.current.set(heightCacheKey, cache)
+  useLayoutEffect(() => {
+    heightCaches.set(heightCacheKey, heightCache)
 
-      if (heightCachesRef.current.size > MAX_HEIGHT_CACHE_BUCKETS) {
-        heightCachesRef.current.delete(heightCachesRef.current.keys().next().value!)
-      }
+    if (heightCaches.size > MAX_HEIGHT_CACHE_BUCKETS) {
+      heightCaches.delete(heightCaches.keys().next().value!)
     }
-
-    return cache
-  }, [heightCacheKey])
+  }, [heightCache, heightCacheKey, heightCaches])
 
   // Index of the first user-role message — separator-rendering in
   // appLayout.tsx skips this row, so the height estimator must skip it
@@ -282,24 +283,10 @@ export function useMainApp(gw: GatewayClient) {
     [cols, detailsVisible, firstUserIdx, ui.compact, ui.theme.brand.prompt, virtualRows]
   )
 
-  const syncHeightCache = useCallback(
-    (heights: ReadonlyMap<string, number>) => {
-      for (const row of virtualRows) {
-        const h = heights.get(row.key)
-
-        if (h) {
-          heightCache.set(row.key, h)
-        }
-      }
-    },
-    [heightCache, virtualRows]
-  )
-
   const virtualHistory = useVirtualHistory(scrollRef, virtualRows, cols, {
     estimateHeight: estimateRowHeight,
-    initialHeights: heightCache,
-    liveTailActive: turnLiveTailActive,
-    onHeightsChange: syncHeightCache
+    heightCache,
+    liveTailActive: turnLiveTailActive
   })
 
   const scrollWithSelection = useCallback(
@@ -394,14 +381,6 @@ export function useMainApp(gw: GatewayClient) {
     sys
   })
 
-  useEffect(() => {
-    if (ui.busy) {
-      setTurnStartedAt(prev => prev ?? Date.now())
-    } else {
-      setTurnStartedAt(null)
-    }
-  }, [ui.busy])
-
   useConfigSync({ gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid: ui.sid })
 
   // Tab title: `⚠` waiting on approval/sudo/secret/clarify, `⏳` busy, `✓` idle.
@@ -494,7 +473,9 @@ export function useMainApp(gw: GatewayClient) {
     [rpc, sys]
   )
 
-  clipboardPasteRef.current = paste
+  useLayoutEffect(() => {
+    clipboardPasteRef.current = paste
+  }, [paste])
 
   const { dispatchSubmission, send, sendQueued, submit } = useSubmission({
     appendMessage,
@@ -557,50 +538,45 @@ export function useMainApp(gw: GatewayClient) {
     wheelStep: WHEEL_SCROLL_STEP
   })
 
-  const onEvent = useMemo(
-    () =>
-      createGatewayEventHandler({
-        composer: { setInput: composerActions.setInput },
-        gateway,
-        session: {
-          STARTUP_RESUME_ID,
-          colsRef,
-          newSession: session.newSession,
-          resetSession: session.resetSession,
-          resumeById: session.resumeById,
-          setCatalog
-        },
-        submission: { submitRef },
-        system: { bellOnComplete, stdout, sys },
-        transcript: { appendMessage, panel, setHistoryItems },
-        voice: {
-          setProcessing: setVoiceProcessing,
-          setRecording: setVoiceRecording,
-          setVoiceEnabled,
-          setVoiceTts
-        }
-      }),
-    [
-      appendMessage,
-      bellOnComplete,
-      clearSelection,
-      composerActions.setInput,
+  useLayoutEffect(() => {
+    onEventRef.current = createGatewayEventHandler({
+      composer: { setInput: composerActions.setInput },
       gateway,
-      panel,
-      session.newSession,
-      session.resetSession,
-      session.resumeById,
-      setVoiceEnabled,
-      setVoiceProcessing,
-      setVoiceRecording,
-      setVoiceTts,
-      stdout,
-      submitRef,
-      sys
-    ]
-  )
-
-  onEventRef.current = onEvent
+      session: {
+        STARTUP_RESUME_ID,
+        colsRef,
+        newSession: session.newSession,
+        resetSession: session.resetSession,
+        resumeById: session.resumeById,
+        setCatalog
+      },
+      submission: { submitRef },
+      system: { bellOnComplete, stdout, sys },
+      transcript: { appendMessage, panel, setHistoryItems },
+      voice: {
+        setProcessing: setVoiceProcessing,
+        setRecording: setVoiceRecording,
+        setVoiceEnabled,
+        setVoiceTts
+      }
+    })
+  }, [
+    appendMessage,
+    bellOnComplete,
+    composerActions.setInput,
+    gateway,
+    panel,
+    session.newSession,
+    session.resetSession,
+    session.resumeById,
+    setVoiceEnabled,
+    setVoiceProcessing,
+    setVoiceRecording,
+    setVoiceTts,
+    stdout,
+    submitRef,
+    sys
+  ])
 
   useEffect(() => {
     const handler = (ev: GatewayEvent) => onEventRef.current(ev)
@@ -625,58 +601,54 @@ export function useMainApp(gw: GatewayClient) {
 
   useLongRunToolCharms()
 
-  const slash = useMemo(
-    () =>
-      createSlashHandler({
-        composer: {
-          enqueue: composerActions.enqueue,
-          hasSelection,
-          paste,
-          queueRef: composerRefs.queueRef,
-          selection,
-          setInput: composerActions.setInput
-        },
-        gateway,
-        local: {
-          catalog,
-          getHistoryItems: () => historyItemsRef.current,
-          getLastUserMsg: () => lastUserMsgRef.current,
-          maybeWarn,
-          setCatalog
-        },
-        session: {
-          closeSession: session.closeSession,
-          die,
-          guardBusySessionSwitch: session.guardBusySessionSwitch,
-          newSession: session.newSession,
-          resetVisibleHistory: session.resetVisibleHistory,
-          resumeById: session.resumeById,
-          setSessionStartedAt
-        },
-        slashFlightRef,
-        transcript: { page, panel, send, setHistoryItems, sys, trimLastExchange: session.trimLastExchange },
-        voice: { setVoiceEnabled, setVoiceRecordKey, setVoiceTts }
-      }),
-    [
-      catalog,
-      composerActions,
-      composerRefs,
-      die,
+  useLayoutEffect(() => {
+    slashRef.current = createSlashHandler({
+      composer: {
+        enqueue: composerActions.enqueue,
+        hasSelection,
+        paste,
+        queueRef: composerRefs.queueRef,
+        selection,
+        setInput: composerActions.setInput
+      },
       gateway,
-      hasSelection,
-      maybeWarn,
-      page,
-      panel,
-      paste,
-      selection,
-      send,
-      session,
-      setVoiceTts,
-      sys
-    ]
-  )
-
-  slashRef.current = slash
+      local: {
+        catalog,
+        getHistoryItems: () => historyItemsRef.current,
+        getLastUserMsg: () => lastUserMsgRef.current,
+        maybeWarn,
+        setCatalog
+      },
+      session: {
+        closeSession: session.closeSession,
+        die,
+        guardBusySessionSwitch: session.guardBusySessionSwitch,
+        newSession: session.newSession,
+        resetVisibleHistory: session.resetVisibleHistory,
+        resumeById: session.resumeById,
+        setSessionStartedAt
+      },
+      slashFlightRef,
+      transcript: { page, panel, send, setHistoryItems, sys, trimLastExchange: session.trimLastExchange },
+      voice: { setVoiceEnabled, setVoiceRecordKey, setVoiceTts }
+    })
+  }, [
+    catalog,
+    composerActions,
+    composerRefs,
+    die,
+    gateway,
+    hasSelection,
+    maybeWarn,
+    page,
+    panel,
+    paste,
+    selection,
+    send,
+    session,
+    setVoiceTts,
+    sys
+  ])
 
   const respondWith = useCallback(
     (method: string, params: Record<string, unknown>, done: () => void) => rpc(method, params).then(r => r && done()),
@@ -735,10 +707,13 @@ export function useMainApp(gw: GatewayClient) {
   const anyPanelVisible = SECTION_NAMES.some(
     s => sectionMode(s, ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
   )
+
   const thinkingPanelVisible =
     sectionMode('thinking', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
+
   const toolsPanelVisible =
     sectionMode('tools', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
+
   const activityPanelVisible =
     sectionMode('activity', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
 
@@ -793,15 +768,15 @@ export function useMainApp(gw: GatewayClient) {
       cols,
       compIdx: composerState.compIdx,
       completions: composerState.completions,
+      draft: composerState.draft,
       empty,
       handleTextPaste: composerActions.handleTextPaste,
-      input: composerState.input,
       inputBuf: composerState.inputBuf,
       pagerPageSize,
       queueEditIdx: composerState.queueEditIdx,
       queuedDisplay: composerState.queuedDisplay,
       submit,
-      updateInput: composerActions.setInput,
+      updateInput: composerActions.updateInput,
       voiceRecordKey
     }),
     [cols, composerActions, composerState, empty, pagerPageSize, submit, voiceRecordKey]
@@ -823,7 +798,6 @@ export function useMainApp(gw: GatewayClient) {
       showStickyPrompt: !!stickyPrompt,
       statusColor: statusColorOf(ui.status, ui.theme.color),
       stickyPrompt,
-      turnStartedAt: ui.sid ? turnStartedAt : null,
       // CLI parity: the classic prompt_toolkit status bar shows a red dot
       // on REC (cli.py:_get_voice_status_fragments line 2344).
       voiceLabel: voiceRecording ? '● REC' : voiceProcessing ? '◉ STT' : `voice ${voiceEnabled ? 'on' : 'off'}${voiceTts ? ' [tts]' : ''}`
@@ -834,7 +808,6 @@ export function useMainApp(gw: GatewayClient) {
       goodVibesTick,
       sessionStartedAt,
       stickyPrompt,
-      turnStartedAt,
       ui,
       voiceEnabled,
       voiceProcessing,

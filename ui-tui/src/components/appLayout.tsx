@@ -18,7 +18,7 @@ import {
 import { PerfPane } from '../lib/perfPane.js'
 
 import { AgentsOverlay } from './agentsOverlay.js'
-import { GoodVibesHeart, StatusRule, StickyPromptTracker, TranscriptScrollbar } from './appChrome.js'
+import { GoodVibesHeart, Scrollbar, StatusRule, StickyPromptTracker } from './appChrome.js'
 import { FloatingOverlays, PromptZone } from './appOverlays.js'
 import { Banner, Panel, SessionPanel } from './branding.js'
 import { FpsOverlay } from './fpsOverlay.js'
@@ -57,7 +57,7 @@ const TranscriptPane = memo(function TranscriptPane({
   actions,
   composer,
   progress,
-  transcript
+  transcript: { historyItems, scrollRef, virtualHistory, virtualRows }
 }: Pick<AppLayoutProps, 'actions' | 'composer' | 'progress' | 'transcript'>) {
   const ui = useStore($uiState)
 
@@ -65,25 +65,20 @@ const TranscriptPane = memo(function TranscriptPane({
   // visually belongs to the prompt and follows it during scroll. -1 when
   // empty → row.index === -1 is always false → no render.
   const lastUserIdx = useMemo(() => {
-    const items = transcript.historyItems
-
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].role === 'user') {
+    for (let i = historyItems.length - 1; i >= 0; i--) {
+      if (historyItems[i].role === 'user') {
         return i
       }
     }
 
     return -1
-  }, [transcript.historyItems])
+  }, [historyItems])
 
   // Index of the first user-role message; every later user message gets a
   // small dash above it so multi-turn transcripts visually segment by
   // turn. -1 when no user message has been sent yet → no separator ever
   // renders.
-  const firstUserIdx = useMemo(
-    () => transcript.historyItems.findIndex(m => m.role === 'user'),
-    [transcript.historyItems]
-  )
+  const firstUserIdx = useMemo(() => historyItems.findIndex(m => m.role === 'user'), [historyItems])
 
   return (
     <>
@@ -96,14 +91,14 @@ const TranscriptPane = memo(function TranscriptPane({
             actions.clearSelection()
           }
         }}
-        ref={transcript.scrollRef}
+        ref={scrollRef}
         stickyScroll
       >
         <Box flexDirection="column" paddingX={1}>
-          {transcript.virtualHistory.topSpacer > 0 ? <Box height={transcript.virtualHistory.topSpacer} /> : null}
+          {virtualHistory.topSpacer > 0 ? <Box height={virtualHistory.topSpacer} /> : null}
 
-          {transcript.virtualRows.slice(transcript.virtualHistory.start, transcript.virtualHistory.end).map(row => (
-            <Box flexDirection="column" key={row.key} ref={transcript.virtualHistory.measureRef(row.key)}>
+          {virtualRows.slice(virtualHistory.start, virtualHistory.end).map(row => (
+            <Box flexDirection="column" key={row.key} ref={virtualHistory.measureRef(row.key)}>
               {row.msg.role === 'user' && firstUserIdx >= 0 && row.index > firstUserIdx && (
                 <Box marginTop={1}>
                   <Text color={ui.theme.color.border}>───</Text>
@@ -124,7 +119,7 @@ const TranscriptPane = memo(function TranscriptPane({
                   compact={ui.compact}
                   detailsMode={ui.detailsMode}
                   detailsModeCommandOverride={ui.detailsModeCommandOverride}
-                  limitHistoryRender={row.index < transcript.historyItems.length - FULL_RENDER_TAIL_ITEMS}
+                  limitHistoryRender={row.index < historyItems.length - FULL_RENDER_TAIL_ITEMS}
                   msg={row.msg}
                   sections={ui.sections}
                   t={ui.theme}
@@ -135,7 +130,7 @@ const TranscriptPane = memo(function TranscriptPane({
             </Box>
           ))}
 
-          {transcript.virtualHistory.bottomSpacer > 0 ? <Box height={transcript.virtualHistory.bottomSpacer} /> : null}
+          {virtualHistory.bottomSpacer > 0 ? <Box height={virtualHistory.bottomSpacer} /> : null}
 
           <StreamingAssistant
             cols={composer.cols}
@@ -149,14 +144,14 @@ const TranscriptPane = memo(function TranscriptPane({
       </ScrollBox>
 
       <NoSelect flexShrink={0} marginLeft={1}>
-        <TranscriptScrollbar scrollRef={transcript.scrollRef} t={ui.theme} />
+        <Scrollbar scrollRef={scrollRef} t={ui.theme} />
       </NoSelect>
 
       <StickyPromptTracker
-        messages={transcript.historyItems}
-        offsets={transcript.virtualHistory.offsets}
+        messages={historyItems}
+        offsets={virtualHistory.offsets}
         onChange={actions.setStickyPrompt}
-        scrollRef={transcript.scrollRef}
+        scrollRef={scrollRef}
       />
     </>
   )
@@ -169,12 +164,12 @@ const ComposerPane = memo(function ComposerPane({
 }: Pick<AppLayoutProps, 'actions' | 'composer' | 'status'>) {
   const ui = useStore($uiState)
   const isBlocked = useStore($isBlocked)
-  const sh = (composer.inputBuf[0] ?? composer.input).startsWith('!')
+  const sh = (composer.inputBuf[0] ?? composer.draft.text).startsWith('!')
   const promptText = sh ? '$' : ui.theme.brand.prompt
   const promptWidth = composerPromptWidth(promptText)
   const promptBlank = ' '.repeat(promptWidth)
   const inputColumns = stableComposerColumns(composer.cols, promptWidth)
-  const inputHeight = inputVisualHeight(composer.input, inputColumns)
+  const inputHeight = inputVisualHeight(composer.draft.text, inputColumns)
   const inputMouseRef = useRef<null | TextInputMouseApi>(null)
 
   const captureInputDrag = (e: GutterMouseEvent) => {
@@ -258,7 +253,7 @@ const ComposerPane = memo(function ComposerPane({
           pagerPageSize={composer.pagerPageSize}
         />
 
-        {composer.input === '?' && !composer.inputBuf.length && <HelpHint t={ui.theme} />}
+        {composer.draft.text === '?' && !composer.inputBuf.length && <HelpHint t={ui.theme} />}
 
         {!isBlocked && (
           <>
@@ -297,18 +292,18 @@ const ComposerPane = memo(function ComposerPane({
                 {/* Reserve the transcript scrollbar gutter too so typing never rewraps when the scrollbar column repaints. */}
                 <TextInput
                   columns={inputColumns}
+                  draft={composer.draft}
                   mouseApiRef={inputMouseRef}
                   onChange={composer.updateInput}
                   onPaste={composer.handleTextPaste}
                   onSubmit={composer.submit}
                   placeholder={composer.empty ? PLACEHOLDER : ui.busy ? 'Ctrl+C to interrupt…' : ''}
-                  value={composer.input}
                   voiceRecordKey={composer.voiceRecordKey}
                 />
               </Box>
 
               <Box position="absolute" right={0}>
-                <GoodVibesHeart t={ui.theme} tick={status.goodVibesTick} />
+                {status.goodVibesTick > 0 && <GoodVibesHeart key={status.goodVibesTick} t={ui.theme} />}
               </Box>
             </Box>
           </>
@@ -363,7 +358,7 @@ const StatusRulePane = memo(function StatusRulePane({
         status={ui.status}
         statusColor={status.statusColor}
         t={ui.theme}
-        turnStartedAt={status.turnStartedAt}
+        turnStartedAt={ui.sid ? ui.turnStartedAt : null}
         usage={ui.usage}
         voiceLabel={status.voiceLabel}
       />

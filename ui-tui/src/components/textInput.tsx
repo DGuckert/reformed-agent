@@ -1,6 +1,16 @@
-import type { InputEvent, Key } from '@hermes/ink'
-import * as Ink from '@hermes/ink'
-import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Box,
+  type InputEvent,
+  type Key,
+  stringWidth,
+  Text,
+  useDeclaredCursor,
+  useInput,
+  useStdin,
+  useStdout,
+  useTerminalFocus
+} from '@hermes/ink'
+import { type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { setInputSelection } from '../app/inputSelectionStore.js'
 import { readClipboardText, writeClipboardText } from '../lib/clipboard.js'
@@ -14,16 +24,6 @@ import {
   type ParsedVoiceRecordKey
 } from '../lib/platform.js'
 
-type InkExt = typeof Ink & {
-  stringWidth: (s: string) => number
-  useDeclaredCursor: (a: { line: number; column: number; active: boolean }) => (el: any) => void
-  useStdout: () => { stdout?: NodeJS.WriteStream }
-  useTerminalFocus: () => boolean
-}
-
-const ink = Ink as unknown as InkExt
-const { Box, Text, useStdin, useInput, useStdout, stringWidth, useDeclaredCursor, useTerminalFocus } = ink
-
 const ESC = '\x1b'
 const INV = `${ESC}[7m`
 const INV_OFF = `${ESC}[27m`
@@ -33,6 +33,7 @@ const FWD_DEL_RE = new RegExp(`${ESC}\\[3(?:[~$^]|;)`)
 const PRINTABLE = /^[ -~\u00a0-\uffff]+$/
 const BRACKET_PASTE = new RegExp(`${ESC}?\\[20[01]~`, 'g')
 const MULTI_CLICK_MS = 500
+const EDIT_HISTORY_LIMIT = 200
 
 const invert = (s: string) => INV + s + INV_OFF
 const dim = (s: string) => DIM + s + DIM_OFF
@@ -238,9 +239,12 @@ const isPasteResultPromise = (
   value: PasteResult | Promise<PasteResult> | null | undefined
 ): value is Promise<PasteResult> => !!value && typeof (value as PromiseLike<PasteResult>).then === 'function'
 
+// Edits may be batched or echoed late. History and completion always supply a fresh draft.
+export type InputDraft = { local?: true; text: string }
+
 export function TextInput({
   columns = 80,
-  value,
+  draft,
   onChange,
   onPaste,
   onSubmit,
@@ -250,7 +254,10 @@ export function TextInput({
   placeholder = '',
   focus = true
 }: TextInputProps) {
-  const [cur, setCur] = useState(value.length)
+  const value = draft.text
+  const [cur, setCursor] = useState(value.length)
+  const [raw, setRaw] = useState(value)
+  const [replacement, setReplacement] = useState(draft)
   const [sel, setSel] = useState<null | { end: number; start: number }>(null)
   const fwdDel = useFwdDelete(focus)
   const termFocus = useTerminalFocus()
@@ -259,7 +266,6 @@ export function TextInput({
   const curRef = useRef(cur)
   const selRef = useRef<null | { end: number; start: number }>(null)
   const vRef = useRef(value)
-  const self = useRef(false)
   const pasteBuf = useRef('')
   const pasteEnd = useRef<null | number>(null)
   const pasteTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -277,11 +283,25 @@ export function TextInput({
   const cbChange = useRef(onChange)
   const cbSubmit = useRef(onSubmit)
   const cbPaste = useRef(onPaste)
-  cbChange.current = onChange
-  cbSubmit.current = onSubmit
-  cbPaste.current = onPaste
 
-  const raw = self.current ? vRef.current : value
+  if (!draft.local && replacement !== draft) {
+    setReplacement(draft)
+    setRaw(value)
+    setCursor(value.length)
+    setSel(null)
+  }
+
+  const setCur = (cursor: number) => {
+    setCursor(cursor)
+    setRaw(vRef.current)
+  }
+
+  useLayoutEffect(() => {
+    cbChange.current = onChange
+    cbSubmit.current = onSubmit
+    cbPaste.current = onPaste
+  }, [onChange, onSubmit, onPaste])
+
   const display = mask ? raw.replace(/[^\n]/g, mask[0] ?? '*') : raw
 
   const selected = useMemo(
@@ -338,20 +358,18 @@ export function TextInput({
     return nativeCursor ? display || ' ' : renderWithCursor(display, cur)
   }, [cur, display, focus, nativeCursor, placeholder, selected])
 
-  useEffect(() => {
-    if (self.current) {
-      self.current = false
-    } else {
-      setCur(value.length)
-      setSel(null)
-      curRef.current = value.length
-      selRef.current = null
-      vRef.current = value
-      lineWidthRef.current = stringWidth(value.includes('\n') ? value.slice(value.lastIndexOf('\n') + 1) : value)
-      undo.current = []
-      redo.current = []
-    }
-  }, [value])
+  useLayoutEffect(() => {
+    // An external edit (history, completion or clear) supersedes any delayed echo.
+    const value = replacement.text
+    editVersionRef.current += 1
+    pendingParentValue.current = null
+    vRef.current = value
+    curRef.current = value.length
+    selRef.current = null
+    lineWidthRef.current = stringWidth(value.includes('\n') ? value.slice(value.lastIndexOf('\n') + 1) : value)
+    undo.current = []
+    redo.current = []
+  }, [replacement])
 
   useEffect(() => {
     if (!focus) {
@@ -376,11 +394,11 @@ export function TextInput({
       },
       end: selected?.end ?? curRef.current,
       start: selected?.start ?? curRef.current,
-      value: vRef.current
+      value: raw
     })
 
     return () => setInputSelection(null)
-  }, [cur, focus, selected])
+  }, [cur, focus, raw, selected])
 
   useEffect(
     () => () => {
@@ -399,6 +417,10 @@ export function TextInput({
     []
   )
 
+  const notifyParent = (next: string) => {
+    cbChange.current({ local: true, text: next })
+  }
+
   const flushParentChange = () => {
     if (parentChangeTimer.current) {
       clearTimeout(parentChangeTimer.current)
@@ -409,8 +431,7 @@ export function TextInput({
     pendingParentValue.current = null
 
     if (next !== null) {
-      self.current = true
-      cbChange.current(next)
+      notifyParent(next)
     }
   }
 
@@ -485,12 +506,15 @@ export function TextInput({
     if (track && next !== prev) {
       undo.current.push({ cursor: curRef.current, value: prev })
 
-      if (undo.current.length > 200) {
+      if (undo.current.length > EDIT_HISTORY_LIMIT) {
         undo.current.shift()
       }
 
       redo.current = []
     }
+
+    curRef.current = c
+    vRef.current = next
 
     if (syncLocal) {
       cancelLocalRender()
@@ -499,18 +523,14 @@ export function TextInput({
       scheduleLocalRender()
     }
 
-    curRef.current = c
-    vRef.current = next
     lineWidthRef.current =
       nextLineWidth ?? stringWidth(next.includes('\n') ? next.slice(next.lastIndexOf('\n') + 1) : next)
 
     if (next !== prev) {
       if (syncParent) {
         flushParentChange()
-        self.current = true
-        cbChange.current(next)
+        notifyParent(next)
       } else {
-        self.current = true
         scheduleParentChange(next)
       }
     }
@@ -695,13 +715,21 @@ export function TextInput({
     return now - last.at < MULTI_CLICK_MS && offset === last.offset
   }
 
-  if (mouseApiRef) {
+  useLayoutEffect(() => {
+    if (!mouseApiRef) {
+      return
+    }
+
     mouseApiRef.current = {
       dragAt: (row, col) => dragMouseSelection(offsetFromPosition(display, row, col, columns)),
       end: endMouseSelection,
       startAtBeginning: () => startMouseSelection(0)
     }
-  }
+
+    return () => {
+      mouseApiRef.current = null
+    }
+  })
 
   useInput(
     (inp: string, k: Key, event: InputEvent) => {
@@ -1041,16 +1069,16 @@ export interface PasteEvent {
 
 interface TextInputProps {
   columns?: number
+  draft: InputDraft
   focus?: boolean
   mask?: string
   mouseApiRef?: MutableRefObject<null | TextInputMouseApi>
-  onChange: (v: string) => void
+  onChange: (draft: InputDraft) => void
   onPaste?: (
     e: PasteEvent
   ) => { cursor: number; value: string } | Promise<{ cursor: number; value: string } | null> | null
   onSubmit?: (v: string) => void
   placeholder?: string
-  value: string
   voiceRecordKey?: ParsedVoiceRecordKey
 }
 

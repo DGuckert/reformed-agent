@@ -2,7 +2,7 @@ import { PassThrough } from 'stream'
 
 import { Box, renderSync, ScrollBox, type ScrollBoxHandle, Text } from '@hermes/ink'
 import React, { useLayoutEffect, useRef } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { useVirtualHistory } from '../hooks/useVirtualHistory.js'
 
@@ -49,10 +49,23 @@ const viewportIsMounted = (items: readonly Item[], virtualHistory: ReturnType<ty
   return top >= span.top && bottom <= span.bottom
 }
 
-function Harness({ expose, items }: { expose: React.MutableRefObject<Exposed | null>; items: readonly Item[] }) {
+function Harness({
+  columns = 80,
+  expose,
+  height = 10,
+  items,
+  heightCache
+}: {
+  columns?: number
+  expose: React.MutableRefObject<Exposed | null>
+  height?: number
+  items: readonly Item[]
+  heightCache?: Map<string, number>
+}) {
   const scrollRef = useRef<ScrollBoxHandle | null>(null)
 
-  const virtualHistory = useVirtualHistory(scrollRef, items, 80, {
+  const virtualHistory = useVirtualHistory(scrollRef, items, columns, {
+    heightCache,
     coldStartCount: 16,
     estimateHeight: index => items[index]?.height ?? 1,
     maxMounted: 16,
@@ -65,7 +78,7 @@ function Harness({ expose, items }: { expose: React.MutableRefObject<Exposed | n
 
   return React.createElement(
     ScrollBox,
-    { flexDirection: 'column', height: 10, ref: scrollRef, stickyScroll: true },
+    { flexDirection: 'column', height, ref: scrollRef, stickyScroll: true },
     React.createElement(
       Box,
       { flexDirection: 'column', width: '100%' },
@@ -85,6 +98,68 @@ function Harness({ expose, items }: { expose: React.MutableRefObject<Exposed | n
 }
 
 describe('useVirtualHistory offset cache reuse', () => {
+  it('mounts the taller viewport without another scroll', async () => {
+    const items = Array.from({ length: 100 }, (_, i) => ({ height: 1, key: String(i) }))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const view = (height: number) => React.createElement(Harness, { expose, height, items })
+
+    const instance = renderSync(view(4), {
+      patchConsole: false,
+      stderr: streams.stderr as NodeJS.WriteStream,
+      stdin: streams.stdin as NodeJS.ReadStream,
+      stdout: streams.stdout as NodeJS.WriteStream
+    })
+
+    try {
+      await vi.waitFor(() => expect(expose.current?.scroll?.getViewportHeight()).toBe(4))
+      const scroll = expose.current!.scroll!
+      scroll.scrollTo(35)
+      await vi.waitFor(() => expect(viewportIsMounted(items, expose.current!.virtualHistory, scroll)).toBe(true))
+      instance.rerender(view(12))
+      await vi.waitFor(() => expect(scroll.getViewportHeight()).toBe(12))
+      // Ink's useStdout listens to the process stream, including in a custom renderer.
+      process.stdout.emit('resize')
+      await vi.waitFor(() => expect(viewportIsMounted(items, expose.current!.virtualHistory, scroll)).toBe(true))
+      expect(scroll.getScrollTop()).toBe(35)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
+  it('restores the measured heights for a previous terminal width without rescaling them', async () => {
+    const items = Array.from({ length: 100 }, (_, i) => ({ height: 2, key: String(i) }))
+    const wide = new Map([['0', 4]])
+    const narrow = new Map([['0', 8]])
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+
+    const view = (columns: number, heightCache: Map<string, number>) =>
+      React.createElement(Harness, { columns, expose, heightCache, items })
+
+    const instance = renderSync(view(80, wide), {
+      patchConsole: false,
+      stderr: streams.stderr as NodeJS.WriteStream,
+      stdin: streams.stdin as NodeJS.ReadStream,
+      stdout: streams.stdout as NodeJS.WriteStream
+    })
+
+    try {
+      await delay(20)
+      instance.rerender(view(40, narrow))
+      await delay(20)
+      expect(expose.current!.virtualHistory.offsets[1]).toBe(8)
+      instance.rerender(view(80, wide))
+      await delay(20)
+      expect(expose.current!.virtualHistory.offsets[1]).toBe(4)
+      expect(viewportIsMounted(items, expose.current!.virtualHistory, expose.current!.scroll!)).toBe(true)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
   it('recomputes offsets after a mounted row height changes', async () => {
     const tall = [
       { height: 6, key: 'a' },
@@ -118,9 +193,9 @@ describe('useVirtualHistory offset cache reuse', () => {
     }
   })
 
-  it('ignores stale reused offset-array entries after the item count shrinks', async () => {
+  it.each([800, 1400])('recomputes the mounted range when replacing history with %i rows', async size => {
     const beforeShrink = Array.from({ length: 1400 }, (_, index) => ({ height: 1, key: `old${index}` }))
-    const afterShrink = Array.from({ length: 800 }, (_, index) => ({ height: 7, key: `new${index}` }))
+    const afterShrink = Array.from({ length: size }, (_, index) => ({ height: 7, key: `new${index}` }))
     const expose = { current: null as Exposed | null }
     const streams = makeStreams()
 
@@ -139,7 +214,7 @@ describe('useVirtualHistory offset cache reuse', () => {
       const scroll = expose.current!.scroll!
       const transcriptHeight = expose.current!.virtualHistory.offsets[afterShrink.length] ?? 0
 
-      expect(transcriptHeight).toBe(5600)
+      expect(transcriptHeight).toBe(7 * size)
       expect(scroll.getScrollTop()).toBe(transcriptHeight - scroll.getViewportHeight())
 
       scroll.scrollBy(-1)
@@ -147,6 +222,12 @@ describe('useVirtualHistory offset cache reuse', () => {
 
       expect(scroll.getPendingDelta()).toBe(0)
       expect(viewportIsMounted(afterShrink, expose.current!.virtualHistory, scroll)).toBe(true)
+
+      scroll.scrollTo(175)
+      await vi.waitFor(() => {
+        expect(scroll.getScrollTop()).toBe(175)
+        expect(viewportIsMounted(afterShrink, expose.current!.virtualHistory, scroll)).toBe(true)
+      })
     } finally {
       instance.unmount()
       instance.cleanup()
