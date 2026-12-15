@@ -11,6 +11,7 @@ tests/test_shipped_script_hardening.py``.
 from __future__ import annotations
 
 import importlib.util
+import sqlite3
 import ssl
 import sys
 import types
@@ -259,6 +260,81 @@ class HonchoKeyStateTests(unittest.TestCase):
         output = self._output_until_first_prompt(self.module.cmd_migrate, _resolve_api_key=lambda _cfg: KEY)
         self.assertIn("Honcho API key already configured.", output)
         self.assertNotIn(KEY[-4:], output)
+
+
+class HolographicRetrievalTests(unittest.TestCase):
+    def setUp(self):
+        root = "plugins/memory/holographic"
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript(_load(f"{root}/store.py", {"holographic": {}})._SCHEMA)
+        db.execute("INSERT INTO entities(name) VALUES ('Sydney')")
+        for i, category in enumerate(["work's", "work's", "other", "work's"], 1):
+            db.execute("INSERT INTO facts(content, category, hrr_vector) VALUES (?, ?, ?)",
+                       (f"notes {i}", category, b"vector"))
+            db.execute("INSERT INTO fact_entities VALUES (?, 1)", (i,))
+        self.sql = []
+        db.set_trace_callback(self.sql.append)
+        self.decode = mock.Mock(return_value=1)
+        self.encode = mock.Mock(return_value=1)
+        module = _load(f"{root}/retrieval.py", {"holographic": {
+            "_HAS_NUMPY": True, "bytes_to_phases": self.decode, "encode_text": self.encode,
+            "encode_atom": mock.Mock(return_value=1), "bind": int.__add__, "unbind": int.__sub__,
+            "similarity": lambda a, b: -1.0,
+        }})
+        self.retriever = module.FactRetriever(types.SimpleNamespace(_conn=db))
+
+    def test_filters_before_scoring_and_reuses_query_vectors(self):
+        r = self.retriever
+        self.assertEqual(len(r.search("notes", category="work's")), 3)
+        self.encode.assert_called_once_with("notes", 1024)
+        for method, query in [(r.probe, "notes"), (r.related, "notes"), (r.reason, ["notes", "x"])]:
+            rows = method(query, category="work's", limit=3)
+            self.assertEqual([row["fact_id"] for row in rows], [1, 2, 4])
+            self.assertTrue(all("hrr_vector" not in row for row in rows))
+
+    def test_pairs_keep_tie_order_and_load_each_vector_once(self):
+        pairs = self.retriever.contradict(category="work's", limit=2)
+        self.assertEqual([(p["fact_a"]["fact_id"], p["fact_b"]["fact_id"]) for p in pairs],
+                         [(1, 2), (1, 4)])
+        self.assertEqual(pairs[0]["shared_entities"], ["sydney"])
+        self.assertNotIn("hrr_vector", pairs[0]["fact_a"])
+        self.assertEqual(self.decode.call_count, 3)
+        self.assertEqual(sum("JOIN entities" in sql for sql in self.sql), 1)
+
+    def test_newest_fact_can_arrive_after_the_first_batch(self):
+        db = self.retriever.store._conn
+        db.execute("UPDATE facts SET updated_at = '2000-01-01'")
+        db.executemany(
+            "INSERT INTO facts(content, updated_at, hrr_vector) VALUES (?, ?, ?)",
+            [(str(i), "2001-01-01", b"v") for i in range(498)],
+        )
+        db.execute("UPDATE facts SET updated_at = '2002-01-01' WHERE fact_id = 502")
+        db.execute("INSERT INTO fact_entities VALUES (502, 1)")
+        pairs = self.retriever.contradict()
+        self.assertEqual([(p["fact_a"]["fact_id"], p["fact_b"]["fact_id"]) for p in pairs],
+                         [(502, 1), (502, 2), (1, 2)])
+
+
+class MapsRouteTests(unittest.TestCase):
+    def test_only_directions_request_steps_and_empty_routes_fail(self):
+        maps = _load("skills/productivity/maps/scripts/maps_client.py")
+        args = types.SimpleNamespace(origin=["A"], to=["B"], mode="walking")
+        maps.geocode_single = lambda query: (1, 2, query) if query == "A" else (3, 4, query)
+        maps.print_json = mock.Mock()
+        maps.http_get = mock.Mock(return_value={"code": "Ok", "routes": [{"distance": 2500}]})
+        url = f"{maps.OSRM_BASE}/foot/2,1;4,3?overview=false&steps="
+        maps.cmd_distance(args)
+        maps.http_get.assert_called_once_with(url + "false")
+        self.assertEqual(maps.print_json.call_args.args[0]["distance_km"], 2.5)
+        maps.cmd_directions(args)
+        maps.http_get.assert_called_with(url + "true")
+        self.assertEqual(maps.print_json.call_args.args[0]["step_count"], 0)
+        maps.http_get.return_value = {"code": "Ok", "routes": []}
+        with self.assertRaises(SystemExit):
+            maps.cmd_distance(args)
+        self.assertEqual(maps.print_json.call_args.args[0]["status"], "error")
 
 
 class StopAtPrompt(Exception):
