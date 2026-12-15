@@ -1,4 +1,57 @@
 #[test]
+fn route_health_filters_sorts_and_summarises_the_same_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("routes.json");
+    let (entries, summary) = load_route_health(&path).unwrap();
+    assert!(entries.is_empty());
+    assert_eq!(summary.overall, "unknown");
+    assert_eq!(summary.average_score, 0.0);
+
+    let mut state = RouteLearningStateRecord::default();
+    state.entries.insert("unused".into(), Default::default());
+    for (key, rate, latency, failures, tier) in [
+        ("b", 1.0, 0.0, 0, "healthy"),
+        ("a", 1.0, 0.0, 0, "healthy"),
+        ("c", 0.6, 2500.0, 0, "watch"),
+        ("d", 0.6, 10000.0, 3, "degraded"),
+        ("e", 0.3, 10000.0, 5, "critical"),
+    ] {
+        state.entries.insert(
+            key.into(),
+            RouteLearningStatsRecord {
+                samples: 20,
+                success_rate: rate,
+                avg_latency_ms: latency,
+                consecutive_failures: failures,
+                updated_at_unix_ms: 0,
+            },
+        );
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let (entries, summary) = load_route_health(&path).unwrap();
+        assert_eq!(summary.overall, tier);
+        assert_eq!(summary.entries, state.entries.len() - 1);
+        assert_eq!(entries.last().unwrap().tier, tier);
+        if tier == "critical" {
+            let keys: Vec<_> = entries.iter().map(|e| e.key.as_str()).collect();
+            assert_eq!(keys, ["a", "b", "c", "d", "e"]);
+            let average = entries.iter().map(|e| e.health_score).sum::<f64>() / 5.0;
+            assert_eq!(
+                serde_json::json!(summary),
+                serde_json::json!({
+                    "entries": 5, "overall": "critical", "average_score": average,
+                    "healthy": 2, "watch": 1, "degraded": 1, "critical": 1,
+                })
+            );
+        }
+    }
+    std::fs::write(&path, "{").unwrap();
+    assert!(matches!(
+        load_route_health(&path),
+        Err(AgentError::Config(_))
+    ));
+}
+
+#[test]
 fn route_health_tier_marks_failure_streak_critical() {
     let stats = RouteLearningStatsRecord {
         samples: 8,
