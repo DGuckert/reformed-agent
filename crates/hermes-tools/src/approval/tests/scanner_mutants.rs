@@ -83,8 +83,11 @@ fn fork_bomb_tokeniser_handles_escapes_nesting_process_sub_and_boundaries() {
     assert!(!is_fork_bomb("echo ` # c` ; echo ok"));
     assert!(is_fork_bomb("echo `# c\n:(){ :|:& };:`"));
     // Non-command-position colon, malformed header, or non-recursive body must not match.
+    assert!(!is_fork_bomb("echo \"$\\(:(){ :|:& };:)\""));
     assert!(!is_fork_bomb("echo :(){ :|:& };:"));
     assert!(!is_fork_bomb(":(x { :|:& };:"));
+    assert!(!is_fork_bomb(":() echo ok"));
+    assert!(!is_fork_bomb(":(){ :|:&"));
     assert!(!is_fork_bomb(":(){ echo :|:& };:"));
     assert!(!is_fork_bomb(":(){ :|echo & };:"));
 }
