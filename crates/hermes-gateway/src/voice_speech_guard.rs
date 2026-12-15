@@ -47,13 +47,9 @@ fn has_non_empty(value: Option<&str>) -> bool {
 
 fn is_valid_custom_tts_url(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control()) {
-        return false;
-    }
-    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
-        return false;
-    };
-    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+    !trimmed.bytes().any(|b| b.is_ascii_control())
+        && reqwest::Url::parse(trimmed)
+            .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
 }
 
 /// Verify that interactive voice conversation has a configured speech output
