@@ -55,17 +55,17 @@ Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first rel
 v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
 `reformed-agent-linux-x86_64.deb` and `reformed-agent-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
 `SHA256SUMS` and signed and attested like the archives. Each installs `reformed` to
-`/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`:
+`/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`. Install with your system package manager (with administrator privileges):
 
 ```bash
-sudo dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
-sudo rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
 The `x86_64` packages hold the static musl build, so they install on any glibc (tested on Debian 12 and 13,
 Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which needs glibc 2.39 or later
 (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
-`sudo dpkg --purge reformed-agent` or `sudo rpm -e reformed-agent`. The packages run no scripts.
+`dpkg --purge reformed-agent` or `rpm -e reformed-agent`. The packages run no scripts.
 
 After v0.24.0 the release workflow added Linux musl targets for `aarch64`, `armv7`,
 `i686` and `riscv64` and Windows targets for `aarch64` and `i686`. Check the
@@ -202,8 +202,8 @@ If the Windows installer finished but v0.23.0 did not open, install
 engine now start without a separate Visual C++ runtime.
 
 On Linux, the AppImage needs `libxkbcommon-x11` to open a window under X11.
-If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, run
-`sudo apt install libxkbcommon-x11-0`. Then launch the app from the download
+If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, install the
+`libxkbcommon-x11-0` package via `apt install libxkbcommon-x11-0` (with administrator privileges). Then launch the app from the download
 directory.
 
 ```bash
