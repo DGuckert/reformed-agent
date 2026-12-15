@@ -1089,7 +1089,7 @@ mod tests {
         }));
         let out = timed.execute(request(None)).await;
         let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(parsed["status"], "timed_out", "{parsed}");
+        assert_eq!(parsed["status"], "timeout", "{parsed}");
 
         // Cancel an already-running uncapped child mid-flight well before a 5 s timeout.
         let live_interrupt = InterruptController::new();
@@ -1138,7 +1138,7 @@ mod tests {
         let started = std::time::Instant::now();
         let trigger = tokio::spawn(async move {
             entered.notified().await;
-            live_interrupt.trigger();
+            live_interrupt.interrupt(None);
         });
         let out = live.execute(request(None)).await;
         trigger.await.unwrap();
@@ -1147,8 +1147,7 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "must stop before 5s timeout"
         );
-        assert_ne!(parsed["status"], "timed_out", "{parsed}");
-        assert_eq!(parsed["finished_naturally"], false, "{parsed}");
+        assert_eq!(parsed["status"], "cancelled", "{parsed}");
     }
 
     #[tokio::test]
