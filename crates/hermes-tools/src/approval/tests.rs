@@ -190,3 +190,5 @@ fn covers_empty_keys_yolo_toggle_tirith_persist_cron_and_authority_branches() {
 
     reset_approval_state_unlocked();
 }
+
+include!("tests/scanner_mutants.rs");
