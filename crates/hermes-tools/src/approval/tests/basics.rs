@@ -250,6 +250,9 @@ fn test_hardline_disk_and_fork_bomb_variants() {
         "echo bad > /dev/sda",
         "cat /dev/urandom > /dev/sdb",
         ":(){ :|:& };:",
+        ": () { :|:& };:",
+        ": ( ) { : | : & }; :",
+        "  : () { :|:& };:",
     ];
     for command in blocked {
         assert_eq!(

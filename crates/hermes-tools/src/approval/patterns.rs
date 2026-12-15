@@ -1,5 +1,6 @@
-static FORK_BOMB_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[;&|\n]\s*):\(\)\s*\{[^}]*:\s*\|\s*:[^}]*\}").unwrap());
+static FORK_BOMB_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[;&|\n])\s*:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:[^}]*\}").unwrap()
+});
 
 /// Windows backslash-qualified `format` executable at command position (since
 /// POSIX shell unescaping consumes backslashes in `command_lines`).
