@@ -450,4 +450,9 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
             "expected {confirm:?} to require confirmation"
         );
     }
+    assert_eq!(
+        split_shell_commands("format \\\r\nD:"),
+        vec![vec!["format", "D:"]]
+    );
+    assert!(is_disk_format_command(r"C:\Windows\System32\format.com D:"));
 }
