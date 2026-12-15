@@ -110,13 +110,17 @@ fn is_blocked_ipv4(ip: &Ipv4Addr) -> bool {
 }
 
 /// The IPv4 address an IPv6 address delivers to: IPv4-mapped and
-/// IPv4-compatible (`::ffff:a.b.c.d`, `::a.b.c.d`), NAT64's well-known prefix
+/// IPv4-compatible (`::ffff:a.b.c.d`, `::a.b.c.d`), IPv4-translated
+/// (`::ffff:0:a.b.c.d`, RFC 2765), NAT64's well-known prefix
 /// (`64:ff9b::/96`, RFC 6052) or 6to4 (`2002::/16`, RFC 3056).
 fn embedded_ipv4(ip: &Ipv6Addr) -> Option<Ipv4Addr> {
     let segments = ip.segments();
     match segments {
         [0x2002, high, low, ..] => Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low))),
         [0x64, 0xff9b, 0, 0, 0, 0, ..] => Some(Ipv4Addr::from(u128::from(*ip) as u32)),
+        [0, 0, 0, 0, 0xffff, 0, high, low] => {
+            Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
+        }
         _ => ip.to_ipv4(),
     }
 }
@@ -767,9 +771,27 @@ mod tests {
             with_ips(&["fd00:ec2::254"])
         ));
         assert!(!is_safe_url_with_resolver(
+            "http://[::ffff:0:169.254.169.254]/latest/",
+            with_ips(&["::ffff:0:169.254.169.254"])
+        ));
+        assert!(!is_safe_url_with_resolver(
             "https://nonexistent.example.com",
             resolver_err
         ));
+    }
+
+    #[test]
+    fn ipv4_translated_rfc2765_follows_embedded_ipv4_rules() {
+        let meta: IpAddr = "::ffff:0:169.254.169.254".parse().unwrap();
+        let loopback: IpAddr = "::ffff:0:127.0.0.1".parse().unwrap();
+        let private: IpAddr = "::ffff:0:10.0.0.1".parse().unwrap();
+        let public: IpAddr = "::ffff:0:93.184.216.34".parse().unwrap();
+        assert!(is_always_blocked_ip(&meta));
+        assert!(is_blocked_ip(&meta));
+        assert!(is_blocked_ip(&loopback));
+        assert!(is_blocked_ip(&private));
+        assert!(!is_always_blocked_ip(&public));
+        assert!(!is_blocked_ip(&public));
     }
 
     /// Cases from the gateway's former `ssrf` module that the tests above do

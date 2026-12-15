@@ -35,7 +35,7 @@ pub fn file_identity_from_file(file: &std::fs::File) -> Option<FileIdentity> {
 /// The identity of a regular non-symlink file at `path`, without following a
 /// leaf symlink or blocking on special files.
 #[cfg(unix)]
-pub(crate) fn file_identity_no_follow(path: &Path) -> Option<FileIdentity> {
+pub fn file_identity_no_follow(path: &Path) -> Option<FileIdentity> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
@@ -140,7 +140,7 @@ pub(crate) fn file_identity_and_kind_from_file(
 /// The identity of the file at `path`, without following a leaf symlink or
 /// junction. None for a directory or a link.
 #[cfg(windows)]
-pub(crate) fn file_identity_no_follow(path: &Path) -> Option<FileIdentity> {
+pub fn file_identity_no_follow(path: &Path) -> Option<FileIdentity> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,

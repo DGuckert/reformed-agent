@@ -60,7 +60,7 @@ pub fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
 pub mod local_pipe;
 
 #[cfg(windows)]
-pub use windows::{create_new, create_new_or_plain};
+pub use windows::{create_new, create_new_or_plain, is_file_owner_only};
 
 #[cfg(windows)]
 mod windows {
@@ -415,6 +415,13 @@ mod windows {
         volume_flags
             .and_then(keeps_acls)
             .map_err(|err| at(path, err))
+    }
+
+    /// Whether `file` (opened with `READ_CONTROL`) is owned by the current user
+    /// with the protected owner-only DACL this module creates.
+    pub fn is_file_owner_only(file: &File) -> io::Result<bool> {
+        let expected = Descriptor::parse(&sddl(&current_user()?, false))?;
+        Current::read(file)?.matches(&expected)
     }
 
     /// A new owner-only file open for writing, as

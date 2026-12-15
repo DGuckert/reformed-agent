@@ -11,18 +11,96 @@ use async_trait::async_trait;
 use base64::Engine;
 use tokio::process::Command;
 
+use crate::tools::url_safety::{
+    checked_get_bytes, CheckedFetchError, CheckedFetchPolicy, CheckedGetOptions, SafeFetchClient,
+    DEFAULT_CONNECT_TIMEOUT,
+};
 use crate::tools::video::VideoBackend;
 use crate::tools::vision::VisionBackend;
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
 
+const VIDEO_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const VIDEO_DOWNLOAD_MAX_BYTES: u64 = 100 * 1024 * 1024;
+
 /// Video backend that samples frames via ffmpeg and calls a vision backend.
 pub struct VisionFrameSamplingVideoBackend {
     vision_backend: Arc<dyn VisionBackend>,
+    max_download_bytes: u64,
+    #[cfg(test)]
+    test_fetch_client: Option<SafeFetchClient>,
+}
+
+fn is_remote_video_url(video_url: &str) -> bool {
+    let trimmed = video_url.trim();
+    trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+fn map_video_fetch_error(err: CheckedFetchError) -> ToolError {
+    match err {
+        CheckedFetchError::Transport("truncated response body" | "body read failed") => {
+            ToolError::ExecutionFailed(format!("video download read failed: {err}"))
+        }
+        CheckedFetchError::HttpStatus(status) => {
+            ToolError::ExecutionFailed(format!("video download failed with status {status}"))
+        }
+        other => ToolError::ExecutionFailed(format!("video download failed: {other}")),
+    }
 }
 
 impl VisionFrameSamplingVideoBackend {
     pub fn new(vision_backend: Arc<dyn VisionBackend>) -> Self {
-        Self { vision_backend }
+        Self {
+            vision_backend,
+            max_download_bytes: VIDEO_DOWNLOAD_MAX_BYTES,
+            #[cfg(test)]
+            test_fetch_client: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_fetch_client(
+        mut self,
+        client: SafeFetchClient,
+        max_download_bytes: u64,
+    ) -> Self {
+        self.test_fetch_client = Some(client);
+        self.max_download_bytes = max_download_bytes;
+        self
+    }
+
+    fn download_client(&self) -> Result<SafeFetchClient, CheckedFetchError> {
+        #[cfg(test)]
+        if let Some(client) = &self.test_fetch_client {
+            return Ok(client.clone());
+        }
+        SafeFetchClient::new(
+            CheckedFetchPolicy::HonorPrivateUrlsConfig,
+            DEFAULT_CONNECT_TIMEOUT,
+        )
+    }
+
+    fn download_options(&self) -> CheckedGetOptions {
+        #[cfg(test)]
+        if self.test_fetch_client.is_some() {
+            let mut opts = CheckedGetOptions::new(VIDEO_DOWNLOAD_TIMEOUT, self.max_download_bytes);
+            opts.enforce_website_policy = false;
+            return opts;
+        }
+        CheckedGetOptions::new(VIDEO_DOWNLOAD_TIMEOUT, self.max_download_bytes)
+    }
+
+    async fn download_remote_video(&self, video_url: &str) -> Result<Vec<u8>, ToolError> {
+        let client = self.download_client().map_err(map_video_fetch_error)?;
+        let options = self.download_options();
+        let (bytes, _) = checked_get_bytes(&client, video_url.trim(), options)
+            .await
+            .map_err(map_video_fetch_error)?;
+        Ok(bytes)
     }
 
     async fn materialize_source(
@@ -30,19 +108,8 @@ impl VisionFrameSamplingVideoBackend {
         video_url: &str,
         work_dir: &Path,
     ) -> Result<PathBuf, ToolError> {
-        if video_url.starts_with("http://") || video_url.starts_with("https://") {
-            let resp = reqwest::get(video_url)
-                .await
-                .map_err(|e| ToolError::ExecutionFailed(format!("video download failed: {e}")))?;
-            if !resp.status().is_success() {
-                return Err(ToolError::ExecutionFailed(format!(
-                    "video download failed with status {}",
-                    resp.status()
-                )));
-            }
-            let bytes = resp.bytes().await.map_err(|e| {
-                ToolError::ExecutionFailed(format!("video download read failed: {e}"))
-            })?;
+        if is_remote_video_url(video_url) {
+            let bytes = self.download_remote_video(video_url).await?;
             let path = work_dir.join("input_video.bin");
             tokio::fs::write(&path, &bytes).await.map_err(|e| {
                 ToolError::ExecutionFailed(format!("failed to persist downloaded video: {e}"))
@@ -272,6 +339,10 @@ impl VideoBackend for VisionFrameSamplingVideoBackend {
 mod sampling_tests;
 
 #[cfg(test)]
+#[path = "video_download_tests.rs"]
+mod download_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use wiremock::matchers::{method, path};
@@ -342,8 +413,12 @@ mod tests {
             .await;
 
         let work_dir = tempfile::tempdir().unwrap();
-        let backend = source_validation_backend();
-        let clip = format!("{}/clip.mp4", server.uri());
+        let addr = *server.address();
+        let backend = source_validation_backend().with_test_fetch_client(
+            download_tests::static_client(addr),
+            VIDEO_DOWNLOAD_MAX_BYTES,
+        );
+        let clip = format!("http://media.example:{}/clip.mp4", addr.port());
         let materialized = backend
             .materialize_source(&clip, work_dir.path())
             .await
@@ -351,7 +426,7 @@ mod tests {
         assert_eq!(materialized, work_dir.path().join("input_video.bin"));
         assert_eq!(std::fs::read(materialized).unwrap(), bytes);
 
-        let missing = format!("{}/missing.mp4", server.uri());
+        let missing = format!("http://media.example:{}/missing.mp4", addr.port());
         for (source, dir, message) in [
             (missing.as_str(), work_dir.path().to_path_buf(), "404"),
             (
@@ -377,7 +452,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
-        let url = format!("http://{}/clip.mp4", listener.local_addr().unwrap());
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://media.example:{}/clip.mp4", addr.port());
         let serve = async {
             let (socket, _) = listener.accept().await.unwrap();
             let (reader, mut writer) = socket.into_split();
@@ -393,7 +469,10 @@ mod tests {
                 .unwrap();
         };
         let work_dir = tempfile::tempdir().unwrap();
-        let backend = source_validation_backend();
+        let backend = source_validation_backend().with_test_fetch_client(
+            download_tests::static_client(addr),
+            VIDEO_DOWNLOAD_MAX_BYTES,
+        );
         let ((), result) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             tokio::join!(serve, backend.materialize_source(&url, work_dir.path()))
         })

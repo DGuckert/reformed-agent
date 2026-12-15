@@ -20,6 +20,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 include!("auth/types.rs");
+mod corrupt_preserve;
+pub use corrupt_preserve::is_corrupt_auth_store_name;
 
 fn auth_json_path() -> PathBuf {
     hermes_config::paths::auth_json_override().unwrap_or_else(hermes_config::paths::auth_json_path)
@@ -180,11 +182,12 @@ fn save_provider_auth_state_at(
     state: Value,
 ) -> Result<PathBuf, AgentError> {
     let provider = provider.trim().to_ascii_lowercase();
-    update_auth_store(path, |store| {
-        store.providers.insert(provider.clone(), state);
-        store.active_provider = Some(provider);
-        true
-    })?;
+    let _lock = lock_auth_store(path)?;
+    let mut store = corrupt_preserve::load_auth_store_for_save(path)?;
+    store.providers.insert(provider.clone(), state);
+    store.active_provider = Some(provider);
+    store.updated_at = Some(hermes_core::time::now_rfc3339());
+    save_auth_store(path, &store)?;
     Ok(path.to_path_buf())
 }
 
@@ -1395,6 +1398,9 @@ mod tests;
 
 #[cfg(test)]
 mod durability_tests;
+
+#[cfg(test)]
+mod corrupt_preserve_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "auth_coverage_gen.rs"]

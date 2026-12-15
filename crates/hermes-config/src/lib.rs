@@ -47,7 +47,9 @@ pub use config::{
     DEFAULT_TOOL_OUTPUT_MAX_LINE_LENGTH,
 };
 pub use context_policy::{CompactionPolicy, ContextPolicyConfig, StateMode};
-pub use file_identity::{file_identity, file_identity_from_file, FileIdentity};
+pub use file_identity::{
+    file_identity, file_identity_from_file, file_identity_no_follow, FileIdentity,
+};
 pub use loader::{
     apply_user_config_patch, atomic_json_write, atomic_json_write_pretty, atomic_write_bytes,
     atomic_write_bytes_no_follow, atomic_write_owner_only, atomic_yaml_write,
