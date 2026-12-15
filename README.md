@@ -26,14 +26,14 @@ Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent th
 
 ### Prebuilt binaries
 
-Linux and macOS (`x86_64`, `aarch64`):
+Linux and macOS (`x86_64`, `aarch64`), and Linux on `armv7`, `i686` and `riscv64`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 
-Windows (`x86_64`, PowerShell):
+Windows (`x86_64`, `aarch64`, `i686`, PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.ps1 -OutFile install.ps1
@@ -66,6 +66,14 @@ The `x86_64` packages hold the static musl build, so they install on any glibc (
 Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which needs glibc 2.39 or later
 (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
 `sudo dpkg --purge reformed-agent` or `sudo rpm -e reformed-agent`. The packages run no scripts.
+
+From the first release after v0.23.1, each release also carries static musl archives for Linux on
+`aarch64`, `armv7`, `i686` and `riscv64` (`reformed-agent-linux-<arch>-musl.tar.gz`) and Windows archives for
+`aarch64` and `i686`. `install.sh` picks the musl archive on `armv7`, `i686` and `riscv64`; on `aarch64` it
+still installs the glibc build, so on an older Arm distribution download
+`reformed-agent-linux-aarch64-musl.tar.gz` yourself. The release workflow runs each of these on its own
+architecture before publishing, except `armv7` and `riscv64`, which it runs under QEMU user emulation:
+they are untested on real hardware.
 
 Before unpacking a release asset, both `install.sh` and [`scripts/install.ps1`](./scripts/install.ps1)
 verify it against the release's `SHA256SUMS` and, when `cosign` is on `PATH`, verify `SHA256SUMS`
@@ -107,8 +115,8 @@ gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 
 ### Container image
 
-From v0.24.0, releases also publish a Linux image (`amd64`, `arm64`) holding the release's
-own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
+From v0.24.0, releases also publish a Linux image (`amd64`, `arm64`, `arm/v7`, `386` and `riscv64`)
+holding the release's own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
 `<version>` is the release without its `v`; `latest` names the highest stable release.
 The image runs as user 10000 and keeps its profile in `/data`; for a bind mount, add
 `--user "$(id -u):$(id -g)"`.
@@ -136,7 +144,7 @@ docker run --rm "$image@$digest" --version
 ```
 
 The release workflow signs the image index and each platform's image, so `cosign verify`
-also accepts the digest of the `amd64` or `arm64` image.
+also accepts the digest of any one platform's image.
 
 ### Desktop app
 
@@ -458,7 +466,7 @@ What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch
 | Importing another agent | From Hermes ([`migrate`](./crates/hermes-cli/src/commands/hermes_migrate.rs), with a dry run by default), Claude Code, Codex and Cursor ([`import-agent`](./crates/hermes-cli/src/agent_import.rs), likewise) and OpenClaw ([`claw migrate`](./crates/hermes-cli/src/claw_migrate.rs)) | From OpenClaw, Claude Code, Codex and others through the official `agent-importers` plugin ([catalogue](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/plugin-catalog/agent-importers.yaml)) |
 | Cron, MCP, ACP, skills, subagents | Yes ([`hermes-cron`](./crates/hermes-cron), [`hermes-mcp`](./crates/hermes-mcp), [`hermes-acp`](./crates/hermes-acp), [`hermes-skills`](./crates/hermes-skills), [`delegation.rs`](./crates/hermes-tools/src/tools/delegation.rs)) | Yes ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L26-L28), [MCP](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L178), [`acp_adapter`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/acp_adapter)) |
 | Batch trajectories and RL training | None. The `rl_*` training tools and the batch runners behind them were removed: they reported simulated runs and wrote fixed text without calling a model | Yes ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L30), [`batch_runner.py`](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/batch_runner.py), [`trajectory_compressor.py`](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/trajectory_compressor.py)) |
-| Documentation | This README and the guides under [Documentation](#documentation), in the repository; no published site | A site at [hermes-agent.nousresearch.com/docs](https://hermes-agent.nousresearch.com/docs/) |
+| Documentation | This README, the guides under [Documentation](#documentation) and a site at [yungsnat.github.io/reformed-agent](https://yungsnat.github.io/reformed-agent/) | A site at [hermes-agent.nousresearch.com/docs](https://hermes-agent.nousresearch.com/docs/) |
 | Licence | MIT ([LICENSE](./LICENSE)) | MIT ([LICENSE](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/LICENSE)) |
 
 Slash-command and surface parity is measured against upstream v0.23.6, the pinned revision; see [Status](#status).
@@ -480,7 +488,7 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 ## Status
 
 - **Base.** Reformed Agent continues Shea Winkler's Rust port from commit `c002f8c4`.
-- **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula.
+- **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula. Releases after v0.23.1 add Linux aarch64 musl, armv7, i686 and riscv64, and Windows aarch64 and i686.
 - **Command and home.** Run `reformed`. Its default home is `~/.reformed-agent`.
 - **Parity:** the [parity dashboard](./docs/parity/PARITY_DASHBOARD.md) reports the latest checked comparison against the [pinned upstream revision](./docs/parity/upstream-reference.txt). See the [slash-command divergences](./docs/parity/slash-command-divergence.json) for missing commands, the [intentional divergence rules](./docs/parity/intentional-divergence.json) for omitted files, the [shared-file backlog](./docs/parity/shared-diff-backlog.md) for deferred reviews and the [test coverage audit](./docs/parity/test-coverage-audit.md) for missing or outdated evidence. The [global parity proof](./docs/parity/global-parity-proof.md) records the release gate result and the checks that determine it.
 - **Drift:** upstream has moved since the pin. The daily [Parity Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/parity-audit.yml) run reports the current gap against upstream `main` in its job summary.
@@ -548,7 +556,7 @@ These are start-up and size figures from 1 machine, not a general speed comparis
 
 ## Documentation
 
-Guides for this fork live in the repository; there is no published documentation site yet.
+Guides for this fork live in the repository, and the documentation site is at [yungsnat.github.io/reformed-agent](https://yungsnat.github.io/reformed-agent/).
 
 - [README_QUICKSTART.md](./README_QUICKSTART.md): install, setup and a first session.
 - [Installer troubleshooting](./docs/installer-troubleshooting.md): `command not found` and other install problems.
@@ -562,7 +570,7 @@ Guides for this fork live in the repository; there is no published documentation
 - [Decision records](./docs/decisions/README.md): the pinned upstream parity reference and the Rust runtime without Python.
 - [CONTRIBUTING.md](./CONTRIBUTING.md): development setup, PR rules and the no-stub gate.
 
-The user guide under [`website/docs`](./website/docs) is inherited from Hermes Agent and the original Rust port and is only partly updated for this fork. Where it disagrees with this README, the README describes this fork; for example, its configuration page lists 7 terminal backends, but this fork's build has 4: local, Docker, SSH and Singularity (see [Against Hermes Agent](#against-hermes-agent)).
+The user guide under [`website/docs`](./website/docs) is inherited from Hermes Agent and the original Rust port and is only partly updated for this fork; the site leaves out the pages not yet checked against it. Where it disagrees with this README, the README describes this fork; for example, its configuration page lists 7 terminal backends, but this fork's build has 4: local, Docker, SSH and Singularity (see [Against Hermes Agent](#against-hermes-agent)).
 
 ## Development
 
@@ -829,9 +837,10 @@ OpenHuman runbooks and matrices:
 ### Security Posture
 
 - Skill content security scanning blocks dangerous patterns and restricted URL targets
-- Skill guard modes: `strict` (default), `relaxed` (only blocks destructive `rm` ops), `off`
-- Policy-controlled tool execution modes: `off`, `audit`, `simulate`, `enforce`
+- Skill guard modes: `strict`, `relaxed` (only blocks destructive `rm` ops), `off`
+- Policy-controlled tool execution modes: `off`, `audit` (records what it would block and lets the call run), `simulate`, `enforce`
 - Tool policy presets: `strict`, `balanced`, `dev`, `relaxed`
+- Defaults depend on the entry point. On their own, the skill guard defaults to `strict` and the tool policy to the `relaxed` preset in `enforce` mode. The `reformed` CLI app starts differently: with `HERMES_SKILL_GUARD_MODE` and `HERMES_GUARD_MODE` both unset or empty it turns the skill guard `off`, and with `HERMES_TOOL_POLICY_PRESET` unset or empty it uses the `dev` preset in `audit` mode. Until you set them, skill content is not scanned against the built-in patterns and tool-policy violations are recorded, not blocked. Setting either guard variable or the preset is enough; the CLI does not replace a mode you chose.
 - Sensitive field redaction in traces/log surfaces
 - Loaded secret values are matched exactly, whatever their shape. A loaded secret is the value of an environment variable whose name names a credential (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD`, `*_PASS`, `*_AUTH`, `Authorization` and similar; not `*_PATH`, `*_FILE`, `*_URL` or `*_ID`), whether it came from the profile's `.env`, a vault or the shell, or a credential-named value in `config.yaml`. Values under 8 characters, short words, paths, `${VAR}` references and documented placeholders such as `not-needed` or `lm-studio` do not count. Tool output and redacted text show `***` in place of the value, so a file read through a tool shows `***` and writing it back whole would store `***`. A tool call whose arguments contain the value is refused, naming the variable or config key but not the value. There is no allow-list: to use such a value in a tool call on purpose, rename or unset the variable, or move the value out of the credential-named key. Encoded or split copies are not matched, and tokens held only in the auth stores are covered by shape redaction alone.
 - Guardrails for path traversal, unsafe file ops, and runtime boundary violations

@@ -13,6 +13,7 @@ pub mod cli_support;
 pub mod completion;
 pub mod inbox;
 pub mod job;
+mod lifecycle_guard;
 pub mod owner;
 pub mod persistence;
 pub mod runner;

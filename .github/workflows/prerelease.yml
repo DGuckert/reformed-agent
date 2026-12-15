@@ -67,13 +67,23 @@ jobs:
 
           # P1: verify required CI jobs explicitly succeeded (never skipped/neutral).
           jobs_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" --jq '[.[].jobs[]]')"
-          for required in test windows-test; do
-            conclusion="$(printf '%s' "${jobs_json}" | jq -r --arg name "${required}" '[.[] | select(.name == $name)][0].conclusion // "missing"')"
-            if [ "${conclusion}" != "success" ]; then
-              echo "::error::Required CI job '${required}' on run ${run_id} has conclusion '${conclusion}' (expected success)."
-              exit 1
-            fi
-          done
+          test_conclusion="$(printf '%s' "${jobs_json}" | jq -r '[.[] | select(.name == "test")][0].conclusion // "missing"')"
+          if [ "${test_conclusion}" != "success" ]; then
+            echo "::error::Required CI job 'test' on run ${run_id} has conclusion '${test_conclusion}' (expected success)."
+            exit 1
+          fi
+          ready_run_id="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/ci-ready.yml/runs?head_sha=${sha}&event=push&status=completed" \
+            --jq '[.[].workflow_runs[] | select(.conclusion == "success" and .path == ".github/workflows/ci-ready.yml")][0].id // empty')"
+          if [ -z "${ready_run_id}" ]; then
+            echo "::error::No passing push run of .github/workflows/ci-ready.yml found for ${sha}."
+            exit 1
+          fi
+          ready_jobs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${ready_run_id}/jobs" --jq '[.[].jobs[]]')"
+          win_conclusion="$(printf '%s' "${ready_jobs}" | jq -r '[.[] | select(.name == "windows-test")][0].conclusion // "missing"')"
+          if [ "${win_conclusion}" != "success" ]; then
+            echo "::error::Required CI job 'windows-test' on ci-ready run ${ready_run_id} has conclusion '${win_conclusion}' (expected success)."
+            exit 1
+          fi
 
           # P1/P4 (R1-04): verify the exact GitHub Actions secrets workflow succeeded on push for this SHA.
           sec_run_id="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/secrets.yml/runs?head_sha=${sha}&event=push&status=completed" \
