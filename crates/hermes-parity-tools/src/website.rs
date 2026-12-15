@@ -1,6 +1,4 @@
-//! The documentation site's build-time generators: `extract-skills` writes
-//! the Skills Hub data and `generate-llms-txt` writes `llms.txt` and
-//! `llms-full.txt`. Both run from `website/scripts/prebuild.mjs`.
+//! Shared site generator helpers and the standalone `extract-skills` command.
 
 use std::collections::BTreeMap;
 use std::fs;

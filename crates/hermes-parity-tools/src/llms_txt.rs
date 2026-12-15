@@ -1,6 +1,5 @@
-//! `generate-llms-txt`: writes the documentation site's `llms.txt` (a curated
-//! index) and `llms-full.txt` (every page concatenated). Run from
-//! `website/scripts/prebuild.mjs`.
+//! `generate-llms-txt` writes a curated index and a combined document.
+//! Run it manually. The combined document includes pages excluded from the site.
 
 use std::fs;
 use std::path::{Path, PathBuf};
