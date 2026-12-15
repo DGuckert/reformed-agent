@@ -28,8 +28,19 @@ fn a_launch_link_names_this_listener_and_a_43_character_ticket() {
     );
 }
 
+#[cfg(not(unix))]
+#[test]
+fn same_user_is_false_off_unix() {
+    assert!(!same_user(
+        "127.0.0.1:1".parse().unwrap(),
+        "127.0.0.1:2".parse().unwrap(),
+    ));
+}
+
 #[test]
 fn sessions_end_when_idle_too_long_past_their_lifetime_or_signed_out() {
+    assert_eq!(auth::IDLE, Duration::from_secs(1800));
+    assert_eq!(auth::LIFETIME, Duration::from_secs(28_800));
     let sessions = Sessions::default();
     let t0 = Instant::now();
     let idle = sessions.start(t0);

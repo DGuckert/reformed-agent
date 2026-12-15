@@ -331,17 +331,19 @@ async fn redeem(
 
 /// Whether the client end of a loopback connection belongs to this user (Linux's
 /// `/proc/net/tcp*`); false where that cannot be read, where launch links are never minted.
-#[cfg(unix)]
 fn same_user(client: SocketAddr, server: SocketAddr) -> bool {
-    // SAFETY: getuid has no preconditions and cannot fail.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let uid = unsafe { libc::getuid() };
-    handoff::loopback_peer_uid(client, server) == Some(uid)
-}
-
-#[cfg(not(unix))]
-fn same_user(_client: SocketAddr, _server: SocketAddr) -> bool {
-    false
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let uid = unsafe { libc::getuid() };
+        handoff::loopback_peer_uid(client, server) == Some(uid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (client, server);
+        false
+    }
 }
 
 async fn logout(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap) -> Response {

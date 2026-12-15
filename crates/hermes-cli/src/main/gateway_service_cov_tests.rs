@@ -18,6 +18,7 @@ fn env_file_pid_and_service_helpers_cover_edge_cases() {
     let empty_pid = dir.path().join("empty.pid");
     std::fs::write(&empty_pid, "  \n").unwrap();
     assert_eq!(read_gateway_pid(&empty_pid), None);
+    assert_eq!(running_gateway_pid(dir.path()), None);
 
     #[cfg(unix)]
     {

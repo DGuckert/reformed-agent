@@ -98,6 +98,16 @@ async fn the_status_page_shows_the_gateway_and_escapes_what_config_sets() {
     assert!(page.body.contains("not set"));
 }
 
+#[tokio::test]
+async fn oversized_config_yaml_is_skipped_on_status_page() {
+    let mut giant = String::from("model: oversized-sentinel\n# ");
+    giant.extend(std::iter::repeat_n('x', MAX_CONFIG_BYTES as usize + 1));
+    let page = status_page(&giant, stopped).await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("could not be read"), "{}", page.body);
+    assert!(!page.body.contains("oversized-sentinel"), "{}", page.body);
+}
+
 /// Every path the secrets test fetches with a valid session.
 const SECRET_PATHS: [&str; 10] = [
     "/",
