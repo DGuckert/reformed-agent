@@ -1476,6 +1476,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 include!("tools/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tools_coverage_gen.rs"]
 mod coverage_gen;

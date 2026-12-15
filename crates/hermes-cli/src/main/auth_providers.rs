@@ -1352,7 +1352,7 @@ async fn weixin_qr_login_flow_with_timing(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "auth_providers_coverage_gen.rs"]
 mod coverage_gen_main_auth_providers;
 

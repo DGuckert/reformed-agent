@@ -1244,6 +1244,6 @@ fn format_ops_gate_status(repo_root: Option<&Path>) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "evolve_and_ops_coverage_gen.rs"]
 mod coverage_gen_commands_command_ops_eval_evolve_and_ops;

@@ -77,7 +77,7 @@ pub async fn start_copilot_device_flow() -> Result<String, AgentError> {
         .map_err(|e| AgentError::Io(e.to_string()))?;
 
     let github_base = Cow::Borrowed("https://github.com");
-    #[cfg(test)]
+    #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
     let (http, github_base, client_id, scope) =
         coverage_gen_copilot_auth::device_fixture_or((http, github_base, client_id, scope));
     complete_device_flow(&http, &github_base, &client_id, &scope).await
@@ -216,7 +216,7 @@ async fn poll_device_token(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "copilot_auth_coverage_gen.rs"]
 mod coverage_gen_copilot_auth;
 
