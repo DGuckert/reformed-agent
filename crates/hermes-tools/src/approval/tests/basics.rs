@@ -253,6 +253,8 @@ fn test_hardline_disk_and_fork_bomb_variants() {
         ": () { :|:& };:",
         ": ( ) { : | : & }; :",
         "  : () { :|:& };:",
+        ":\\\n() { :|:& };:",
+        ":\\\r\n() { :|:& };:",
     ];
     for command in blocked {
         assert_eq!(
@@ -458,4 +460,9 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         vec![vec!["format", "D:"]]
     );
     assert!(is_disk_format_command(r"C:\Windows\System32\format.com D:"));
+    assert_eq!(strip_quoted("echo a\\\rb"), "echo a\\\rb");
+    assert_eq!(
+        check_approval(": ( ) { echo : | :helper; }; echo ok"),
+        ApprovalDecision::Approved
+    );
 }

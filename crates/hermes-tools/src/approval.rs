@@ -960,13 +960,28 @@ fn strip_quoted_into(
                 }
                 at_word_start = true;
             }
-            '\\' => {
-                out.push(ch);
-                if let Some(next) = chars.next() {
-                    out.push(next);
+            '\\' => match chars.peek().copied() {
+                Some('\n') => {
+                    chars.next();
                 }
-                at_word_start = false;
-            }
+                Some('\r') => {
+                    chars.next();
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    } else {
+                        out.push(ch);
+                        out.push('\r');
+                        at_word_start = false;
+                    }
+                }
+                _ => {
+                    out.push(ch);
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                    at_word_start = false;
+                }
+            },
             '\'' => {
                 let _ = chars.by_ref().find(|&inner| inner == '\'');
                 out.push(' ');
