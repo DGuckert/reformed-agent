@@ -307,8 +307,10 @@ mod tests {
         std::fs::write(exact.join("AGENTS.md"), "OK").unwrap();
 
         let exact_needed = "## Subfolder instructions (exact)\n".chars().count() + "OK".len();
-        let mut tracker = SubfolderInstructionTracker::default();
-        tracker.remaining_chars = exact_needed;
+        let mut tracker = SubfolderInstructionTracker {
+            remaining_chars: exact_needed,
+            ..Default::default()
+        };
         let loaded = tracker
             .load_for_target(root, &exact)
             .expect("exact budget fit must load");
