@@ -346,15 +346,19 @@ fn parse_qualified_model_id(raw: &str) -> Result<(Option<&str>, &str), Reasoning
     }
 }
 
+fn find_model(key: &str) -> Option<&'static ModelCapabilityEntry> {
+    MODEL_CAPABILITIES.iter().find(|e| {
+        e.canonical_id.eq_ignore_ascii_case(key)
+            || e.aliases.iter().any(|a| a.eq_ignore_ascii_case(key))
+    })
+}
+
 /// Looks up a model entry by canonical identifier, alias or valid `<known_provider>/<id>`.
 /// When a `<known_provider>/` prefix is present, rejects identifiers whose provider does not offer the model.
 #[must_use]
 pub fn lookup_model_capability(model_id_or_alias: &str) -> Option<&'static ModelCapabilityEntry> {
     let (prefix, key) = parse_qualified_model_id(model_id_or_alias).ok()?;
-    let entry = MODEL_CAPABILITIES.iter().find(|e| {
-        e.canonical_id.eq_ignore_ascii_case(key)
-            || e.aliases.iter().any(|a| a.eq_ignore_ascii_case(key))
-    })?;
+    let entry = find_model(key)?;
     if let Some(pref) = prefix {
         entry.provider_capability(pref)?;
     }
@@ -374,13 +378,7 @@ pub fn is_model_available_on_provider(model_id_or_alias: &str, provider: &str) -
             return false;
         }
     }
-    MODEL_CAPABILITIES
-        .iter()
-        .find(|e| {
-            e.canonical_id.eq_ignore_ascii_case(key)
-                || e.aliases.iter().any(|a| a.eq_ignore_ascii_case(key))
-        })
-        .is_some_and(|e| e.provider_capability(prov).is_some())
+    find_model(key).is_some_and(|e| e.provider_capability(prov).is_some())
 }
 
 /// Validates `effort` against the model's provider-specific supported reasoning scale.
@@ -402,15 +400,9 @@ pub fn validate_reasoning_effort(
             });
         }
     }
-    let entry = MODEL_CAPABILITIES
-        .iter()
-        .find(|e| {
-            e.canonical_id.eq_ignore_ascii_case(key)
-                || e.aliases.iter().any(|a| a.eq_ignore_ascii_case(key))
-        })
-        .ok_or_else(|| ReasoningEffortError::UnknownModel {
-            model: model_id_or_alias.trim().to_string(),
-        })?;
+    let entry = find_model(key).ok_or_else(|| ReasoningEffortError::UnknownModel {
+        model: model_id_or_alias.trim().to_string(),
+    })?;
     if require_verified && entry.metadata_status == MetadataStatus::Unverified {
         return Err(ReasoningEffortError::UnverifiedMetadata {
             model: entry.canonical_id.to_string(),

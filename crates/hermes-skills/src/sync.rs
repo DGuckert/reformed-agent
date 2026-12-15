@@ -643,10 +643,6 @@ fn record_official_lock(
     write_hub_lock(&config.skills_dir, &lock)
 }
 
-fn discover_optional_skills(optional_dir: &Path) -> Vec<BundledSkill> {
-    discover_bundled_skills(optional_dir)
-}
-
 fn backfill_optional_provenance(config: &SkillSyncConfig) -> Result<Vec<String>, SkillError> {
     let mut out = Vec::new();
     if !config.optional_dir.exists() {
@@ -654,7 +650,7 @@ fn backfill_optional_provenance(config: &SkillSyncConfig) -> Result<Vec<String>,
     }
     let lock = read_hub_lock(&config.skills_dir);
     let existing: BTreeSet<String> = lock.installed.into_iter().map(|entry| entry.name).collect();
-    for skill in discover_optional_skills(&config.optional_dir) {
+    for skill in discover_bundled_skills(&config.optional_dir) {
         if existing.contains(&skill.name) {
             continue;
         }
@@ -773,7 +769,7 @@ pub fn restore_official_optional_skill(
     skill_name: &str,
     restore: bool,
 ) -> Result<OfficialOptionalRestoreResult, SkillError> {
-    let Some(skill) = discover_optional_skills(&config.optional_dir)
+    let Some(skill) = discover_bundled_skills(&config.optional_dir)
         .into_iter()
         .find(|skill| {
             skill.name == skill_name

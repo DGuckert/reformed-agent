@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+pub(super) use hermes_core::audit_ledger::sha256_hex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -107,12 +108,6 @@ impl From<std::io::Error> for ProposalError {
     }
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 pub(super) fn approval_consumption_key(
     proposal_id: &str,
     target_skill_id: &str,
@@ -130,7 +125,7 @@ pub(super) fn approval_consumption_key(
         h.update((field.len() as u64).to_le_bytes());
         h.update(field.as_bytes());
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    format!("{:x}", h.finalize())
 }
 
 pub(crate) fn validate_id(raw: &str) -> Result<String, ProposalError> {

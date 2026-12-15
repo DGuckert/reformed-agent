@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
+pub(super) use hermes_core::audit_ledger::sha256_hex;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::AdmissionError;
@@ -56,12 +56,6 @@ impl<'de> Deserialize<'de> for NoDupJson {
         }
         deserializer.deserialize_any(V)
     }
-}
-
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub(super) fn decode_fixed_hex<const N: usize>(

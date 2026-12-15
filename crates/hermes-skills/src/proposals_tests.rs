@@ -26,6 +26,14 @@ fn approval_for(p: &SkillProposal) -> ProposalApproval {
 }
 
 #[test]
+fn approval_marker_key_matches_existing_installations() {
+    assert_eq!(
+        super::approval_consumption_key("p", "skill", None, &"a".repeat(64)),
+        "fc3bca92ffa06f5d96719486621b358ed2b6098fea362ff2a82c62ace8ca5146"
+    );
+}
+
+#[test]
 fn stages_outside_discovery_promotes_atomically_and_rejects_replay_or_stale_revisions() {
     let base = tempfile::tempdir().unwrap();
     let skills = base.path().join("skills");
