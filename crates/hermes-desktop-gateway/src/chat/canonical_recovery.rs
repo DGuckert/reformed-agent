@@ -87,6 +87,11 @@ mod tests {
             bound_recovery_history(&mut snapshot, &[], 8, "pending"),
             Err((REFUSED, "recovery_metadata_too_large".into()))
         );
+        let mut no_pending = json!({"messages": []});
+        assert_eq!(
+            bound_recovery_history(&mut no_pending, &[], 8, "pending"),
+            Err((REFUSED, "recovery_metadata_too_large".into()))
+        );
         assert_eq!(
             bound_recovery_history(&mut json!({}), &[], 1024, "pending"),
             Err((REFUSED, "invalid_recovery_history".into()))
@@ -145,5 +150,103 @@ mod tests {
         let empty = json!({"messages": [], "message_count": 2});
         let full = json!({"messages": rows, "message_count": 2});
         assert_eq!(total_frame_bytes(&empty, &lens), crate::json_len(&full));
+    }
+
+    #[test]
+    fn bound_recovery_history_preserves_pending_at_exact_limit_and_counts_commas() {
+        // base_len == limit: must NOT trim unrelated pending rows
+        let mut at_base = json!({
+            "messages": [],
+            "pending": [{"input_id": "other"}, {"input_id": "cur"}],
+        });
+        let base_len = crate::json_len(&at_base);
+        assert_eq!(
+            bound_recovery_history(&mut at_base, &[], base_len, "cur"),
+            Ok(0)
+        );
+        assert_eq!(at_base["pending"].as_array().unwrap().len(), 2);
+
+        // expects_reply && base_len + newest_len == limit: must NOT trim unrelated pending rows
+        let mut at_reply = json!({
+            "messages": [],
+            "pending": [{"input_id": "other"}, {"input_id": "cur"}],
+            "submission": {"status": "terminal", "outcome": "completed", "input_id": "cur"},
+        });
+        let reply_base = crate::json_len(&at_reply);
+        assert_eq!(
+            bound_recovery_history(&mut at_reply, &[20], reply_base + 20, "cur"),
+            Ok(1)
+        );
+        assert_eq!(at_reply["pending"].as_array().unwrap().len(), 2);
+
+        // Comma accounting: two 20-byte rows need 41 bytes (20 + 1 + 20), so budget 40 keeps 1
+        let mut two_rows = json!({"messages": [], "pending": []});
+        let two_base = crate::json_len(&two_rows);
+        assert_eq!(
+            bound_recovery_history(&mut two_rows, &[20, 20], two_base + 40, "cur"),
+            Ok(1)
+        );
+        assert_eq!(
+            bound_recovery_history(&mut two_rows, &[20, 20], two_base + 41, "cur"),
+            Ok(2)
+        );
+    }
+
+    #[test]
+    fn build_resume_snapshot_enforces_exact_byte_limit_and_propagates_recovery_error() {
+        let chat = crate::chat::Chat::new(hermes_config::GatewayConfig::default());
+        let make_state = || crate::chat::session::ResumeStatus {
+            running: false,
+            last_sequence: 0,
+            generation: 0,
+            pending: Vec::new(),
+        };
+        let instance = json!("inst-1");
+        let probe = ResumeSnapshotArgs {
+            id: "s-1",
+            count: 1,
+            omit: false,
+            row_lens: &[],
+            input: None,
+            instance: Some(&instance),
+            receipt: None,
+        };
+        let (base_snap, _) = chat.build_resume_snapshot(&probe, make_state()).unwrap();
+        let exact_row = crate::chat::canonical::DESKTOP_RESUME_BYTES - crate::json_len(&base_snap);
+
+        let at_limit = ResumeSnapshotArgs {
+            row_lens: &[exact_row],
+            ..probe
+        };
+        assert_eq!(
+            chat.build_resume_snapshot(&at_limit, make_state())
+                .unwrap()
+                .1,
+            1
+        );
+
+        let over_limit = ResumeSnapshotArgs {
+            row_lens: &[exact_row + 1],
+            ..probe
+        };
+        assert_eq!(
+            chat.build_resume_snapshot(&over_limit, make_state()),
+            Err((REFUSED, "saved_chat_too_large".into()))
+        );
+
+        let receipt = json!({"status": "terminal", "outcome": "completed", "input_id": "in-1"});
+        let oversized_recovery = ResumeSnapshotArgs {
+            id: "s-1",
+            count: 1,
+            omit: false,
+            row_lens: &[crate::chat::canonical::DESKTOP_RESUME_BYTES + 1],
+            input: Some("in-1"),
+            instance: Some(&instance),
+            receipt: Some(&receipt),
+        };
+        assert_eq!(
+            chat.build_resume_snapshot(&oversized_recovery, make_state()),
+            Err((REFUSED, "recovery_reply_too_large".into()))
+        );
     }
 }

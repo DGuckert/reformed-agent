@@ -118,3 +118,36 @@ fn opening_a_chat_is_refused_while_defaults_updating_or_turn_submitting() {
     );
     assert!(submitting.chat_request.is_none());
 }
+
+#[test]
+fn branch_reply_rejects_empty_or_self_child_session_id() {
+    let (client, _events) = crate::client::Client::new(|| {});
+    for bad_child in ["", "parent-1"] {
+        let mut app = browsing();
+        let pending = Pending {
+            action: UiAction::BranchChat {
+                id: "parent-1".into(),
+                through: 1,
+                number: 1,
+                digest: "d".into(),
+            },
+            phase: Phase::Action,
+            instance: None,
+            message_query: None,
+            source: SessionLifecycle::Disconnected,
+            last_seq: 0,
+            started: Instant::now(),
+            reply: client.request::<serde_json::Value>("test", serde_json::Value::Null),
+        };
+        let err = app
+            .apply_chat_reply(
+                pending,
+                json!({"branched_session_id": bad_child, "session_instance": "inst-1"}),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "The engine did not confirm the new chat. Check All chats."
+        );
+    }
+}

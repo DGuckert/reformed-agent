@@ -244,15 +244,14 @@ impl Chats {
         let raw_names: std::collections::HashSet<_> = groups.keys().copied().collect();
         for (name, mut ids) in groups.into_iter().filter(|(_, ids)| ids.len() > 1) {
             ids.sort_unstable();
+            let cap = ids.len() + raw_names.len();
             let mut suffix = 0;
             for id in ids {
-                let label = loop {
-                    suffix += 1;
-                    let candidate = format!("{name} ({suffix})");
-                    if !raw_names.contains(candidate.as_str()) {
-                        break candidate;
-                    }
-                };
+                let (next, label) = (suffix + 1..=cap)
+                    .map(|n| (n, format!("{name} ({n})")))
+                    .find(|(_, candidate)| !raw_names.contains(candidate.as_str()))
+                    .expect("bounded suffix search always finds an unused label");
+                suffix = next;
                 self.labels.insert(id.clone(), label);
             }
         }
