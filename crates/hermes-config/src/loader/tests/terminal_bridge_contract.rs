@@ -1,6 +1,6 @@
 use super::*;
 
-fn enter_bridge_fixture(test: &str) -> bool {
+pub(super) fn enter_bridge_fixture(test: &str) -> bool {
     const CHILD: &str = "HERMES_CONFIG_BRIDGE_FIXTURE_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(test) {
         return true;

@@ -1391,26 +1391,37 @@ pub fn load_dotenv() {
     load_dotenv_in(&paths::hermes_home());
 }
 
+// Sanitisation replaces the directory entry, so protect both the parent
+// directory and the file a linked entry would read.
+fn available_dotenv(path: &Path) -> bool {
+    path.exists()
+        && path
+            .parent()
+            .is_some_and(|dir| paths::ensure_outside_attached_home(dir).is_ok())
+        && paths::ensure_outside_attached_home(path).is_ok()
+}
+
 /// [`load_dotenv`] with `home`'s `.env` as the user env file.
 fn load_dotenv_in(home: &Path) {
     let env_file = home.join(".env");
     let project_env = std::env::current_dir().ok().map(|p| p.join(".env"));
 
-    if env_file.exists() {
+    let has_home_env = available_dotenv(&env_file);
+    if has_home_env {
         sanitize_env_file_if_needed(&env_file);
         // User env should override stale shell exports.
         load_dotenv_file(&env_file, true);
     }
 
-    if let Some(project_env) = project_env.filter(|p| p.exists()) {
+    if let Some(project_env) = project_env.filter(|p| available_dotenv(p)) {
         sanitize_env_file_if_needed(&project_env);
         // Project env only fills gaps when user env exists; otherwise it can override.
-        load_dotenv_file(&project_env, !env_file.exists());
+        load_dotenv_file(&project_env, !has_home_env);
     }
 
     if let Some(managed_env) = managed_scope_dir()
         .map(|dir| dir.join(".env"))
-        .filter(|path| path.exists())
+        .filter(|path| available_dotenv(path))
     {
         // Administrator-pinned env always wins over shell/user/project dotenv.
         load_dotenv_file(&managed_env, true);
@@ -1419,7 +1430,7 @@ fn load_dotenv_in(home: &Path) {
 
 /// Switches only the environment Hermes starts with may set: no `.env` file
 /// sets, changes or clears them.
-pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV];
+pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV, paths::ATTACH_HOME_VAR];
 /// Makes plugin discovery load only recorded plugins whose files match.
 pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
 
@@ -1431,7 +1442,11 @@ fn dotenv_assignments(contents: &str) -> impl Iterator<Item = (&str, &str)> {
         .lines()
         .filter_map(dotenv_assignment)
         .filter(|(key, _)| {
-            let startup_only = startup_only_on(key, cfg!(windows));
+            let name = env_name_key_on(key, cfg!(windows));
+            let selects_home = paths::HOME_VARS.contains(&name.as_str())
+                || matches!(name.as_str(), "HOME" | "USERPROFILE");
+            let startup_only = STARTUP_ONLY_ENV.contains(&name.as_str())
+                || (selects_home && paths::attached_hermes_home().is_some());
             if startup_only {
                 tracing::warn!("{key} in a .env file is ignored: only the environment Hermes starts with sets it");
             }

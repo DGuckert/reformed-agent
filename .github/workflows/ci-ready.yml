@@ -356,7 +356,8 @@ jobs:
                 'backends::file::tests::concurrent_patches_on_one_file_all_apply',
                 'backends::file::v4a_apply::tests::',
                 'backends::browser::coverage_gen::browser_environment_cases',
-                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply',
+                'backends::attached_home::tests::sidecars_are_checked_before_an_immutable_open'
               )
             },
             @{
@@ -429,7 +430,6 @@ jobs:
                 'suggestion_store_error_keeps_its_context',
                 'stat_only_lists_untracked_names_without_diffs',
                 'windows_device_ports_and_missing_profile_leaf_are_rejected',
-                'open_readonly_rejects_nonempty_journal_and_encodes_uri_bytes',
                 'an_existing_home_is_refused_unless_asked_and_its_items_left_unchanged',
                 'apply_moves_every_item_privately',
                 'state_db_sessions_match_the_jsonl_import',

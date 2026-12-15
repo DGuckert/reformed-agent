@@ -61,9 +61,26 @@ pub fn attached_hermes_home() -> Option<PathBuf> {
     env_var_path(ATTACH_HOME_VAR)
 }
 
+/// Resolve links and existing ancestors even for a profile yet to be created.
+pub fn ensure_outside_attached_home(path: &Path) -> Result<(), String> {
+    let Some(attached) = attached_hermes_home() else {
+        return Ok(());
+    };
+    let mut budget = crate::file_safety::ReadChainBudget::default();
+    let resolve_error = |_| "Could not verify separation from the attached Hermes home.";
+    let root = budget
+        .local_profile_path(&attached)
+        .map_err(resolve_error)?;
+    let target = budget.local_profile_path(path).map_err(resolve_error)?;
+    if target.starts_with(root) {
+        return Err("Choose an active profile outside the attached Hermes home.".into());
+    }
+    Ok(())
+}
+
 /// The variables that select a home, in precedence order. The last one named
 /// this fork's home before the rename and is still honoured.
-const HOME_VARS: [&str; 3] = [
+pub(crate) const HOME_VARS: [&str; 3] = [
     "HERMES_HOME",
     "REFORMED_AGENT_HOME",
     "HERMES_AGENT_ULTRA_HOME",
@@ -279,13 +296,13 @@ fn expand_env_vars(input: &str) -> String {
     output
 }
 
-/// Rewrite `HERMES_HOME`, `REFORMED_AGENT_HOME` and `HERMES_AGENT_ULTRA_HOME` with `~` and `$VAR`
-/// expanded. Call once at process entry.
+/// Expand `~` and `$VAR` in the active and attached homes at process entry,
+/// before dotenv assignments can change the variables they reference.
 ///
 /// Many callers read these variables directly; without this each would resolve
 /// a literal `~` against the working directory whilst [`hermes_home`] expands it.
 pub fn normalize_hermes_home_env() {
-    for var in HOME_VARS {
+    for var in HOME_VARS.into_iter().chain([ATTACH_HOME_VAR]) {
         let Ok(raw) = std::env::var(var) else {
             continue;
         };

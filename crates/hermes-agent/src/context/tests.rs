@@ -824,6 +824,12 @@ mod tests {
             Some("fixture")
         );
         assert_eq!(read_attached_memory_file(home.path(), "absent.md"), None);
+        assert!(std::process::Command::new("mkfifo")
+            .arg(memories.join("USER.md"))
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(read_attached_memory_file(home.path(), "USER.md"), None);
         std::fs::create_dir(memories.join("directory")).unwrap();
         assert_eq!(read_attached_memory_file(home.path(), "directory"), None);
         let linked_home = sibling.path().join("home");

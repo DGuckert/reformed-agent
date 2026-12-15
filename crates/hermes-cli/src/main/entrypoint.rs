@@ -108,6 +108,12 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             std::env::set_var(hermes_config::paths::ATTACH_HOME_VAR, home);
         }
         hermes_config::normalize_hermes_home_env();
+        if let Err(reason) =
+            hermes_config::paths::ensure_outside_attached_home(&hermes_config::hermes_home())
+        {
+            eprintln!("Error: {reason}");
+            return ExitCode::FAILURE;
+        }
         // The flag's later readers get the folder the environment now names, so a
         // quoted `~/x` is one folder for the configuration and for the state.
         if let (Some(config_dir), Ok(home)) =

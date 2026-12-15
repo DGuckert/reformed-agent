@@ -138,7 +138,7 @@ fn copy_nofollow_state_db(path: &Path) -> Result<tempfile::TempDir, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut src = opts
         .open(path)
@@ -147,8 +147,23 @@ fn copy_nofollow_state_db(path: &Path) -> Result<tempfile::TempDir, String> {
         .ok()
         .filter(|m| m.is_file())
         .ok_or_else(|| "not in the attached home".to_string())?;
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let mut dst = fs::File::create(dir.path().join("state.db")).map_err(|e| e.to_string())?;
+    // Restrict both at creation, before any session data reaches disk.
+    let mut output = fs::OpenOptions::new();
+    output.write(true).create_new(true);
+    #[cfg(unix)]
+    let dir = {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        output.mode(0o600);
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+    };
+    #[cfg(not(unix))]
+    let dir = tempfile::tempdir();
+    let dir = dir.map_err(|e| e.to_string())?;
+    let mut dst = output
+        .open(dir.path().join("state.db"))
+        .map_err(|e| e.to_string())?;
     std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
     Ok(dir)
 }

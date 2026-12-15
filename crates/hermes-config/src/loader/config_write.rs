@@ -533,7 +533,7 @@ pub fn dotenv_values_in(home: &Path) -> std::collections::BTreeMap<String, Strin
     }
     let mut values = std::collections::BTreeMap::new();
     let env_file = home.join(".env");
-    let has_home_env = env_file.exists();
+    let has_home_env = available_dotenv(&env_file);
     if has_home_env {
         sanitize_env_file_if_needed(&env_file);
         read(&env_file, &mut values, false);
@@ -541,14 +541,14 @@ pub fn dotenv_values_in(home: &Path) -> std::collections::BTreeMap<String, Strin
     if let Some(project_env) = std::env::current_dir()
         .ok()
         .map(|p| p.join(".env"))
-        .filter(|p| p.exists())
+        .filter(|p| available_dotenv(p))
     {
         sanitize_env_file_if_needed(&project_env);
         read(&project_env, &mut values, has_home_env);
     }
     if let Some(managed_env) = managed_scope_dir()
         .map(|dir| dir.join(".env"))
-        .filter(|path| path.exists())
+        .filter(|path| available_dotenv(path))
     {
         read(&managed_env, &mut values, false);
     }

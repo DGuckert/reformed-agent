@@ -15,6 +15,62 @@ fn sanitize_env_lines_preserves_unrecognised_lines() {
 }
 
 #[test]
+fn attached_dotenv_is_never_read_or_sanitised() {
+    if !terminal_bridge_contract::enter_bridge_fixture(
+        "loader::tests::attached_dotenv_is_never_read_or_sanitised",
+    ) {
+        return;
+    }
+    let root = std::env::current_dir().unwrap();
+    let attached = root.join("upstream");
+    let active = root.join("active");
+    std::fs::create_dir(&attached).unwrap();
+    std::fs::create_dir(&active).unwrap();
+    std::env::set_var("FIXTURE_ROOT", &attached);
+    std::env::set_var(paths::ATTACH_HOME_VAR, "$FIXTURE_ROOT");
+    std::env::set_var("HERMES_HOME", &active);
+    paths::normalize_hermes_home_env();
+    std::env::set_var(MANAGED_SCOPE_ENV, &attached);
+    std::env::set_current_dir(&attached).unwrap();
+    let raw = "ATTACHED_FIXTURE=abcSECOND_VALUE=xyz\n";
+    let upstream_env = attached.join(".env");
+    std::fs::write(&upstream_env, raw).unwrap();
+    std::fs::write(
+        active.join(".env"),
+        "ACTIVE_FIXTURE=ok\nREFORMED_ATTACH_HERMES_HOME=elsewhere\nHERMES_HOME=elsewhere\nHOME=elsewhere\nFIXTURE_ROOT=elsewhere\n",
+    )
+    .unwrap();
+
+    let values = dotenv_values_in(&active);
+    assert_eq!(values["ACTIVE_FIXTURE"], "ok");
+    assert!(!values.contains_key("ATTACHED_FIXTURE"));
+    assert!(!values.contains_key(paths::ATTACH_HOME_VAR));
+    assert!(!values.contains_key("HERMES_HOME"));
+    assert!(!values.contains_key("HOME"));
+    load_dotenv_in(&active);
+    assert_eq!(std::env::var("ACTIVE_FIXTURE").unwrap(), "ok");
+    assert_eq!(paths::attached_hermes_home(), Some(attached.clone()));
+    assert_eq!(paths::hermes_home(), active);
+    assert!(std::env::var_os("ATTACHED_FIXTURE").is_none());
+    assert_eq!(std::fs::read_to_string(&upstream_env).unwrap(), raw);
+
+    assert!(paths::ensure_outside_attached_home(&active).is_ok());
+    assert!(paths::ensure_outside_attached_home(Path::new(".")).is_err());
+    assert!(paths::ensure_outside_attached_home(&attached.join("profiles/new")).is_err());
+    std::env::set_current_dir(&root).unwrap();
+    std::env::remove_var(MANAGED_SCOPE_ENV);
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&attached, &alias).unwrap();
+        assert!(paths::ensure_outside_attached_home(&alias.join("new")).is_err());
+        std::os::unix::fs::symlink(&upstream_env, root.join(".env")).unwrap();
+        assert!(!dotenv_values_in(&active).contains_key("ATTACHED_FIXTURE"));
+        assert!(root.join(".env").is_symlink());
+    }
+}
+
+#[test]
 fn load_dotenv_file_sanitizes_project_env_before_loading() {
     use tempfile::tempdir;
 

@@ -1096,7 +1096,7 @@ fn read_attached_memory_file(base: &Path, file: &str) -> Option<String> {
     let directory = common.union(OFlags::DIRECTORY);
     let base_fd = openat(CWD, base, directory, Mode::empty()).ok()?;
     let mem_fd = openat(&base_fd, "memories", directory, Mode::empty()).ok()?;
-    let fd = openat(&mem_fd, file, common, Mode::empty()).ok()?;
+    let fd = openat(&mem_fd, file, common | OFlags::NONBLOCK, Mode::empty()).ok()?;
     let mut handle = std::fs::File::from(fd);
     handle.metadata().ok().filter(|m| m.is_file())?;
     let mut raw = String::new();

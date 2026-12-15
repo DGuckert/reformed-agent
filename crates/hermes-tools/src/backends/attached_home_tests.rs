@@ -328,6 +328,36 @@ async fn an_attached_search_that_fails_is_reported() {
 
 #[cfg(unix)]
 #[test]
+fn session_copy_is_private_even_before_schema_validation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let source = home(None, 0);
+    let db = source.path().join("state.db");
+    let copy = copy_nofollow_state_db(&db).unwrap();
+    let copied = copy.path().join("state.db");
+    for path in [copy.path(), copied.as_path()] {
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    assert_eq!(fs::read(&copied).unwrap(), fs::read(db).unwrap());
+    drop(copy);
+    assert!(!copied.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn session_copy_refuses_a_fifo_without_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("state.db");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&db)
+        .status()
+        .unwrap()
+        .success());
+    assert!(copy_nofollow_state_db(&db).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn symlinked_state_db_is_refused() {
     let outside = home(Some(35), 0);
     let attached = tempfile::tempdir().unwrap();
