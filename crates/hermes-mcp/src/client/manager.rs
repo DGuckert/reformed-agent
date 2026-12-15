@@ -704,36 +704,10 @@ impl McpManager {
             "Handling tools/list_changed notification from '{}'",
             server_name
         );
-        let managed = self
-            .clients
-            .get_mut(server_name)
-            .ok_or_else(|| McpError::ServerNotFound(server_name.to_string()))?;
-        let (tools, supports_resources, supports_prompts): (Vec<ToolSchema>, bool, bool) = {
-            let mut client = managed.client.lock().await;
-            let tools = client
-                .list_tools()
-                .await?
-                .into_iter()
-                .filter(|tool| managed.config.allows_tool(&tool.name))
-                .collect();
-            (tools, client.supports_resources(), client.supports_prompts())
-        };
-        let tool_count = tools.len();
-        debug!("Re-discovered {tool_count} tools from server '{server_name}'");
-        deregister_mcp_tools(
-            self.tool_registry.as_ref(),
-            std::mem::take(&mut managed.registered_tools),
-        );
-        managed.cached_tools = tools.clone();
-        managed.registered_tools = register_mcp_tools_in_registry(
-            self.tool_registry.as_ref(),
-            server_name,
-            &managed.config,
-            Arc::clone(&managed.client),
-            &tools,
-            Arc::clone(&managed.available),
-            supports_resources,
-            supports_prompts,
+        let tools = self.discover_tools(server_name).await?;
+        debug!(
+            "Re-discovered {} tools from server '{server_name}'",
+            tools.len()
         );
         Ok(tools)
     }
