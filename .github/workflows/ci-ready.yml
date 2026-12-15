@@ -29,6 +29,8 @@ jobs:
       release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
       desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
       desktop: ${{ steps.classify.outputs.desktop }}
+      macos_desktop_gateway: ${{ steps.classify.outputs.macos_desktop_gateway }}
+      macos_desktop: ${{ steps.classify.outputs.macos_desktop }}
     steps:
       - name: Checkout
         if: github.event_name == 'pull_request'
@@ -48,6 +50,8 @@ jobs:
               echo "release_sensitive=true"
               echo "desktop_gateway=true"
               echo "desktop=true"
+              echo "macos_desktop_gateway=true"
+              echo "macos_desktop=true"
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -67,6 +71,8 @@ jobs:
           release_sensitive=false
           desktop_gateway=false
           desktop=false
+          macos_desktop_gateway=false
+          macos_desktop=false
 
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
@@ -119,6 +125,22 @@ jobs:
                 desktop=true
                 ;;
             esac
+            # Keep scarce macOS runners focused on required checks unless a PR
+            # directly touches desktop/gateway/TUI code or workspace manifests.
+            # Main pushes always fail open via emit_all_true above.
+            case "$f" in
+              Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | \
+              .github/workflows/ci-ready.yml | crates/hermes-desktop-gateway/*)
+                macos_desktop_gateway=true
+                macos_desktop=true
+                ;;
+              ui-tui/*)
+                macos_desktop_gateway=true
+                ;;
+              packaging/desktop/* | crates/reformed-desktop/*)
+                macos_desktop=true
+                ;;
+            esac
           done < "$tmp"
 
           {
@@ -126,6 +148,8 @@ jobs:
             echo "release_sensitive=$release_sensitive"
             echo "desktop_gateway=$desktop_gateway"
             echo "desktop=$desktop"
+            echo "macos_desktop_gateway=$macos_desktop_gateway"
+            echo "macos_desktop=$macos_desktop"
           } >> "$GITHUB_OUTPUT"
 
   # The workspace tests once more under instrumentation, for Codecov.
@@ -668,6 +692,8 @@ jobs:
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
     strategy:
       matrix:
         target:
@@ -716,21 +742,31 @@ jobs:
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
     steps:
+      - name: Docs/metadata fast-pass
+        if: env.RUN_RUST != 'true'
+        run: echo "No Rust changes; fast-passed required macos-build (${{ matrix.target }}) check."
       - name: Checkout
+        if: env.RUN_RUST == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
+        if: env.RUN_RUST == 'true'
         run: |
           rustup toolchain install
           rustup target add ${{ matrix.target }}
       - name: Cache cargo
+        if: env.RUN_RUST == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build hermes
-        if: matrix.target == 'aarch64-apple-darwin'
+        if: env.RUN_RUST == 'true' && matrix.target == 'aarch64-apple-darwin'
         env:
           BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
         run: |
@@ -740,7 +776,7 @@ jobs:
             cargo build --locked --target ${{ matrix.target }} -p hermes-cli
           fi
       - name: Check hermes
-        if: matrix.target == 'x86_64-apple-darwin'
+        if: env.RUN_RUST == 'true' && matrix.target == 'x86_64-apple-darwin'
         run: cargo check --locked --target ${{ matrix.target }} -p hermes-cli
 
   macos-test:
@@ -748,6 +784,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
     steps:
@@ -857,9 +895,12 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop_gateway == 'true')))
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.macos_desktop_gateway == 'true')))
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -897,10 +938,12 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true')))
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.macos_desktop == 'true')))
     runs-on: macos-latest
     timeout-minutes: 45
     env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_HOME: ${{ github.workspace }}/../desktop-home
     steps:
       - name: Checkout
