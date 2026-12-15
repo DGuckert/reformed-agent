@@ -20,7 +20,7 @@ use archive_paths::{
     resolve_declared_external_backup_entry, ArchiveScope, ParsedArchiveMember,
     CLI_BACKUP_HERMES_PREFIX,
 };
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 pub(super) use archive_paths::{safe_relative_archive_path, CLI_BACKUP_EXTERNAL_PREFIX};
 use confined_fs::{
     confined_fs_error_to_agent, ensure_confined_dir, write_confined_file, RestoredFileId,
@@ -314,7 +314,7 @@ fn rebase_on_account_home(paths: Vec<PathBuf>, home_dir: &Path) -> Vec<PathBuf> 
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 pub(super) fn resolve_external_backup_entry(
     file: &Path,
     home_resolved: &Path,

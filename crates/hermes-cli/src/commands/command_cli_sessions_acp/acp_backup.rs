@@ -603,11 +603,13 @@ use backup_external_restore::{
     append_home, collect_memory_provider_external_backup_files, restore_backup_archive,
 };
 #[cfg(test)]
+use backup_external_restore::{restore_archive_entry_target, ExternalRestoreRoots};
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 use backup_external_restore::{
     backup_collect_regular_files, backup_secret_like_file,
     collect_external_backup_files_from_paths, resolve_external_backup_entry,
-    restore_archive_entry_target, restore_backup_archive_with_roots, safe_relative_archive_path,
-    ExternalRestoreRoots, RestoreReport, CLI_BACKUP_EXTERNAL_PREFIX,
+    restore_backup_archive_with_roots, safe_relative_archive_path, RestoreReport,
+    CLI_BACKUP_EXTERNAL_PREFIX,
 };
 
 /// Handle `hermes backup [output]`.
