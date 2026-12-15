@@ -728,6 +728,6 @@ fn parse_openai_like_response(json: &Value, fallback_model: &str) -> Option<LlmR
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "response_parsing_coverage_gen.rs"]
 mod coverage_gen;
