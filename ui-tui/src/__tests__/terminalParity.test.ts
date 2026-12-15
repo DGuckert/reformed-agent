@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { terminalParityHints } from '../lib/terminalParity.js'
 
 describe('terminalParityHints', () => {
+  const vscode = { APPDATA: 'C:/fake-home/AppData/Roaming', TERM_PROGRAM: 'vscode' }
+
   it('warns for Apple Terminal and SSH/tmux sessions', async () => {
     const hints = await terminalParityHints({
       TERM_PROGRAM: 'Apple_Terminal',
@@ -17,7 +19,7 @@ describe('terminalParityHints', () => {
   it('suggests IDE setup only for VS Code-family terminals that still need bindings', async () => {
     const readFile = vi.fn().mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }))
 
-    const hints = await terminalParityHints({ TERM_PROGRAM: 'vscode' } as NodeJS.ProcessEnv, {
+    const hints = await terminalParityHints(vscode, {
       fileOps: { readFile },
       homeDir: '/tmp/fake-home'
     })
@@ -67,7 +69,7 @@ describe('terminalParityHints', () => {
       ])
     )
 
-    const hints = await terminalParityHints({ TERM_PROGRAM: 'vscode' } as NodeJS.ProcessEnv, {
+    const hints = await terminalParityHints(vscode, {
       fileOps: { readFile },
       homeDir: '/tmp/fake-home'
     })

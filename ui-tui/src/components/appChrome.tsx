@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto'
+
 import { Box, type ScrollBoxHandle, Text } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
@@ -18,7 +20,7 @@ import type { Theme } from '../theme.js'
 import type { Msg, Usage } from '../types.js'
 
 const FACE_TICK_MS = 2500
-const HEART_COLORS = ['#ff5fa2', '#ff4d6d']
+const HEART_COLORS = ['error', 'warn', 'accent'] as const
 
 // Keep verb segment width stable so status-bar content to the right doesn't
 // jitter when the ticker rotates between short/long verbs.
@@ -78,8 +80,8 @@ const renderIndicator = (style: IndicatorStyle, tick: number): IndicatorRender =
 function FaceTicker({ color, startedAt }: { color: string; startedAt?: null | number }) {
   const ui = useStore($uiState)
   const style = ui.indicatorStyle
-  const [tick, setTick] = useState(() => Math.floor(Math.random() * 1000))
-  const [verbTick, setVerbTick] = useState(() => Math.floor(Math.random() * VERBS.length))
+  const [tick, setTick] = useState(() => randomInt(1000))
+  const [verbTick, setVerbTick] = useState(() => randomInt(VERBS.length))
   const [now, setNow] = useState(() => Date.now())
 
   // Pre-compute cadence + verb-visibility for the active style so an
@@ -246,7 +248,7 @@ const modelLabel = (model: string, effort?: string, fast?: boolean) =>
 
 export function GoodVibesHeart({ t }: { t: Theme }) {
   const [active, setActive] = useState(true)
-  const [color] = useState(() => (['error', 'warn', 'accent'] as const)[Math.floor(Math.random() * 3)]!)
+  const [color] = useState(() => HEART_COLORS[randomInt(HEART_COLORS.length)]!)
 
   useEffect(() => {
     const id = setTimeout(() => setActive(false), 650)

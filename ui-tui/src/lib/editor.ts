@@ -30,10 +30,10 @@ export const resolveEditor = (
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): string[] => {
-  const explicit = env.VISUAL ?? env.EDITOR
+  const explicit = env.VISUAL?.trim() || env.EDITOR?.trim()
 
-  if (explicit?.trim()) {
-    return explicit.trim().split(/\s+/)
+  if (explicit) {
+    return explicit.split(/\s+/)
   }
 
   if (platform === 'win32') {
@@ -41,7 +41,16 @@ export const resolveEditor = (
   }
 
   const dirs = (env.PATH ?? '').split(delimiter).filter(Boolean)
-  const found = FALLBACKS.flatMap(name => dirs.map(d => join(d, name))).find(isExecutable)
 
-  return [found ?? 'vi']
+  for (const name of FALLBACKS) {
+    for (const dir of dirs) {
+      const candidate = join(dir, name)
+
+      if (isExecutable(candidate)) {
+        return [candidate]
+      }
+    }
+  }
+
+  return ['vi']
 }

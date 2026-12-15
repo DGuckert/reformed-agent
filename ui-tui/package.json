@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "npm run build --prefix packages/hermes-ink && tsx --watch src/entry.tsx",
     "start": "tsx src/entry.tsx",
-    "build": "npm run build --prefix packages/hermes-ink && tsc -p tsconfig.build.json && npm run build:compile && chmod +x dist/entry.js",
+    "build": "npm run build --prefix packages/hermes-ink && tsc -p tsconfig.build.json && npm run build:compile && npm run build:executable",
+    "build:executable": "node -e \"if (process.platform !== 'win32') { const fs = require('node:fs'), file = 'dist/entry.js', mode = fs.statSync(file).mode; fs.chmodSync(file, mode | ((mode & 0o444) >> 2)) }\"",
     "build:compile": "babel dist --out-dir dist --config-file ./babel.compiler.config.cjs --extensions .js --keep-file-extension",
     "type-check": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src/ packages/ --max-warnings 0",

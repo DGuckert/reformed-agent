@@ -3,14 +3,14 @@ import { memo } from 'react'
 
 import type { Theme } from '../theme.js'
 
-import { Md } from './markdown.js'
+import { closesFence, FENCE_RE, Md } from './markdown.js'
 
 // Split at the last blank line outside code or display maths. A later delta
 // cannot change whether an earlier blank line was fenced. Scan each line once.
 export const findStableBoundary = (text: string) => {
   const last = text.lastIndexOf('\n\n')
   let boundary = -1
-  let codeOpen = false
+  let codeFence: string | undefined
   let mathCloser: '$$' | '\\]' | null = null
   let start = 0
 
@@ -18,21 +18,23 @@ export const findStableBoundary = (text: string) => {
     const end = text.indexOf('\n', start)
     const line = text.slice(start, end).trim()
 
-    if (/^(?:`{3,}|~{3,})/.test(line)) {
-      codeOpen = !codeOpen
-    } else if (!codeOpen) {
-      if (mathCloser) {
-        if (line.endsWith(mathCloser)) {
-          mathCloser = null
-        }
-      } else if (line.startsWith('$$') && (line.length < 4 || !line.endsWith('$$'))) {
-        mathCloser = '$$'
-      } else if (line.startsWith('\\[') && !line.endsWith('\\]')) {
-        mathCloser = '\\]'
+    if (codeFence) {
+      if (closesFence(line, codeFence)) {
+        codeFence = undefined
       }
+    } else if (mathCloser) {
+      if (line.endsWith(mathCloser)) {
+        mathCloser = null
+      }
+    } else if (line.startsWith('$$') && (line.length < 4 || !line.endsWith('$$'))) {
+      mathCloser = '$$'
+    } else if (line.startsWith('\\[') && !line.endsWith('\\]')) {
+      mathCloser = '\\]'
+    } else {
+      codeFence = line.match(FENCE_RE)?.[1]
     }
 
-    if (!codeOpen && !mathCloser && text[end + 1] === '\n') {
+    if (!codeFence && !mathCloser && text[end + 1] === '\n') {
       boundary = end + 2
     }
 

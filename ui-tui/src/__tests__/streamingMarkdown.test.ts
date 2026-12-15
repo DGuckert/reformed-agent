@@ -59,6 +59,20 @@ describe('findStableBoundary', () => {
     expect(findStableBoundary(text + '~~~\n\ntail')).toBe(text.length + 5)
   })
 
+  it.each(['~~~', '~~~~ language', '````'])('ignores %s inside a longer tilde fence', line => {
+    const prefix = 'intro\n\n'
+    const text = prefix + '~~~~\n' + line + '\n\nstill code'
+
+    expect(findStableBoundary(text)).toBe(prefix.length)
+    expect(findStableBoundary(text + '\n~~~~~  \n\ntail')).toBe(text.length + 10)
+  })
+
+  it('keeps code markers inside display maths from opening another block', () => {
+    const prefix = '$$\n~~~\n\nx\n$$\n\n'
+
+    expect(findStableBoundary(prefix + 'tail')).toBe(prefix.length)
+  })
+
   it('handles empty input', () => {
     expect(findStableBoundary('')).toBe(-1)
   })

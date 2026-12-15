@@ -56,8 +56,9 @@ const renderMath = (text: string): ReactNode => {
   return out
 }
 
-const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/
+export const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/
 const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/
+export const closesFence = (line: string, marker: string) => line.match(FENCE_CLOSE_RE)?.[1]?.startsWith(marker)
 const HR_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+\s*)?$/
 const SETEXT_RE = /^\s{0,3}(=+|-+)\s*$/
@@ -438,15 +439,12 @@ function MdImpl({ compact, t, text }: MdProps) {
       const fence = line.match(FENCE_RE)
 
       if (fence) {
-        const char = fence[1]![0] as '`' | '~'
-        const len = fence[1]!.length
+        const marker = fence[1]!
         const lang = fence[2]!.trim().toLowerCase()
         const block: string[] = []
 
         for (i++; i < lines.length; i++) {
-          const close = lines[i]!.match(FENCE_CLOSE_RE)?.[1]
-
-          if (close && close[0] === char && close.length >= len) {
+          if (closesFence(lines[i]!, marker)) {
             break
           }
 
