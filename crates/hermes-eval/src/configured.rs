@@ -442,6 +442,6 @@ timeout_secs = 30
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "configured_coverage_gen.rs"]
 mod coverage_gen;

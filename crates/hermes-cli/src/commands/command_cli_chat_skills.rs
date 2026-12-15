@@ -926,7 +926,7 @@ fn package_skill_tarball_into<W: std::io::Write>(
 #[path = "command_cli_chat_skills/search.rs"]
 mod skill_search;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_chat_skills;
 

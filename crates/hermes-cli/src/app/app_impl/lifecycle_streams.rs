@@ -223,6 +223,6 @@ fn should_override_contextlattice_topic(current: Option<&str>, target: &str) -> 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "lifecycle_streams_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_lifecycle_streams;

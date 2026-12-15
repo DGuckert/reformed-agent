@@ -1506,7 +1506,7 @@ impl PlatformAdapter for FeishuAdapter {
 
 include!("feishu/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "feishu_coverage_gen.rs"]
 mod coverage_gen_platforms_feishu;
 

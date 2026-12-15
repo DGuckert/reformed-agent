@@ -795,6 +795,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "inference_quorum_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_inference_quorum;

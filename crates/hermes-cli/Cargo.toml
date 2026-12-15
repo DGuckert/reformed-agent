@@ -73,6 +73,7 @@ pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-windows-x86_64
 pkg-fmt = "zip"
 
 [features]
+coverage-gen = []
 default = ["gateway-adapters-all"]
 legacy-cli = []
 otlp = ["hermes-telemetry/otlp"]
@@ -212,3 +213,6 @@ tracing-subscriber = { workspace = true }
 [[test]]
 name = "cli_mcp_servers"
 harness = false
+
+[lints]
+workspace = true

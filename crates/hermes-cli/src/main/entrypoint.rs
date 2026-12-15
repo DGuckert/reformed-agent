@@ -1146,6 +1146,6 @@ fn run_import_agent_with(
     i32::from(report.failed)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "entrypoint_coverage_gen.rs"]
 mod coverage_gen_main_entrypoint;

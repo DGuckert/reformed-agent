@@ -1390,6 +1390,6 @@ pub fn render_trading_alpha_board(report: &TradingAlphaReport) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "trading_coverage_gen.rs"]
 mod coverage_gen_alpha_runtime_trading;

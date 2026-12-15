@@ -7,6 +7,7 @@ repository = { workspace = true }
 description = "HTTP/WebSocket API server for Hermes Agent"
 
 [features]
+coverage-gen = []
 default = []
 otlp = ["hermes-telemetry/otlp"]
 
@@ -48,3 +49,6 @@ tracing-subscriber = { workspace = true }
 tempfile = "3"
 aws-lc-rs = "1"
 pkcs8 = "0.11"
+
+[lints]
+workspace = true

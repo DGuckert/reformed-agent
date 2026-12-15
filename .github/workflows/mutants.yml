@@ -200,6 +200,20 @@ jobs:
       - name: Mutate the changed lines
         run: |
           set +e
+          # Include synthetic *_coverage_gen.rs test modules during mutation testing so
+          # lines covered only by those modules are not reported as missed mutants.
+          # Respect Cargo's rustflags precedence (CARGO_ENCODED_RUSTFLAGS > RUSTFLAGS >
+          # CARGO_TARGET_<TRIPLE>_RUSTFLAGS) so linker flags set by earlier steps or
+          # runner environment are preserved (the repo has no .cargo/config.toml).
+          if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
+            export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS}"$'\x1f'"--cfg"$'\x1f'"coverage"
+          elif [ -n "${RUSTFLAGS:-}" ]; then
+            export RUSTFLAGS="${RUSTFLAGS} --cfg coverage"
+          elif [ -n "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ]; then
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS} --cfg coverage"
+          else
+            export RUSTFLAGS="--cfg coverage"
+          fi
           timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
             cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool=nextest --cargo-arg=--locked --no-times \
               --shard "${SHARD}" --sharding round-robin --timeout-multiplier 2 \

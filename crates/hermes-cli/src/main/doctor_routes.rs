@@ -1391,6 +1391,6 @@ async fn run_verify_provenance(
 
 include!("doctor_routes/route_health.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "doctor_routes_coverage_gen.rs"]
 mod coverage_gen_main_doctor_routes;
