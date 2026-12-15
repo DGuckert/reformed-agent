@@ -1,0 +1,138 @@
+//! Size bounding for canonical `session.resume` replies so recovery and
+//! saved-chat opens fit within the desktop's single-frame WebSocket limit.
+
+use serde_json::Value;
+
+use super::{RpcError, REFUSED};
+
+/// Exact UTF-8 JSON byte length of `snapshot` (whose `messages` field is `[]`)
+/// once `row_lens` serialized message rows are placed into `messages`.
+pub(super) fn total_frame_bytes(snapshot: &Value, row_lens: &[usize]) -> usize {
+    let payload_bytes: usize = row_lens.iter().sum();
+    let commas = row_lens.len().saturating_sub(1);
+    crate::json_len(snapshot)
+        .saturating_add(payload_bytes)
+        .saturating_add(commas)
+}
+
+fn receipt_expects_saved_reply(snapshot: &Value) -> bool {
+    let sub = &snapshot["submission"];
+    sub["status"] == "terminal" && sub["outcome"] == "completed" && sub.get("error").is_none()
+}
+
+fn trim_unrelated_pending(snapshot: &mut Value, input_id: &str) {
+    if let Some(pending) = snapshot["pending"].as_array_mut() {
+        pending.retain(|row| row["input_id"].as_str() == Some(input_id));
+    }
+}
+
+/// Preserve the current admission and receipt in a recovery reply. Keeps as
+/// many trailing history rows as fit (returning the count to keep) and leaves
+/// `message_count` as the stored total. Drops unrelated `pending` rows if they
+/// would crowd out the metadata or a saved completed reply, and refuses if a
+/// saved completed reply itself cannot fit.
+pub(super) fn bound_recovery_history(
+    snapshot: &mut Value,
+    row_lens: &[usize],
+    limit: usize,
+    input_id: &str,
+) -> Result<usize, RpcError> {
+    if !snapshot["messages"].is_array() {
+        return Err((REFUSED, "invalid_recovery_history".into()));
+    }
+    let expects_reply = receipt_expects_saved_reply(snapshot);
+    let newest_len = row_lens.last().copied().unwrap_or(0);
+    let base_len = crate::json_len(snapshot);
+    if base_len > limit || (expects_reply && base_len.saturating_add(newest_len) > limit) {
+        trim_unrelated_pending(snapshot, input_id);
+    }
+    let mut budget = limit
+        .checked_sub(crate::json_len(snapshot))
+        .ok_or_else(|| (REFUSED, "recovery_metadata_too_large".into()))?;
+    let mut keep = 0usize;
+    for &row_len in row_lens.iter().rev() {
+        let needed = if keep == 0 { row_len } else { row_len + 1 };
+        let Some(left) = budget.checked_sub(needed) else {
+            break;
+        };
+        budget = left;
+        keep += 1;
+    }
+    if keep == 0 && !row_lens.is_empty() && expects_reply {
+        return Err((REFUSED, "recovery_reply_too_large".into()));
+    }
+    Ok(keep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recovery_snapshot_rejects_a_frame_that_cannot_hold_the_metadata() {
+        let mut snapshot = json!({"messages": [], "pending": [{"input_id": "pending"}]});
+        assert_eq!(
+            bound_recovery_history(&mut snapshot, &[], 8, "pending"),
+            Err((REFUSED, "recovery_metadata_too_large".into()))
+        );
+        assert_eq!(
+            bound_recovery_history(&mut json!({}), &[], 1024, "pending"),
+            Err((REFUSED, "invalid_recovery_history".into()))
+        );
+    }
+
+    #[test]
+    fn recovery_rejects_oversized_completed_reply_instead_of_hiding_it() {
+        let big_reply = json!({"role": "assistant", "content": "x".repeat(512)});
+        let row_lens = [crate::json_len(&big_reply)];
+        let mut completed = json!({
+            "messages": [],
+            "pending": [],
+            "submission": {"status": "terminal", "outcome": "completed", "input_id": "s-1"},
+        });
+        assert_eq!(
+            bound_recovery_history(&mut completed, &row_lens, 256, "s-1"),
+            Err((REFUSED, "recovery_reply_too_large".into()))
+        );
+
+        let mut running = json!({
+            "messages": [],
+            "pending": [{"input_id": "s-1", "status": "started"}],
+            "submission": {"status": "pending", "input_id": "s-1"},
+        });
+        assert_eq!(
+            bound_recovery_history(&mut running, &row_lens, 256, "s-1"),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn recovery_trims_unrelated_pending_prompts_so_current_submission_recovers() {
+        let reply = json!({"role": "assistant", "content": "saved answer"});
+        let row_lens = [crate::json_len(&reply)];
+        let mut snapshot = json!({
+            "messages": [],
+            "pending": [
+                {"input_id": "old-unknown", "status": "unknown", "text": "z".repeat(1024)},
+                {"input_id": "current", "status": "started", "text": "hello"},
+            ],
+            "submission": {"status": "terminal", "outcome": "completed", "input_id": "current"},
+        });
+        let keep = bound_recovery_history(&mut snapshot, &row_lens, 512, "current").unwrap();
+        assert_eq!(keep, 1);
+        let pending = snapshot["pending"].as_array().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0]["input_id"], "current");
+        assert!(total_frame_bytes(&snapshot, &row_lens) <= 512);
+    }
+
+    #[test]
+    fn total_frame_bytes_matches_serialized_snapshot_exactly() {
+        let rows = vec![json!({"a": 1}), json!({"b": "two"})];
+        let lens: Vec<usize> = rows.iter().map(crate::json_len).collect();
+        let empty = json!({"messages": [], "message_count": 2});
+        let full = json!({"messages": rows, "message_count": 2});
+        assert_eq!(total_frame_bytes(&empty, &lens), crate::json_len(&full));
+    }
+}

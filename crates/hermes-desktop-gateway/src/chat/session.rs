@@ -515,6 +515,28 @@ impl LiveSession {
         ((running, hub.seq, hub.generation), pending)
     }
 
+    /// Reads resume status and subscribes `id` under one `hub` lock only if
+    /// `build` accepts the status and pending rows. Refused opens therefore
+    /// never deliver events published during sizing, while accepted opens never
+    /// miss events newer than `last_sequence`.
+    pub(super) fn resume_and_subscribe<T, E>(
+        &self,
+        id: u64,
+        outbox: &Outbox,
+        session_id: &str,
+        input_id: Option<&str>,
+        build: impl FnOnce((bool, u64, u64), Vec<Value>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut hub = self.hub();
+        let running = hub.busy && !hub.between_turns;
+        let pending = hub.pending(session_id, running, input_id);
+        let value = build((running, hub.seq, hub.generation), pending)?;
+        if !hub.subscribers.iter().any(|(conn, _)| *conn == id) {
+            hub.subscribers.push((id, outbox.clone()));
+        }
+        Ok(value)
+    }
+
     /// Takes `prompt`: it starts now when the session is idle and `slot` gives a turn slot,
     /// or waits behind the running turn. Its admission, if any, gets its sequence here and
     /// its generation when it starts. `record` writes the prompt, its sequence and, when it

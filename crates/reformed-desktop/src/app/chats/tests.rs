@@ -37,6 +37,24 @@ fn a_request_without_an_engine_connection_says_to_reconnect() {
 }
 
 #[test]
+fn an_oversized_saved_chat_has_a_specific_message() {
+    let mut app = browsing();
+    let action = UiAction::OpenChat("other".into());
+    let error = |message: &str| crate::client::Error::Rpc {
+        code: 4001,
+        message: message.into(),
+    };
+    assert_eq!(
+        app.chat_reply_error(&action, error("saved_chat_too_large")),
+        "This saved chat is too large to open here."
+    );
+    assert_eq!(
+        app.chat_reply_error(&action, error("invalid_params")),
+        "Could not load the chat. Refresh and try again."
+    );
+}
+
+#[test]
 fn advancing_pending_refreshes_start_and_new_chat_clears_retry_key() {
     let (client, _events) = crate::client::Client::new(|| {});
     let rx1 = client.request::<serde_json::Value>("test", serde_json::Value::Null);

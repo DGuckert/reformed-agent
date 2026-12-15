@@ -382,12 +382,17 @@ impl Bridge {
         last_seq: u64,
         target: &crate::chat::SavedChat,
     ) -> Result<(), &'static str> {
-        let effect = self
-            .state
-            .lock()
-            .unwrap()
-            .chat
-            .open_chat(source, last_seq, target)?;
+        let effect = {
+            let mut state = self.state.lock().unwrap();
+            // Only showing the current reply or an explicit submission can
+            // acknowledge its recovery record. The chat picker does neither.
+            if state.record.is_some() {
+                return Err(
+                    "Return to the current chat to review its last turn before opening another.",
+                );
+            }
+            state.chat.open_chat(source, last_seq, target)?
+        };
         self.dispatcher.dispatch(effect);
         Ok(())
     }

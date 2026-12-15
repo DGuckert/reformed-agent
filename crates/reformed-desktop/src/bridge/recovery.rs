@@ -12,6 +12,8 @@ use crate::chat::{ChatState, Role, SubmitState};
 use crate::client::Client;
 
 #[cfg(test)]
+mod open_chat_tests;
+#[cfg(test)]
 mod tests;
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]

@@ -194,36 +194,44 @@ impl DesktopApp {
         let request = self.chat_request.take().expect("polled a request");
         self.state.chats.busy = false;
         let result = result
-            .map_err(|error| match error {
-                crate::client::Error::Rpc { code: 4091, .. } => {
-                    self.state.chats.editing = None;
-                    "That project changed in another window. Refresh before trying again."
-                }
-                crate::client::Error::Rpc { code: 4090, .. } => {
-                    if let UiAction::BranchChat { id, .. } = &request.action {
-                        self.state.chats.retries.remove(id);
-                    }
-                    "That saved chat changed. Refresh and choose it again."
-                }
-                crate::client::Error::Rpc { code: 4009, .. } => {
-                    "Wait for the current turn to finish."
-                }
-                crate::client::Error::Rpc { code: -32601, .. } => {
-                    "This engine does not support that chat action."
-                }
-                _ if matches!(request.action, UiAction::BranchChat { .. }) => {
-                    "Could not confirm the branch. Retry the same reply or check All chats."
-                }
-                _ if matches!(request.action, UiAction::SetProject { .. }) => {
-                    "The project change was not confirmed. Retry or cancel and refresh."
-                }
-                _ if matches!(request.action, UiAction::OrganizeChat { .. }) => {
-                    "The change was not confirmed. Refresh to check the saved chat."
-                }
-                _ => "Could not load the chat. Refresh and try again.",
-            })
+            .map_err(|error| self.chat_reply_error(&request.action, error))
             .and_then(|value| self.apply_chat_reply(request, value));
         self.state.chats.error = result.err();
+    }
+
+    fn chat_reply_error(&mut self, action: &UiAction, error: crate::client::Error) -> &'static str {
+        use crate::client::Error::Rpc;
+        match (action, error) {
+            (_, Rpc { code: 4091, .. }) => {
+                self.state.chats.editing = None;
+                "That project changed in another window. Refresh before trying again."
+            }
+            (action, Rpc { code: 4090, .. }) => {
+                if let UiAction::BranchChat { id, .. } = action {
+                    self.state.chats.retries.remove(id);
+                }
+                "That saved chat changed. Refresh and choose it again."
+            }
+            (_, Rpc { code: 4009, .. }) => "Wait for the current turn to finish.",
+            (
+                _,
+                Rpc {
+                    code: 4001,
+                    message,
+                },
+            ) if message == "saved_chat_too_large" => "This saved chat is too large to open here.",
+            (_, Rpc { code: -32601, .. }) => "This engine does not support that chat action.",
+            (UiAction::BranchChat { .. }, _) => {
+                "Could not confirm the branch. Retry the same reply or check All chats."
+            }
+            (UiAction::SetProject { .. }, _) => {
+                "The project change was not confirmed. Retry or cancel and refresh."
+            }
+            (UiAction::OrganizeChat { .. }, _) => {
+                "The change was not confirmed. Refresh to check the saved chat."
+            }
+            _ => "Could not load the chat. Refresh and try again.",
+        }
     }
 
     fn apply_chat_reply(&mut self, mut request: Pending, value: Value) -> Result<(), &'static str> {
