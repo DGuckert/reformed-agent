@@ -151,6 +151,7 @@ fn display_url_and_terminal_text_validation_reject_untrusted_inputs() {
     .is_err());
 
     assert!(validate_terminal_text("ABCD-1234", "user_code", 16).is_ok());
+    assert!(validate_terminal_text("0123456789abcdef", "user_code", 16).is_ok());
     for bad in [
         "",
         "AB CD",
@@ -164,6 +165,49 @@ fn display_url_and_terminal_text_validation_reject_untrusted_inputs() {
             "accepted {bad:?}"
         );
     }
+
+    // Direct boundary assertions for localhost pinning, IPv6 suffix/embedded addresses,
+    // control/DEL bytes, and leading-dot allowlist matching.
+    assert_eq!(
+        validate_http_url("https://api.example.com", false)
+            .unwrap()
+            .pinned_localhost_port(),
+        None
+    );
+    assert_eq!(
+        validate_http_url("http://localhost:8080", false)
+            .unwrap()
+            .pinned_localhost_port(),
+        Some(8080)
+    );
+    assert_eq!(
+        validate_http_url("http://127.0.0.1:8080", false)
+            .unwrap()
+            .pinned_localhost_port(),
+        None
+    );
+    assert_eq!(
+        validate_http_url("http://[::1]extra", false).unwrap_err(),
+        AuthHttpError::InvalidUrl("unexpected suffix after IPv6")
+    );
+    assert_eq!(
+        validate_http_url("https://example.com/\x7f", false).unwrap_err(),
+        AuthHttpError::InvalidUrl("whitespace or control character")
+    );
+    assert_eq!(
+        validate_https_host("example.com\x7f").unwrap_err(),
+        AuthHttpError::InvalidHost("malformed host")
+    );
+    assert_eq!(
+        validate_http_url("http://[::ffff:7f00:1]/", false).unwrap_err(),
+        AuthHttpError::InvalidUrl("disallowed IPv6 address")
+    );
+    assert_eq!(
+        validate_http_url("https://[::ffff:0:0]/", false).unwrap_err(),
+        AuthHttpError::InvalidUrl("disallowed IPv6 address")
+    );
+    assert!(!host_matches_allowlist(".github.com", &[".github.com"]));
+    assert!(host_matches_allowlist("a.github.com", &[".github.com"]));
 }
 
 #[tokio::test]

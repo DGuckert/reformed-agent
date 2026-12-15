@@ -466,27 +466,8 @@ async fn device_code_endpoint_blocks_308_redirect_and_non_2xx_without_body_leak(
 
 async fn drain_http_post(sock: &mut tokio::net::TcpStream) {
     use tokio::io::AsyncReadExt;
-    let (mut req, mut buf) = (Vec::new(), [0u8; 64]);
-    loop {
-        let n = sock.read(&mut buf).await.unwrap();
-        req.extend_from_slice(&buf[..n]);
-        let done = req
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .is_some_and(|p| {
-                let hdr = String::from_utf8_lossy(&req[..p + 4]);
-                let cl = hdr
-                    .lines()
-                    .filter_map(|l| l.split_once(':'))
-                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
-                    .unwrap_or(0);
-                req.len() >= p + 4 + cl
-            });
-        if n == 0 || done {
-            break;
-        }
-    }
+    let mut buf = [0u8; 4096];
+    let _ = sock.read(&mut buf).await;
 }
 
 #[tokio::test]
