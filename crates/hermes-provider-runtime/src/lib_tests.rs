@@ -157,7 +157,7 @@ mod tests {
                     .insert_header("content-type", "text/event-stream")
                     .set_body_string(codex_sse_response_body("resolver-oauth-ok", "gpt-5.5")),
             )
-            .expect(1)
+            .expect(0)
             .mount(&server)
             .await;
 
@@ -170,7 +170,7 @@ mod tests {
             },
         );
         let token = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ1c2VyLXh5eiIsImV4cCI6OTk5OTk5OTk5OSwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfYWNjb3VudF9pZCI6ImFjY3Qtb3BlbmFpLXByby1yZXNvbHZlciIsImNoYXRncHRfcGxhbl90eXBlIjoicGx1cyJ9fQ.sig";
-        let provider = {
+        let (provider, default_diag) = {
             let _guard = env_test_lock();
             let _env = EnvSnapshot::capture(&[
                 "HERMES_OPENAI_API_KEY",
@@ -184,20 +184,25 @@ mod tests {
             ] {
                 std::env::remove_var(key);
             }
-            build_provider_with_auth_resolver(
-                &config,
+            let resolver = |provider: &str| {
+                if provider == "openai" {
+                    Some(token.to_string())
+                } else {
+                    None
+                }
+            };
+            let diag = provider_runtime_diagnostic_with_auth_resolver(
+                &GatewayConfig::default(),
                 "openai:gpt-5.5",
-                Some(&|provider| {
-                    if provider == "openai" {
-                        Some(token.to_string())
-                    } else {
-                        None
-                    }
-                }),
-            )
+                Some(&resolver),
+            );
+            let prov = build_provider_with_auth_resolver(&config, "openai:gpt-5.5", Some(&resolver));
+            (prov, diag)
         };
 
-        let response = provider
+        assert!(default_diag.api_key_present);
+        assert_eq!(default_diag.runtime_provider, "openai");
+        let err = provider
             .chat_completion(
                 &[hermes_core::Message::user("hello")],
                 &[],
@@ -207,11 +212,10 @@ mod tests {
                 None,
             )
             .await
-            .expect("OpenAI OAuth resolver token should use Responses API");
-
-        assert_eq!(
-            response.message.content.as_deref(),
-            Some("resolver-oauth-ok")
+            .expect_err("OAuth store token must refuse custom non-official base_url");
+        assert!(
+            matches!(err, hermes_agent::AgentError::AuthFailed(_)),
+            "expected AuthFailed for non-official OAuth endpoint, got {err:?}"
         );
         server.verify().await;
     }
