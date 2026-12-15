@@ -258,6 +258,12 @@ fn test_hardline_disk_and_fork_bomb_variants() {
         ":(){ :|:>/dev/null & };:",
         ":(){ :|:</dev/null & };:",
         "echo \"$\\\n(:(){ :|:& };:)\"",
+        "# comment \\\n:(){ :|:& };:",
+        "echo \"it's\"; :\\\n(){ :|:& };:",
+        "echo \\'; :\\\n(){ :|:& };:",
+        ":(){ :\"\"|:'' & };:",
+        "echo ` # c` ; :(){ :|:& };:",
+        "cat >(:(){ :|:& };:)",
     ];
     for command in blocked {
         assert_eq!(
@@ -464,7 +470,6 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
     );
     assert!(is_disk_format_command(r"C:\Windows\System32\format.com D:"));
     assert_eq!(strip_quoted("echo a\\\rb"), "echo a\\\rb");
-    assert_eq!(strip_quoted("echo a\\\\\nb"), "echo a\\\\\nb");
     assert_eq!(
         check_approval(": ( ) { echo : | :helper; }; echo ok"),
         ApprovalDecision::Approved
@@ -473,4 +478,16 @@ fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_
         check_approval(r#": ( ) { :"helper" | :"helper"; }; echo ok"#),
         ApprovalDecision::Approved
     );
+    assert!(!is_fork_bomb(": ( ) { :>(cat) | :<(cat); }; echo ok"));
+    assert_ne!(
+        check_approval(": ( ) { :>(cat) | :<(cat); }; echo ok"),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(
+        check_approval(": ()\n{ :|:& };:"),
+        ApprovalDecision::Denied
+    );
+    assert!(!is_fork_bomb(
+        "echo \"a\\\nb\" \"\\x\" \"`echo ok`\" \"$(echo (ok))\" a\\\rb"
+    ));
 }

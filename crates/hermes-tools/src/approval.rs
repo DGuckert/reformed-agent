@@ -969,13 +969,13 @@ fn strip_quoted_into(
             }
             '\'' => {
                 let _ = chars.by_ref().find(|&inner| inner == '\'');
-                out.push('_');
+                out.push(' ');
                 at_word_start = false;
             }
             '"' => {
-                out.push('_');
+                out.push(' ');
                 scan_double_quoted(chars, out);
-                out.push('_');
+                out.push(' ');
                 at_word_start = false;
             }
             '(' if paren_depth > 0 => {
@@ -1000,58 +1000,17 @@ fn strip_quoted_into(
     }
 }
 
-fn strip_line_continuations(command: &str) -> String {
-    let mut out = String::with_capacity(command.len());
-    let mut chars = command.chars().peekable();
-    let mut in_single = false;
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            out.push(ch);
-            continue;
-        }
-        if ch == '\'' {
-            in_single = true;
-            out.push(ch);
-        } else if ch == '\\' {
-            match chars.peek().copied() {
-                Some('\\') => {
-                    chars.next();
-                    out.push('\\');
-                    out.push('\\');
-                }
-                Some('\n') => {
-                    chars.next();
-                }
-                Some('\r') => {
-                    chars.next();
-                    if chars.peek() == Some(&'\n') {
-                        chars.next();
-                    } else {
-                        out.push('\\');
-                        out.push('\r');
-                    }
-                }
-                _ => out.push('\\'),
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 fn strip_quoted(command: &str) -> String {
-    let joined = strip_line_continuations(command);
-    let mut unquoted = String::with_capacity(joined.len());
-    strip_quoted_into(&mut joined.chars().peekable(), &mut unquoted, None);
+    let mut unquoted = String::with_capacity(command.len());
+    strip_quoted_into(&mut command.chars().peekable(), &mut unquoted, None);
     unquoted
 }
 
+#[path = "approval/fork_bomb.rs"]
+mod fork_bomb;
+
 fn is_fork_bomb(command: &str) -> bool {
-    FORK_BOMB_PATTERN.is_match(&strip_quoted(command))
+    fork_bomb::is_fork_bomb(command)
 }
 
 fn is_disk_format_target(arg: &str) -> bool {
