@@ -18,6 +18,8 @@ use jiff::{SignedDuration, Timestamp};
 
 mod request_usage;
 pub use request_usage::{RequestUsageRecord, SessionUsageSummary};
+mod transcript_paging;
+pub use transcript_paging::{BackwardTranscriptPage, TranscriptMessageRow};
 
 // ---------------------------------------------------------------------------
 // SessionPersistence
