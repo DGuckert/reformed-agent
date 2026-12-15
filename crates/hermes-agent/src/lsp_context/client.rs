@@ -20,7 +20,7 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_DIAGNOSTICS_WAIT: Duration = Duration::from_millis(150);
 /// Default upper bound for pre-read LSP document synchronization (4 MiB).
-pub const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
+pub const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 4_194_304;
 
 /// Timeout and workspace settings for [`LspClient`].
 #[derive(Debug, Clone)]

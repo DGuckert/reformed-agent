@@ -1,3 +1,6 @@
+#[path = "mutant_tests.rs"]
+mod mutant_tests;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};

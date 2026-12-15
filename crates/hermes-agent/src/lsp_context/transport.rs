@@ -105,9 +105,9 @@ fn validate_argv(argv: &[String]) -> Result<(), LspError> {
 
 /// Owned child LSP process with bounded stderr capture and kill-on-drop cleanup.
 pub(super) struct SpawnedChild {
-    child: Mutex<Option<Child>>,
+    pub(super) child: Mutex<Option<Child>>,
     stderr_task: Mutex<Option<JoinHandle<()>>>,
-    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    pub(super) stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 pub(super) fn require_pipe<T>(pipe: Option<T>, name: &str) -> Result<T, LspError> {
@@ -480,7 +480,7 @@ fn dispatch_inbound(
     }
 }
 
-fn reply_for_server_request(id: Value, method: &str) -> Value {
+pub(super) fn reply_for_server_request(id: Value, method: &str) -> Value {
     match method {
         "workspace/configuration" => make_response_ok(id, json!([{}])),
         "client/registerCapability"

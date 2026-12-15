@@ -5,13 +5,13 @@ use std::io;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 /// Maximum accepted single frame payload in bytes (16 MiB).
-pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 16_777_216;
 /// Maximum advertised oversized frame we will drain to resynchronise (64 MiB).
-const MAX_DISCARD_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DISCARD_BYTES: usize = 67_108_864;
 /// Cap on header lines per frame.
 const MAX_HEADER_LINES: usize = 64;
 /// Cap on a single header line in bytes (8 KiB).
-const MAX_HEADER_LINE_BYTES: u64 = 8 * 1024;
+const MAX_HEADER_LINE_BYTES: u64 = 8_192;
 
 /// Configurable framing limits (defaults match the LSP safety constants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

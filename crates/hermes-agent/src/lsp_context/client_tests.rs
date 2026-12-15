@@ -220,6 +220,13 @@ fn make_tool_call(id: &str, name: &str, arguments: String) -> ToolCall {
     }
 }
 
+async fn await_server(handle: tokio::task::JoinHandle<()>) {
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("server exit timeout")
+        .expect("server stopped");
+}
+
 async fn run_tool_json(tool: &LspTool, args: Value) -> Value {
     serde_json::from_str(&tool.execute(args).await.expect("tool ok")).unwrap()
 }
@@ -286,7 +293,7 @@ async fn lsp_tool_executes_all_four_actions_with_confinement() {
     client.shutdown().await.expect("shutdown");
     client.shutdown().await.expect("idempotent shutdown");
     assert!(opts.saw_shutdown.load(Ordering::SeqCst));
-    server.await.expect("server exited cleanly");
+    await_server(server).await;
 }
 
 #[tokio::test]
@@ -347,7 +354,7 @@ async fn lsp_tool_rejects_invalid_args_and_handles_timeouts_and_remote_errors() 
         inflight.await.unwrap(),
         Err(LspError::Transport(_))
     ));
-    server.await.expect("server stopped");
+    await_server(server).await;
 }
 
 #[tokio::test]
@@ -437,7 +444,7 @@ async fn lsp_client_enforces_size_limit_frame_errors_and_child_shutdown() {
         Err(LspError::Transport(_))
     ));
     capped.shutdown().await.expect("shutdown capped");
-    srv.await.expect("srv stop");
+    await_server(srv).await;
 
     let (c_io, mut s_io) = tokio::io::duplex(4096);
     let (c_r, c_w) = tokio::io::split(c_io);
@@ -484,5 +491,5 @@ async fn lsp_client_enforces_size_limit_frame_errors_and_child_shutdown() {
     .expect("init with child");
     assert!(client_with_child.stderr_lines().is_empty());
     client_with_child.shutdown().await.expect("shutdown child");
-    srv2.await.expect("srv2 stop");
+    await_server(srv2).await;
 }

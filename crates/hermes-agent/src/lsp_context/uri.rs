@@ -25,7 +25,7 @@ pub(super) fn encode_file_uri(path: &Path, is_dir: bool) -> Result<String, LspEr
     })
 }
 
-fn has_uri_scheme(raw: &str) -> bool {
+pub(super) fn has_uri_scheme(raw: &str) -> bool {
     raw.contains("://")
         || raw.split_once(':').is_some_and(|(scheme, _)| {
             scheme.len() > 1
@@ -36,14 +36,13 @@ fn has_uri_scheme(raw: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn is_link_metadata(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-}
+#[path = "uri_windows.rs"]
+mod uri_windows;
+#[cfg(windows)]
+pub(super) use uri_windows::is_link_metadata;
 
 #[cfg(not(windows))]
-fn is_link_metadata(meta: &fs::Metadata) -> bool {
+pub(super) fn is_link_metadata(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
