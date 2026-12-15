@@ -144,6 +144,15 @@ impl Fixture {
             .collect()
     }
 
+    /// Recorded environment variable names, ignoring instrumentation variables the
+    /// LLVM coverage runtime injects inside the fake Rust test binary at startup.
+    fn recorded_env(&self, dir: &Path, what: &str) -> Vec<String> {
+        self.recorded(dir, what)
+            .into_iter()
+            .filter(|name| !name.starts_with("__LLVM_") && !name.starts_with("LLVM_PROFILE_"))
+            .collect()
+    }
+
     fn engine_ran(&self) -> bool {
         self.runtime_dir.join("whisper-cli-args.txt").exists()
     }
@@ -194,7 +203,10 @@ async fn the_pinned_engine_gets_upstreams_arguments_and_no_environment() {
         ]
     );
     // Only what the host passes reaches the engine: none of this process's variables.
-    assert_eq!(f.recorded(&f.runtime_dir, "whisper-cli-env.txt"), ["PATH"]);
+    assert_eq!(
+        f.recorded_env(&f.runtime_dir, "whisper-cli-env.txt"),
+        ["PATH"]
+    );
 }
 
 #[tokio::test]
@@ -377,7 +389,7 @@ async fn other_audio_is_converted_by_ffmpeg_first() {
         ]
     );
     assert!(ffmpeg[14].ends_with("input.wav"));
-    assert_eq!(f.recorded(&f.bin_dir, "ffmpeg-env.txt"), ["PATH"]);
+    assert_eq!(f.recorded_env(&f.bin_dir, "ffmpeg-env.txt"), ["PATH"]);
     let args = f.recorded(&f.runtime_dir, "whisper-cli-args.txt");
     assert_eq!(args[3], ffmpeg[14]);
 
