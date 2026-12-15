@@ -15,7 +15,8 @@ use super::protocol::{
     RpcMessage,
 };
 use super::tool::{build_lsp_context_note_with_client, format_lsp_diagnostics_section, LspTool};
-use super::transport::LspCommandSpec;
+use super::transport::{LspCommandSpec, RpcTransport, SpawnedChild};
+use super::uri::WorkspaceUriPolicy;
 use super::LspContextConfig;
 
 #[derive(Clone, Default)]
@@ -46,14 +47,10 @@ where
     tokio::spawn(async move {
         let mut frames = FrameReader::new(reader);
         while let Ok(Frame::Body(body)) = frames.read_frame().await {
-            let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
-                continue;
-            };
+            let msg: Value = serde_json::from_slice(&body).expect("mock json");
             match classify(&msg) {
                 RpcMessage::Request { id, method, params } => {
-                    if !handle_mock_request(&mut writer, id, &method, &params, &opts).await {
-                        break;
-                    }
+                    handle_mock_request(&mut writer, id, &method, &params, &opts).await;
                 }
                 RpcMessage::Notification { method, params } => {
                     handle_mock_notification(&mut writer, &method, &params, &opts).await;
@@ -61,13 +58,31 @@ where
                         break;
                     }
                 }
-                RpcMessage::Response { .. } => {
+                _ => {
                     opts.server_req_replied.fetch_add(1, Ordering::SeqCst);
                 }
-                RpcMessage::Invalid => {}
             }
         }
     })
+}
+
+async fn handle_mock_init<W: AsyncWrite + Unpin>(writer: &mut W, id: Value, opts: &MockServerOpts) {
+    let caps = if opts.pull_diagnostics {
+        json!({"diagnosticProvider": {"interFileDependencies": false}})
+    } else {
+        json!({})
+    };
+    let _ = tokio::io::AsyncWriteExt::write_all(writer, b"BadHeader\r\n\r\n").await;
+    let _ = write_frame(writer, b"not-json").await;
+    send_json(writer, &json!({"jsonrpc": "2.0"})).await;
+    for (req_id, meth) in [
+        (100, "workspace/configuration"),
+        (101, "client/registerCapability"),
+        (102, "custom/unknown"),
+    ] {
+        send_json(writer, &make_request(req_id, meth, json!({}))).await;
+    }
+    send_json(writer, &make_response_ok(id, json!({"capabilities": caps}))).await;
 }
 
 async fn handle_mock_request<W: AsyncWrite + Unpin>(
@@ -76,44 +91,21 @@ async fn handle_mock_request<W: AsyncWrite + Unpin>(
     method: &str,
     params: &Value,
     opts: &MockServerOpts,
-) -> bool {
+) {
     let uri = params
         .pointer("/textDocument/uri")
         .and_then(Value::as_str)
         .unwrap_or("file:///unknown");
     match method {
-        "initialize" => {
-            let caps = if opts.pull_diagnostics {
-                json!({"diagnosticProvider": {"interFileDependencies": false}})
-            } else {
-                json!({})
-            };
-            // Also exercise malformed-frame resilience + server-initiated requests.
-            let _ = tokio::io::AsyncWriteExt::write_all(writer, b"BadHeader\r\n\r\n").await;
-            send_json(
-                writer,
-                &make_request(100, "workspace/configuration", json!({})),
-            )
-            .await;
-            send_json(
-                writer,
-                &make_request(101, "client/registerCapability", json!({})),
-            )
-            .await;
-            send_json(writer, &make_request(102, "custom/unknown", json!({}))).await;
-            send_json(writer, &make_response_ok(id, json!({"capabilities": caps}))).await;
-        }
+        "initialize" => handle_mock_init(writer, id, opts).await,
         "textDocument/diagnostic" => {
+            let item = json!({
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}},
+                "severity": 2, "message": "pull warning"
+            });
             send_json(
                 writer,
-                &make_response_ok(
-                    id,
-                    json!({"kind": "full", "items": [{
-                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}},
-                        "severity": 2,
-                        "message": "pull warning"
-                    }]}),
-                ),
+                &make_response_ok(id, json!({"kind": "full", "items": [item]})),
             )
             .await;
         }
@@ -130,42 +122,26 @@ async fn handle_mock_request<W: AsyncWrite + Unpin>(
             }
             send_json(writer, &make_response_ok(id, Value::Array(locs))).await;
         }
-        "textDocument/references" => {
-            if opts.error_references {
-                send_json(writer, &make_response_err(id, -32603, "ref failure")).await;
-            } else {
-                send_json(
-                    writer,
-                    &make_response_ok(
-                        id,
-                        json!([{
-                            "uri": uri,
-                            "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 6}}
-                        }]),
-                    ),
-                )
-                .await;
-            }
+        "textDocument/references" if opts.error_references => {
+            send_json(writer, &make_response_err(id, -32603, "ref failure")).await;
         }
-        "textDocument/hover" => {
-            if !opts.stall_hover {
-                send_json(
-                    writer,
-                    &make_response_ok(
-                        id,
-                        json!({"contents": {"kind": "markdown", "value": "fn target() -> i32"}}),
-                    ),
-                )
-                .await;
-            }
+        "textDocument/references" => {
+            let item = json!({
+                "uri": uri,
+                "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 6}}
+            });
+            send_json(writer, &make_response_ok(id, json!([item]))).await;
+        }
+        "textDocument/hover" if !opts.stall_hover => {
+            let body = json!({"contents": {"kind": "markdown", "value": "fn target() -> i32"}});
+            send_json(writer, &make_response_ok(id, body)).await;
         }
         "shutdown" => {
             opts.saw_shutdown.store(true, Ordering::SeqCst);
             send_json(writer, &make_response_ok(id, Value::Null)).await;
         }
-        _ => send_json(writer, &make_response_err(id, -32601, "unknown")).await,
+        _ => {}
     }
-    true
 }
 
 async fn handle_mock_notification<W: AsyncWrite + Unpin>(
@@ -195,8 +171,7 @@ async fn handle_mock_notification<W: AsyncWrite + Unpin>(
                             "uri": uri,
                             "diagnostics": [{
                                 "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
-                                "severity": 1,
-                                "message": msg
+                                "severity": 1, "message": msg
                             }]
                         }),
                     ),
@@ -209,26 +184,48 @@ async fn handle_mock_notification<W: AsyncWrite + Unpin>(
     }
 }
 
-async fn connect_mock(
-    workspace: &std::path::Path,
+async fn connect_mock_with_cfg(
+    cfg: LspClientConfig,
     opts: MockServerOpts,
 ) -> (Arc<LspClient>, tokio::task::JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let (client_r, client_w) = tokio::io::split(client_io);
     let (server_r, server_w) = tokio::io::split(server_io);
     let server = spawn_mock_lsp(server_r, server_w, opts);
-    let mut cfg = LspClientConfig::new(workspace);
-    cfg.request_timeout = Duration::from_millis(250);
-    cfg.shutdown_timeout = Duration::from_millis(250);
-    cfg.diagnostics_wait = Duration::from_millis(250);
     let client = LspClient::connect_io(client_r, client_w, cfg)
         .await
         .expect("connect mock lsp");
     (Arc::new(client), server)
 }
 
+async fn connect_mock(
+    workspace: &std::path::Path,
+    opts: MockServerOpts,
+) -> (Arc<LspClient>, tokio::task::JoinHandle<()>) {
+    let mut cfg = LspClientConfig::new(workspace);
+    cfg.request_timeout = Duration::from_millis(250);
+    cfg.shutdown_timeout = Duration::from_millis(250);
+    cfg.diagnostics_wait = Duration::from_millis(250);
+    connect_mock_with_cfg(cfg, opts).await
+}
+
+fn make_tool_call(id: &str, name: &str, arguments: String) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        function: FunctionCall {
+            name: name.into(),
+            arguments,
+        },
+        extra_content: None,
+    }
+}
+
+async fn run_tool_json(tool: &LspTool, args: Value) -> Value {
+    serde_json::from_str(&tool.execute(args).await.expect("tool ok")).unwrap()
+}
+
 #[tokio::test]
-async fn lsp_client_and_tool_execute_all_four_actions_with_confinement() {
+async fn lsp_tool_executes_all_four_actions_with_confinement() {
     let outer = tempfile::tempdir().expect("outer");
     let ws = outer.path().join("repo");
     std::fs::create_dir_all(&ws).expect("ws");
@@ -242,83 +239,47 @@ async fn lsp_client_and_tool_execute_all_four_actions_with_confinement() {
         ..Default::default()
     };
     let (client, server) = connect_mock(&ws, opts.clone()).await;
-
-    // Diagnostics (push), definition (filters out external URI!), references, hover via LspTool.
     let tool = LspTool::new(Arc::clone(&client));
     assert_eq!(tool.schema().name, "lsp");
 
-    let diag_out: Value = serde_json::from_str(
-        &tool
-            .execute(json!({"action": "diagnostics", "path": "main.rs"}))
-            .await
-            .expect("diagnostics"),
-    )
-    .unwrap();
-    assert_eq!(diag_out["count"], 1);
-    assert_eq!(diag_out["diagnostics"][0]["message"], "unused helper");
-    // Second call hits cached diagnostics without re-opening.
+    let diag = run_tool_json(&tool, json!({"action": "diagnostics", "path": "main.rs"})).await;
+    assert_eq!(diag["diagnostics"][0]["message"], "unused helper");
     assert_eq!(client.diagnostics("main.rs").await.unwrap().len(), 1);
 
-    // Disk edit triggers didChange and refreshes diagnostics.
     std::fs::write(&file, "BROKEN fn target(\n").expect("edit");
-    let updated = client.diagnostics("main.rs").await.unwrap();
-    assert_eq!(updated[0].message, "syntax error");
-    client
-        .notify_change("main.rs", "fn target() -> i32 { 2 }\n")
-        .await
-        .unwrap();
-    client
-        .notify_change("main.rs", "fn target() -> i32 { 2 }\n")
-        .await
-        .unwrap();
-
-    let def_out: Value = serde_json::from_str(
-        &tool
-            .execute(json!({"action": "definition", "path": "main.rs", "line": 1, "character": 8}))
-            .await
-            .expect("definition"),
-    )
-    .unwrap();
     assert_eq!(
-        def_out["count"], 1,
-        "external definition URI must be filtered out"
+        client.diagnostics("main.rs").await.unwrap()[0].message,
+        "syntax error"
     );
+    client
+        .notify_change("main.rs", "fn a() {}\n")
+        .await
+        .unwrap();
+    client
+        .notify_change("main.rs", "fn a() {}\n")
+        .await
+        .unwrap();
 
-    let ref_out: Value = serde_json::from_str(
-        &tool
-            .execute(json!({
-                "action": "references", "path": "main.rs", "line": 0, "character": 4,
-                "include_declaration": false
-            }))
-            .await
-            .expect("references"),
+    let def = run_tool_json(
+        &tool,
+        json!({"action": "definition", "path": "main.rs", "line": 1, "character": 8}),
     )
-    .unwrap();
-    assert_eq!(ref_out["count"], 1);
+    .await;
+    assert_eq!(def["count"], 1, "external definition URI must be filtered");
 
-    let hover_out: Value = serde_json::from_str(
-        &tool
-            .execute(json!({"action": "hover", "path": "main.rs", "line": 0, "character": 4}))
-            .await
-            .expect("hover"),
+    let refs = run_tool_json(
+        &tool,
+        json!({"action": "references", "path": "main.rs", "line": 0, "character": 4, "include_declaration": false}),
     )
-    .unwrap();
-    assert_eq!(hover_out["hover"]["contents"], "fn target() -> i32");
+    .await;
+    assert_eq!(refs["count"], 1);
 
-    // Invalid tool arguments & workspace escape rejection.
-    for bad in [
-        json!({}),
-        json!({"action": "bad", "path": "main.rs"}),
-        json!({"action": "diagnostics"}),
-        json!({"action": "diagnostics", "path": "../escape.rs"}),
-        json!({"action": "hover", "path": "main.rs"}),
-        json!({"action": "hover", "path": "main.rs", "line": u64::MAX, "character": 0}),
-    ] {
-        assert!(matches!(
-            tool.execute(bad).await,
-            Err(ToolError::InvalidParams(_))
-        ));
-    }
+    let hover = run_tool_json(
+        &tool,
+        json!({"action": "hover", "path": "main.rs", "line": 0, "character": 4}),
+    )
+    .await;
+    assert_eq!(hover["hover"]["contents"], "fn target() -> i32");
 
     assert!(opts.server_req_replied.load(Ordering::SeqCst) >= 3);
     assert!(client.stderr_lines().is_empty());
@@ -329,7 +290,7 @@ async fn lsp_client_and_tool_execute_all_four_actions_with_confinement() {
 }
 
 #[tokio::test]
-async fn lsp_pull_diagnostics_timeout_remote_error_and_context_note() {
+async fn lsp_tool_rejects_invalid_args_and_handles_timeouts_and_remote_errors() {
     let dir = tempfile::tempdir().expect("ws");
     let file = dir.path().join("app.rs");
     std::fs::write(&file, "fn main() {}\n").expect("write");
@@ -341,69 +302,56 @@ async fn lsp_pull_diagnostics_timeout_remote_error_and_context_note() {
         ..Default::default()
     };
     let (client, server) = connect_mock(dir.path(), opts.clone()).await;
+    let tool = LspTool::new(Arc::clone(&client));
 
-    let diags = client
-        .diagnostics("app.rs")
-        .await
-        .expect("pull diagnostics");
-    assert_eq!(diags[0].message, "pull warning");
+    for bad in [
+        json!({}),
+        json!({"action": "bad", "path": "app.rs"}),
+        json!({"action": "diagnostics"}),
+        json!({"action": "diagnostics", "path": "../escape.rs"}),
+        json!({"action": "hover", "path": "app.rs"}),
+        json!({"action": "hover", "path": "app.rs", "line": u64::MAX, "character": 0}),
+    ] {
+        assert!(matches!(
+            tool.execute(bad).await,
+            Err(ToolError::InvalidParams(_))
+        ));
+    }
+
+    assert_eq!(
+        client.diagnostics("app.rs").await.unwrap()[0].message,
+        "pull warning"
+    );
     assert!(format_lsp_diagnostics_section(&file, &[]).contains("0 diagnostics"));
 
-    // Timeout sends $/cancelRequest and returns ToolError::Timeout via LspTool.
-    let tool = LspTool::new(Arc::clone(&client));
-    let tool_timeout = tool
+    let timeout_err = tool
         .execute(json!({"action": "hover", "path": "app.rs", "line": 0, "character": 0}))
         .await
         .expect_err("hover timeout");
-    assert!(
-        matches!(tool_timeout, ToolError::Timeout(_)),
-        "{tool_timeout}"
-    );
+    assert!(matches!(timeout_err, ToolError::Timeout(_)));
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(opts.saw_cancel.load(Ordering::SeqCst));
 
-    // Remote error surfaces as ExecutionFailed via LspTool.
-    let tool_err = tool
+    let ref_err = tool
         .execute(json!({"action": "references", "path": "app.rs", "line": 0, "character": 0}))
         .await
         .expect_err("remote error");
-    assert!(matches!(tool_err, ToolError::ExecutionFailed(_)));
+    assert!(matches!(ref_err, ToolError::ExecutionFailed(_)));
 
-    // Context injection with live client uses live diagnostics and falls back when disabled/empty.
-    let mut index = CodeIndex::new(dir.path(), CodeIndexConfig::default());
-    let calls = [ToolCall {
-        id: "w1".into(),
-        function: FunctionCall {
-            name: "write_file".into(),
-            arguments: json!({"path": file}).to_string(),
-        },
-        extra_content: None,
-    }];
-    let results = [ToolResult::ok("w1", "ok")];
-    let cfg = LspContextConfig::default();
-    let note = build_lsp_context_note_with_client(&calls, &results, &mut index, &cfg, &client)
-        .await
-        .expect("live note");
-    assert!(note.contains("pull warning"), "{note}");
-    assert!(build_lsp_context_note_with_client(
-        &calls,
-        &results,
-        &mut index,
-        &LspContextConfig {
-            enabled: false,
-            ..cfg.clone()
-        },
-        &client
-    )
-    .await
-    .is_none());
-
+    // Concurrent shutdown wakes a stalled request immediately via pending.clear().
+    let stalled_client = Arc::clone(&client);
+    let inflight = tokio::spawn(async move { stalled_client.hover("app.rs", 0, 0).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
     client.shutdown().await.expect("shutdown");
+    assert!(matches!(
+        inflight.await.unwrap(),
+        Err(LspError::Transport(_))
+    ));
     server.await.expect("server stopped");
 }
 
 #[tokio::test]
-async fn lsp_context_note_with_client_covers_hover_fallback_and_spawn_errors() {
+async fn lsp_context_note_with_client_covers_diagnostics_hover_and_fallbacks() {
     let dir = tempfile::tempdir().expect("ws");
     let file = dir.path().join("demo.rs");
     std::fs::write(&file, "fn demo() {}\n").expect("write");
@@ -411,46 +359,54 @@ async fn lsp_context_note_with_client_covers_hover_fallback_and_spawn_errors() {
     let (client, server) = connect_mock(dir.path(), MockServerOpts::default()).await;
     let mut index = CodeIndex::new(dir.path(), CodeIndexConfig::default());
     index.refresh_full();
-    let read_call = [ToolCall {
-        id: "r1".into(),
-        function: FunctionCall {
-            name: "read_file".into(),
-            arguments: json!({"path": file, "offset": 1}).to_string(),
-        },
-        extra_content: None,
-    }];
-    let results = [ToolResult::ok("r1", "ok")];
-    let note = build_lsp_context_note_with_client(
-        &read_call,
-        &results,
-        &mut index,
-        &LspContextConfig::default(),
-        &client,
-    )
-    .await
-    .expect("hover note");
-    assert!(note.contains("fn target() -> i32"), "{note}");
+    let cfg = LspContextConfig::default();
 
-    // Unknown tool falls back cleanly (None).
-    let noop_call = [ToolCall {
-        id: "n1".into(),
-        function: FunctionCall {
-            name: "terminal".into(),
-            arguments: json!({"path": file}).to_string(),
-        },
-        extra_content: None,
-    }];
+    let calls = [
+        make_tool_call("w1", "write_file", json!({"path": file}).to_string()),
+        make_tool_call("bad_json", "write_file", "{not json".into()),
+        make_tool_call("no_path", "write_file", json!({}).to_string()),
+        make_tool_call(
+            "r1",
+            "read_file",
+            json!({"path": file, "offset": 1}).to_string(),
+        ),
+    ];
+    let results = [
+        ToolResult::ok("missing_id", "ok"),
+        ToolResult::ok("bad_json", "ok"),
+        ToolResult::ok("no_path", "ok"),
+        ToolResult::ok("w1", "ok"),
+        ToolResult::ok("r1", "ok"),
+    ];
+    let note = build_lsp_context_note_with_client(&calls, &results, &mut index, &cfg, &client)
+        .await
+        .expect("live note");
+    assert!(note.contains("unused helper") && note.contains("fn target() -> i32"));
+
+    let disabled = LspContextConfig {
+        enabled: false,
+        ..cfg.clone()
+    };
+    assert!(
+        build_lsp_context_note_with_client(&calls, &results, &mut index, &disabled, &client)
+            .await
+            .is_none()
+    );
+    let noop = [make_tool_call(
+        "n1",
+        "terminal",
+        json!({"path": file}).to_string(),
+    )];
     assert!(build_lsp_context_note_with_client(
-        &noop_call,
+        &noop,
         &[ToolResult::ok("n1", "ok")],
         &mut index,
-        &LspContextConfig::default(),
-        &client,
+        &cfg,
+        &client
     )
     .await
     .is_none());
 
-    // Dropping server wakes pending/subsequent calls with LspError::Transport.
     server.abort();
     let _ = server.await;
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -459,8 +415,30 @@ async fn lsp_context_note_with_client_covers_hover_fallback_and_spawn_errors() {
         Err(LspError::Transport(_))
     ));
     assert!(client.shutdown().await.is_ok());
+}
 
-    // Unrecoverable oversized frame closes transport cleanly and wakes pending callers.
+#[tokio::test]
+async fn lsp_client_enforces_size_limit_frame_errors_and_child_shutdown() {
+    let dir = tempfile::tempdir().expect("ws");
+    std::fs::write(dir.path().join("huge.rs"), "a".repeat(128)).expect("write huge");
+    std::fs::write(dir.path().join("binary.rs"), [0xff_u8, 0xfe]).expect("write binary");
+
+    let mut small_cfg = LspClientConfig::new(dir.path());
+    small_cfg.max_document_bytes = 32;
+    let (capped, srv) = connect_mock_with_cfg(small_cfg, MockServerOpts::default()).await;
+    let big_err = capped.diagnostics("huge.rs").await.unwrap_err();
+    assert!(big_err.to_string().contains("exceeds LSP document limit"));
+    assert!(matches!(
+        capped.diagnostics("missing.rs").await,
+        Err(LspError::Transport(_))
+    ));
+    assert!(matches!(
+        capped.diagnostics("binary.rs").await,
+        Err(LspError::Transport(_))
+    ));
+    capped.shutdown().await.expect("shutdown capped");
+    srv.await.expect("srv stop");
+
     let (c_io, mut s_io) = tokio::io::duplex(4096);
     let (c_r, c_w) = tokio::io::split(c_io);
     tokio::spawn(async move {
@@ -468,17 +446,43 @@ async fn lsp_context_note_with_client_covers_hover_fallback_and_spawn_errors() {
             tokio::io::AsyncWriteExt::write_all(&mut s_io, b"Content-Length: 999999999\r\n\r\n")
                 .await;
     });
-    let unrec_err = LspClient::connect_io(c_r, c_w, LspClientConfig::new(dir.path()))
-        .await
-        .err()
-        .expect("unrecoverable frame closes transport");
-    assert!(matches!(unrec_err, LspError::Transport(_)), "{unrec_err}");
+    assert!(matches!(
+        LspClient::connect_io(c_r, c_w, LspClientConfig::new(dir.path())).await,
+        Err(LspError::Transport(_))
+    ));
 
-    // Missing executable reports Spawn error cleanly.
     let bad_spec = LspCommandSpec::new(vec!["hermes-nonexistent-lsp-bin".to_string()]).unwrap();
-    let spawn_err = LspClient::spawn(&bad_spec, LspClientConfig::new(dir.path()))
-        .await
-        .err()
-        .expect("missing binary fails");
-    assert!(matches!(spawn_err, LspError::Spawn(_)), "{spawn_err}");
+    assert!(matches!(
+        LspClient::spawn(&bad_spec, LspClientConfig::new(dir.path())).await,
+        Err(LspError::Spawn(_))
+    ));
+
+    #[cfg(unix)]
+    let sleeper = LspCommandSpec::new(vec!["sleep".into(), "5".into()]).unwrap();
+    #[cfg(windows)]
+    let sleeper = LspCommandSpec::new(vec![
+        "ping".into(),
+        "-n".into(),
+        "6".into(),
+        "127.0.0.1".into(),
+    ])
+    .unwrap();
+    let (child, _o, _i) = SpawnedChild::spawn(&sleeper, dir.path()).expect("spawn sleeper");
+    let (c_io2, s_io2) = tokio::io::duplex(64 * 1024);
+    let (c_r2, c_w2) = tokio::io::split(c_io2);
+    let (s_r2, s_w2) = tokio::io::split(s_io2);
+    let srv2 = spawn_mock_lsp(s_r2, s_w2, MockServerOpts::default());
+    let mut cfg2 = LspClientConfig::new(dir.path());
+    cfg2.shutdown_timeout = Duration::from_millis(50);
+    let client_with_child = LspClient::init_client(
+        WorkspaceUriPolicy::new(dir.path()).unwrap(),
+        cfg2,
+        RpcTransport::start(c_r2, c_w2),
+        Some(child),
+    )
+    .await
+    .expect("init with child");
+    assert!(client_with_child.stderr_lines().is_empty());
+    client_with_child.shutdown().await.expect("shutdown child");
+    srv2.await.expect("srv2 stop");
 }

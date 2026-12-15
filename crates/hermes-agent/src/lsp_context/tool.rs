@@ -48,10 +48,7 @@ impl LspTool {
                     .definition(uri, line, character)
                     .await
                     .map_err(map_lsp_error)?;
-                Ok(json!({
-                    "action": "definition", "path": display, "uri": uri,
-                    "count": locs.len(), "locations": locs,
-                }))
+                Ok(location_payload("definition", &display, uri, locs))
             }
             LspAction::References => {
                 let (line, character) = require_position(args)?;
@@ -64,10 +61,7 @@ impl LspTool {
                     .references(uri, line, character, include_decl)
                     .await
                     .map_err(map_lsp_error)?;
-                Ok(json!({
-                    "action": "references", "path": display, "uri": uri,
-                    "count": locs.len(), "locations": locs,
-                }))
+                Ok(location_payload("references", &display, uri, locs))
             }
             LspAction::Hover => {
                 let (line, character) = require_position(args)?;
@@ -82,6 +76,18 @@ impl LspTool {
             }
         }
     }
+}
+
+fn location_payload(
+    action: &str,
+    display: &str,
+    uri: &str,
+    locs: Vec<super::protocol::Location>,
+) -> Value {
+    json!({
+        "action": action, "path": display, "uri": uri,
+        "count": locs.len(), "locations": locs,
+    })
 }
 
 fn require_position(args: &Value) -> Result<(u32, u32), ToolError> {

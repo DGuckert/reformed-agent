@@ -35,6 +35,18 @@ fn has_uri_scheme(raw: &str) -> bool {
         })
 }
 
+#[cfg(windows)]
+fn is_link_metadata(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+#[cfg(not(windows))]
+fn is_link_metadata(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
 impl WorkspaceUriPolicy {
     /// Construct a policy rooted at an existing workspace directory.
     pub fn new(workspace_root: impl AsRef<Path>) -> Result<Self, LspError> {
@@ -101,7 +113,7 @@ impl WorkspaceUriPolicy {
         let mut cursor = candidate;
         let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
         while !cursor.exists() {
-            if fs::symlink_metadata(cursor).is_ok_and(|m| m.file_type().is_symlink()) {
+            if fs::symlink_metadata(cursor).is_ok_and(|m| is_link_metadata(&m)) {
                 return None;
             }
             tail.push(cursor.file_name()?);
@@ -149,20 +161,20 @@ impl WorkspaceUriPolicy {
                 parsed.scheme()
             )));
         }
-        if !matches!(parsed.host_str(), None | Some("") | Some("localhost")) {
-            return Err(LspError::WorkspaceBoundary(format!(
-                "remote file URI host rejected: {:?}",
-                parsed.host_str()
-            )));
-        }
         if parsed.query().is_some() || parsed.fragment().is_some() {
             return Err(LspError::WorkspaceBoundary(
                 "file URI must not include query or fragment".to_string(),
             ));
         }
-        let raw_path = parsed.to_file_path().map_err(|()| {
-            LspError::WorkspaceBoundary(format!("cannot decode file URI {trimmed:?}"))
-        })?;
+        let raw_path = parsed
+            .to_file_path()
+            .ok()
+            .filter(|_| matches!(parsed.host_str(), None | Some("") | Some("localhost")))
+            .ok_or_else(|| {
+                LspError::WorkspaceBoundary(format!(
+                    "disallowed or undecodable file URI {trimmed:?}"
+                ))
+            })?;
         self.confine_path(&raw_path)
     }
 

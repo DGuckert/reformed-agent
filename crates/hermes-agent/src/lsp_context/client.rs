@@ -19,6 +19,8 @@ const DEFAULT_INIT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_DIAGNOSTICS_WAIT: Duration = Duration::from_millis(150);
+/// Default upper bound for pre-read LSP document synchronization (4 MiB).
+pub const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Timeout and workspace settings for [`LspClient`].
 #[derive(Debug, Clone)]
@@ -28,6 +30,7 @@ pub struct LspClientConfig {
     pub request_timeout: Duration,
     pub shutdown_timeout: Duration,
     pub diagnostics_wait: Duration,
+    pub max_document_bytes: u64,
 }
 
 impl LspClientConfig {
@@ -39,6 +42,7 @@ impl LspClientConfig {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
             diagnostics_wait: DEFAULT_DIAGNOSTICS_WAIT,
+            max_document_bytes: DEFAULT_MAX_DOCUMENT_BYTES,
         }
     }
 }
@@ -65,9 +69,7 @@ impl LspClient {
         let policy = WorkspaceUriPolicy::new(&config.workspace_root)?;
         let (child, stdout, stdin) = SpawnedChild::spawn(spec, policy.root())?;
         let transport = RpcTransport::start(stdout, stdin);
-        let client = Self::from_parts(policy, config, transport, Some(child));
-        client.initialize().await?;
-        Ok(client)
+        Self::init_client(policy, config, transport, Some(child)).await
     }
 
     /// Connect to an LSP server over arbitrary async byte streams (for deterministic tests).
@@ -82,18 +84,16 @@ impl LspClient {
     {
         let policy = WorkspaceUriPolicy::new(&config.workspace_root)?;
         let transport = RpcTransport::start(reader, writer);
-        let client = Self::from_parts(policy, config, transport, None);
-        client.initialize().await?;
-        Ok(client)
+        Self::init_client(policy, config, transport, None).await
     }
 
-    fn from_parts(
+    pub(super) async fn init_client(
         policy: WorkspaceUriPolicy,
         config: LspClientConfig,
         transport: RpcTransport,
         child: Option<SpawnedChild>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, LspError> {
+        let client = Self {
             policy,
             config,
             transport,
@@ -101,7 +101,9 @@ impl LspClient {
             opened_docs: AsyncMutex::new(HashMap::new()),
             supports_pull_diagnostics: AtomicBool::new(false),
             shutdown_sent: AtomicBool::new(false),
-        }
+        };
+        client.initialize().await?;
+        Ok(client)
     }
 
     /// Workspace URI confinement policy enforced by this client.
@@ -179,6 +181,17 @@ impl LspClient {
     }
 
     async fn sync_from_disk(&self, path: &Path, uri: &str) -> Result<bool, LspError> {
+        let meta = tokio::fs::metadata(path)
+            .await
+            .map_err(|e| LspError::Transport(format!("failed to stat {}: {e}", path.display())))?;
+        if meta.len() > self.config.max_document_bytes {
+            return Err(LspError::Transport(format!(
+                "file {} ({} bytes) exceeds LSP document limit ({} bytes)",
+                path.display(),
+                meta.len(),
+                self.config.max_document_bytes
+            )));
+        }
         let text = tokio::fs::read_to_string(path)
             .await
             .map_err(|e| LspError::Transport(format!("failed to read {}: {e}", path.display())))?;

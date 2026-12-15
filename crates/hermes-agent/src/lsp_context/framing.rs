@@ -49,6 +49,7 @@ pub enum Frame {
 enum HeaderOutcome {
     Length(usize),
     Malformed(String),
+    Unrecoverable(String),
     Eof,
 }
 
@@ -77,6 +78,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         let len = match self.read_headers().await? {
             HeaderOutcome::Length(len) => len,
             HeaderOutcome::Malformed(reason) => return Ok(Frame::Malformed(reason)),
+            HeaderOutcome::Unrecoverable(reason) => return Ok(Frame::Unrecoverable(reason)),
             HeaderOutcome::Eof => return Ok(Frame::Eof),
         };
         if len > self.limits.max_frame_bytes {
@@ -104,23 +106,24 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
             if n == 0 {
                 return Ok(HeaderOutcome::Eof);
             }
-            header_lines += 1;
+            if n as u64 > self.limits.max_header_line_bytes {
+                return Ok(HeaderOutcome::Unrecoverable(
+                    "header line too long".to_string(),
+                ));
+            }
             let trimmed = line.trim_end_matches(['\r', '\n']);
             if trimmed.is_empty() {
                 break;
             }
-            if n as u64 > self.limits.max_header_line_bytes {
-                malformed.get_or_insert_with(|| "header line too long".to_string());
-                continue;
+            header_lines += 1;
+            if header_lines > self.limits.max_header_lines {
+                return Ok(HeaderOutcome::Unrecoverable(
+                    "too many header lines".to_string(),
+                ));
             }
             parse_header_line(trimmed, &mut content_length, &mut malformed);
         }
 
-        if header_lines > self.limits.max_header_lines && malformed.is_none() {
-            return Ok(HeaderOutcome::Malformed(
-                "too many header lines".to_string(),
-            ));
-        }
         match (content_length, malformed) {
             (Some(len), None) => Ok(HeaderOutcome::Length(len)),
             (_, Some(reason)) => Ok(HeaderOutcome::Malformed(reason)),
