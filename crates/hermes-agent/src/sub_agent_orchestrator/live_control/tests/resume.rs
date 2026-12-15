@@ -7,7 +7,9 @@ async fn continue_resumes_a_finished_child_on_its_own_conversation() {
         _ => text("second answer"),
     });
     let fx = fixture(None, "m", provider.clone(), ToolRegistry::new());
-    let (id, first) = spawn(&fx.orch, request("draft the summary", false)).await;
+    let mut req = request("draft the summary", false);
+    req.model = Some("child-model".into());
+    let (id, first) = spawn(&fx.orch, req).await;
     assert_eq!(first["result"], "first answer");
 
     let out = parse(

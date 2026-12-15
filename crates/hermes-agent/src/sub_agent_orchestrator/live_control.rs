@@ -26,7 +26,7 @@ pub(super) use registry::LiveRun;
 pub(crate) use schema::fit_delegate_schema;
 
 #[cfg(test)]
-#[path = "live_control_tests/mod.rs"]
+#[path = "live_control/tests/mod.rs"]
 mod tests;
 
 /// The owner an orchestrator's children are registered under: its parent

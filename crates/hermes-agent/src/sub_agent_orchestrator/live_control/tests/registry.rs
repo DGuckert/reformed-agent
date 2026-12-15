@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn dropping_a_run_after_external_removal_leaves_it_unregistered() {
+    let fx = fixture(
+        None,
+        "m",
+        Script::new(|_| text("done")),
+        ToolRegistry::new(),
+    );
+    let id = format!("{}-removed", fx.session);
+    let run = LiveRun::spawn(&fx.orch, &request("t", false), &id);
+    assert!(children().remove(&id).is_some());
+    drop(run);
+    assert!(!children().contains_key(&id));
+    assert_eq!(fx.orch.running_children_count(), 0);
+}
+
+#[test]
 fn an_orchestrator_without_a_session_owns_only_its_own_children() {
     let unnamed = |session: Option<&str>| {
         SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
