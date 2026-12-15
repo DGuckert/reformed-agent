@@ -1238,6 +1238,6 @@ fn extract_video(value: &Value) -> Option<VideoArtifact> {
 
 include!("video_gen/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "video_gen_coverage_gen.rs"]
 mod coverage_gen;

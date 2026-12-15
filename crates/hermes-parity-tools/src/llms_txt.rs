@@ -11,7 +11,7 @@ use crate::py;
 use crate::report_io::resolve_argument;
 use crate::website::{read_text, rel_posix, rstrip, write_text, WebsiteArgs};
 
-const SITE_BASE: &str = "https://hermes-agent.nousresearch.com/docs";
+const SITE_BASE: &str = "https://yungsnat.github.io/reformed-agent";
 
 const SECTIONS_TABLE: &str = "\
 ## Getting Started
@@ -52,7 +52,6 @@ user-guide/features/kanban-tutorial | Kanban Tutorial
 user-guide/features/goals | Persistent Goals
 user-guide/features/code-execution | Code Execution
 user-guide/features/hooks | Hooks
-user-guide/features/batch-processing | Batch Processing
 ## Media & Web
 user-guide/features/voice-mode | Voice Mode
 user-guide/features/browser | Browser
@@ -87,11 +86,9 @@ guides/tips | Tips & Best Practices
 guides/local-llm-on-mac | Local LLMs on Mac
 guides/daily-briefing-bot | Daily Briefing Bot
 guides/team-telegram-assistant | Team Telegram Assistant
-guides/python-library | Use Hermes as a Python Library
 guides/use-mcp-with-hermes | Use MCP with Hermes
 guides/use-voice-mode-with-hermes | Use Voice Mode with Hermes
 guides/use-soul-with-hermes | Use SOUL.md with Hermes
-guides/build-a-hermes-plugin | Build a Hermes Plugin
 guides/automate-with-cron | Automate with Cron
 guides/work-with-skills | Work with Skills
 guides/delegation-patterns | Delegation Patterns

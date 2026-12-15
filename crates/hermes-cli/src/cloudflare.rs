@@ -248,6 +248,6 @@ To continue without logging in, rerun this command with `--temporary`.
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "cloudflare_coverage_gen.rs"]
 mod coverage_gen_cloudflare;

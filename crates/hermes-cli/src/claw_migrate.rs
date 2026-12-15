@@ -1103,6 +1103,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "claw_migrate_coverage_gen.rs"]
 mod coverage_gen_claw_migrate;
