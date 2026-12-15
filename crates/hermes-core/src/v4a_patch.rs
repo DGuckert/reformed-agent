@@ -19,7 +19,9 @@
 //! *** End Patch
 //! ```
 
+use crate::ToolError;
 use regex::Regex;
+use serde_json::Value;
 use std::fmt;
 
 // ---------------------------------------------------------------------------
@@ -96,6 +98,29 @@ impl PatchResult {
 // ---------------------------------------------------------------------------
 // Parser
 // ---------------------------------------------------------------------------
+
+const PATCH_SHAPE_ERROR: &str = "patch takes one of two shapes: path + old_string + \
+     new_string (find-and-replace), or patch alone (a V4A '*** Begin Patch' ... '*** End Patch' \
+     body). Send one and leave the other's fields out.";
+
+fn text<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params.get(key)?.as_str()
+}
+
+/// The V4A body a `patch` call carries, or None for find-and-replace. Models
+/// that fill every field send unused ones empty, so only a non-empty value
+/// signals a shape; `mode` only settles a call that carries both.
+pub fn v4a_body(params: &Value) -> Result<Option<&str>, ToolError> {
+    let body = text(params, "patch").filter(|body| !body.trim().is_empty());
+    let replace = ["path", "old_string"]
+        .iter()
+        .any(|key| text(params, key).is_some_and(|value| !value.is_empty()));
+    match (body, replace, text(params, "mode")) {
+        (Some(body), false, _) | (Some(body), true, Some("patch")) => Ok(Some(body)),
+        (Some(_), true, Some("replace")) | (None, _, _) => Ok(None),
+        (Some(_), true, _) => Err(ToolError::InvalidParams(PATCH_SHAPE_ERROR.into())),
+    }
+}
 
 /// Parse a V4A format patch string into a list of operations.
 ///

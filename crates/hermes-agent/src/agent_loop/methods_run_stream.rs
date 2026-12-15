@@ -1305,6 +1305,7 @@ impl AgentLoop {
             self.apply_budget_pressure_to_tool_results(total_turns, &mut results);
             let stop_after_tool_results = self.interrupt.take_interrupt_graceful().is_some();
             let lsp_note = self.lsp_context_note(&tool_calls, &results);
+            let subfolder_note = self.subfolder_context_note(&tool_calls, &results);
 
             for result in results {
                 replay.record(
@@ -1320,6 +1321,9 @@ impl AgentLoop {
                     &result,
                     &tool_calls,
                 ));
+            }
+            if let Some(note) = subfolder_note {
+                ctx.add_message(Message::system(note));
             }
             if let Some(note) = lsp_note {
                 ctx.add_message(Message::system(note));

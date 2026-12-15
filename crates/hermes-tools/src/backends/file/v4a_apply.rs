@@ -18,28 +18,7 @@ use crate::v4a_patch::{
 };
 use plan::{order_commits, validate_plan};
 
-pub(crate) const PATCH_SHAPE_ERROR: &str = "patch takes one of two shapes: path + old_string + \
-     new_string (find-and-replace), or patch alone (a V4A '*** Begin Patch' ... '*** End Patch' \
-     body). Send one and leave the other's fields out.";
-
-fn text<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
-    params.get(key)?.as_str()
-}
-
-/// The V4A body a `patch` call carries, or None for find-and-replace. Models
-/// that fill every field send unused ones empty, so only a non-empty value
-/// signals a shape; `mode` only settles a call that carries both.
-pub(crate) fn v4a_body(params: &Value) -> Result<Option<&str>, ToolError> {
-    let body = text(params, "patch").filter(|body| !body.trim().is_empty());
-    let replace = ["path", "old_string"]
-        .iter()
-        .any(|key| text(params, key).is_some_and(|value| !value.is_empty()));
-    match (body, replace, text(params, "mode")) {
-        (Some(body), false, _) | (Some(body), true, Some("patch")) => Ok(Some(body)),
-        (Some(_), true, Some("replace")) | (None, _, _) => Ok(None),
-        (Some(_), true, _) => Err(ToolError::InvalidParams(PATCH_SHAPE_ERROR.into())),
-    }
-}
+pub(crate) use crate::v4a_patch::v4a_body;
 
 /// Runs a V4A `patch` call. Every path the patch names meets the write guard
 /// before the backend sees any of it, so one refused path refuses the patch.

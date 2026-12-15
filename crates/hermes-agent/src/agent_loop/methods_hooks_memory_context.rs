@@ -682,7 +682,7 @@ impl AgentLoop {
         )
     }
 
-    fn context_files_prompt(&self) -> Option<String> {
+    fn context_workspace(&self) -> Option<std::path::PathBuf> {
         if self.config.skip_context_files {
             return None;
         }
@@ -694,6 +694,11 @@ impl AgentLoop {
             .unwrap_or_else(|| {
                 std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
             });
+        Some(cwd)
+    }
+
+    fn context_files_prompt(&self) -> Option<String> {
+        let cwd = self.context_workspace()?;
 
         let mut sections = Vec::new();
         if let Some(workspace) = load_workspace_context(&cwd) {

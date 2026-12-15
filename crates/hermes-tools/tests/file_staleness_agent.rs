@@ -22,6 +22,7 @@ use serde_json::json;
 struct ReadThenWrite {
     path: PathBuf,
     turn: AtomicUsize,
+    expect_context: bool,
 }
 
 fn tool_call(id: &str, name: &str, arguments: serde_json::Value) -> LlmResponse {
@@ -43,19 +44,28 @@ fn tool_call(id: &str, name: &str, arguments: serde_json::Value) -> LlmResponse 
     }
 }
 
-#[async_trait::async_trait]
-impl LlmProvider for ReadThenWrite {
-    async fn chat_completion(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolSchema],
-        _max_tokens: Option<u32>,
-        _temperature: Option<f64>,
-        _model: Option<&str>,
-        _extra_body: Option<&serde_json::Value>,
-    ) -> Result<LlmResponse, AgentError> {
+impl ReadThenWrite {
+    fn next_response(&self, messages: &[Message]) -> LlmResponse {
         let path = self.path.to_str().unwrap();
-        Ok(match self.turn.fetch_add(1, Ordering::SeqCst) {
+        let turn = self.turn.fetch_add(1, Ordering::SeqCst);
+        let notes: Vec<_> = messages
+            .iter()
+            .filter(|m| {
+                m.content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("NESTED_RULE_END"))
+            })
+            .collect();
+        assert_eq!(notes.len(), usize::from(turn > 0 && self.expect_context));
+        if let Some(note) = notes.first() {
+            assert_eq!(note.role, hermes_core::MessageRole::System);
+            assert!(note
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("NESTED_RULE_START"));
+        }
+        match turn {
             0 => tool_call("agent-read", "read_file", json!({ "path": path })),
             1 => tool_call(
                 "agent-write",
@@ -68,19 +78,63 @@ impl LlmProvider for ReadThenWrite {
                 model: "mock:model".to_string(),
                 finish_reason: Some("stop".to_string()),
             },
-        })
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for ReadThenWrite {
+    async fn chat_completion(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> Result<LlmResponse, AgentError> {
+        Ok(self.next_response(messages))
     }
 
     fn chat_completion_stream(
         &self,
-        _messages: &[Message],
+        messages: &[Message],
         _tools: &[ToolSchema],
         _max_tokens: Option<u32>,
         _temperature: Option<f64>,
         _model: Option<&str>,
         _extra_body: Option<&serde_json::Value>,
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        Box::pin(futures::stream::empty())
+        let response = self.next_response(messages);
+        let calls = response.message.tool_calls.map(|calls| {
+            calls
+                .into_iter()
+                .map(|call| hermes_core::ToolCallDelta {
+                    index: 0,
+                    id: Some(call.id),
+                    function: Some(hermes_core::FunctionCallDelta {
+                        name: Some(call.function.name),
+                        arguments: Some(call.function.arguments),
+                    }),
+                })
+                .collect()
+        });
+        Box::pin(futures::stream::iter([
+            Ok(StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: response.message.content,
+                    tool_calls: calls,
+                    extra: None,
+                }),
+                finish_reason: None,
+                usage: None,
+            }),
+            Ok(StreamChunk {
+                delta: None,
+                finish_reason: response.finish_reason,
+                usage: None,
+            }),
+        ]))
     }
 }
 
@@ -121,24 +175,40 @@ fn agent_tools() -> AgentToolRegistry {
 
 /// Runs one session against `path` with results cut to `max_result_size_chars`;
 /// returns the `read_file` and `write_file` results as the model saw them.
-async fn read_then_write(path: &Path, max_result_size_chars: usize) -> (String, String) {
+async fn read_then_write(
+    path: &Path,
+    max_result_size_chars: usize,
+    stream: bool,
+    skip_context_files: bool,
+) -> (String, String) {
     let provider = Arc::new(ReadThenWrite {
         path: path.to_path_buf(),
         turn: AtomicUsize::new(0),
+        expect_context: !skip_context_files,
     });
     let config = AgentConfig {
         max_turns: 5,
-        session_id: Some(format!("e2e-{max_result_size_chars}")),
+        session_id: Some(format!(
+            "e2e-{max_result_size_chars}-{stream}-{skip_context_files}"
+        )),
+        workspace_dir: Some(path.parent().unwrap().parent().unwrap().to_owned()),
+        skip_context_files,
         budget: BudgetConfig {
             max_result_size_chars,
             ..BudgetConfig::default()
         },
         ..AgentConfig::default()
     };
-    let result = AgentLoop::new(config, Arc::new(agent_tools()), provider)
-        .run(vec![Message::user("rewrite the file")], None)
-        .await
-        .expect("agent loop should succeed");
+    let agent = AgentLoop::new(config, Arc::new(agent_tools()), provider);
+    let messages = vec![Message::user("rewrite the file")];
+    let result = if stream {
+        agent
+            .run_stream(messages, None, Some(Box::new(|_| {})))
+            .await
+    } else {
+        agent.run(messages, None).await
+    }
+    .expect("agent loop should succeed");
     let shown = |id: &str| {
         result
             .messages
@@ -147,7 +217,9 @@ async fn read_then_write(path: &Path, max_result_size_chars: usize) -> (String, 
             .and_then(|m| m.content.clone())
             .unwrap_or_else(|| panic!("{id} result"))
     };
-    (shown("agent-read"), shown("agent-write"))
+    let read = shown("agent-read");
+    assert!(!read.contains("Subfolder instructions"));
+    (read, shown("agent-write"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -158,17 +230,29 @@ async fn a_read_the_budget_cuts_does_not_bless_the_next_write() {
     // refusal whole.
     let content = "a line long enough for the result budget to cut it short\n".repeat(90);
 
-    let cut = home.path().join("cut.txt");
+    let nested = home.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(
+        nested.join("AGENTS.md"),
+        format!(
+            "NESTED_RULE_START\n{}\nNESTED_RULE_END",
+            "rule\n".repeat(500)
+        ),
+    )
+    .unwrap();
+    let cut = nested.join("cut.txt");
     std::fs::write(&cut, &content).unwrap();
-    let (read, refused) = read_then_write(&cut, 2_000).await;
+    let (read, refused) = read_then_write(&cut, 2_000, false, false).await;
     assert!(read.contains("[... truncated "), "{read}");
     assert!(refused.contains("Refusing to overwrite"), "{refused}");
     assert_eq!(std::fs::read_to_string(&cut).unwrap(), content);
 
-    let whole = home.path().join("whole.txt");
-    std::fs::write(&whole, &content).unwrap();
-    let (read, written) = read_then_write(&whole, 100_000).await;
-    assert!(!read.contains("[... truncated "), "{read}");
-    assert!(!written.contains("Refusing"), "{written}");
-    assert_eq!(std::fs::read_to_string(&whole).unwrap(), "replacement\n");
+    for (stream, skip) in [(false, false), (true, false), (false, true)] {
+        let whole = nested.join(format!("whole-{stream}-{skip}.txt"));
+        std::fs::write(&whole, &content).unwrap();
+        let (read, written) = read_then_write(&whole, 100_000, stream, skip).await;
+        assert!(!read.contains("[... truncated "), "{read}");
+        assert!(!written.contains("Refusing"), "{written}");
+        assert_eq!(std::fs::read_to_string(&whole).unwrap(), "replacement\n");
+    }
 }

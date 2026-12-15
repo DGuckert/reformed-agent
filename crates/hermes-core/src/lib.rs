@@ -25,6 +25,7 @@ pub mod tool_call_parser;
 pub mod tool_schema;
 pub mod traits;
 pub mod types;
+pub mod v4a_patch;
 pub mod version;
 
 // Re-export all error types

@@ -1066,22 +1066,26 @@ impl AgentLoop {
                 results.push(ToolResult::err(&tc.id, error));
             }
         }
-        self.attach_subfolder_instructions(tool_calls, &mut results);
         results
     }
 
-    fn attach_subfolder_instructions(&self, tool_calls: &[ToolCall], results: &mut [ToolResult]) {
-        if let (Some(root), Ok(mut tracker)) = (
-            std::env::current_dir().ok(),
-            self.subfolder_instructions.lock(),
-        ) {
-            crate::subfolder_context::attach_to_tool_results(
-                &root,
-                &mut tracker,
-                tool_calls,
-                results,
-            );
-        }
+    fn subfolder_context_note(
+        &self,
+        tool_calls: &[ToolCall],
+        results: &[ToolResult],
+    ) -> Option<String> {
+        let root = self.context_workspace()?;
+        let tool_dir = std::env::var_os("TERMINAL_CWD")
+            .filter(|cwd| !cwd.is_empty())
+            .map(std::path::PathBuf::from);
+        let mut tracker = self.subfolder_instructions.lock().ok()?;
+        crate::subfolder_context::instructions_for_results(
+            &root,
+            tool_dir.as_deref().unwrap_or(&root),
+            &mut tracker,
+            tool_calls,
+            results,
+        )
     }
 
     fn resolve_max_delegate_depth(&self) -> u32 {

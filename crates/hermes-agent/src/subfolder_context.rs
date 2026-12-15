@@ -9,6 +9,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
+use hermes_core::v4a_patch::{parse_v4a_patch, v4a_body};
 use hermes_core::{ToolCall, ToolResult};
 use hermes_skills::AnchoredDir;
 use serde_json::Value;
@@ -57,7 +58,11 @@ impl SubfolderInstructionTracker {
         let mut sections = Vec::new();
 
         for component in rel_dir {
-            current = current.open_subdir(&component).ok()?;
+            let Ok(child) = current.open_subdir(&component) else {
+                // A missing or refused descendant must not discard a loaded ancestor.
+                break;
+            };
+            current = child;
             walked.push(&component);
             if !self.loaded_dirs.insert(walked.clone()) {
                 continue;
@@ -67,7 +72,8 @@ impl SubfolderInstructionTracker {
                     "## Subfolder instructions ({})\n",
                     walked.to_string_lossy().replace('\\', "/")
                 );
-                let needed = heading.chars().count() + content.chars().count();
+                let separator = if sections.is_empty() { 0 } else { 2 };
+                let needed = separator + heading.chars().count() + content.chars().count();
                 if needed > self.remaining_chars {
                     self.remaining_chars = 0;
                     break;
@@ -116,14 +122,16 @@ pub(crate) fn is_file_reach_tool(tool_name: &str) -> bool {
     )
 }
 
-/// Append unseen subfolder `AGENTS.md` instructions to successful file-tool results.
-pub(crate) fn attach_to_tool_results(
+/// Keep instructions separate from the exact read view settled by the result budget.
+pub(crate) fn instructions_for_results(
     workspace_root: &Path,
+    tool_dir: &Path,
     tracker: &mut SubfolderInstructionTracker,
     tool_calls: &[ToolCall],
-    results: &mut [ToolResult],
-) {
-    for res in results.iter_mut() {
+    results: &[ToolResult],
+) -> Option<String> {
+    let mut sections = Vec::new();
+    for res in results {
         if res.is_error {
             continue;
         }
@@ -136,14 +144,29 @@ pub(crate) fn attach_to_tool_results(
         let Ok(params) = serde_json::from_str::<Value>(&tc.function.arguments) else {
             continue;
         };
-        let Some(path) = params.get("path").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Some(instructions) = tracker.load_for_target(workspace_root, Path::new(path)) {
-            res.content.push_str("\n\n");
-            res.content.push_str(&instructions);
+        if tc.function.name == "patch" {
+            let Ok(body) = v4a_body(&params) else {
+                continue;
+            };
+            if let Some(body) = body {
+                let (operations, error) = parse_v4a_patch(body);
+                if error.is_some() {
+                    continue;
+                }
+                let paths = operations
+                    .into_iter()
+                    .flat_map(|op| std::iter::once(op.file_path).chain(op.new_path));
+                for path in paths {
+                    sections.extend(tracker.load_for_target(workspace_root, &tool_dir.join(path)));
+                }
+                continue;
+            }
+        }
+        if let Some(path) = params.get("path").and_then(Value::as_str) {
+            sections.extend(tracker.load_for_target(workspace_root, &tool_dir.join(path)));
         }
     }
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
 }
 
 #[cfg(test)]
@@ -227,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn attach_to_tool_results_appends_once_and_skips_errors_or_non_file_tools() {
+    fn instructions_are_separate_and_only_follow_successful_file_calls() {
         use hermes_core::FunctionCall;
 
         let tmp = TempDir::new().unwrap();
@@ -253,7 +276,7 @@ mod tests {
             mk_call("5", "read_file", r#"{"other":1}"#),
             mk_call("6", "read_file", r#"{"path":"api/mod.rs"}"#),
         ];
-        let mut results = vec![
+        let results = vec![
             ToolResult::ok("1", "file body"),
             ToolResult::ok("2", "second read"),
             ToolResult::ok("3", "term out"),
@@ -263,15 +286,96 @@ mod tests {
             ToolResult::ok("orphan", "no matching call"),
         ];
         let mut tracker = SubfolderInstructionTracker::default();
-        attach_to_tool_results(root, &mut tracker, &calls, &mut results);
-
-        assert!(results[0].content.contains("API_SUBFOLDER_RULE"));
+        assert!(
+            instructions_for_results(root, root, &mut tracker, &calls, &results[2..]).is_none()
+        );
+        let note = instructions_for_results(root, root, &mut tracker, &calls, &results).unwrap();
+        assert_eq!(note.matches("API_SUBFOLDER_RULE").count(), 1);
+        assert!(instructions_for_results(root, root, &mut tracker, &calls, &results).is_none());
+        let relative = mk_call("1", "read_file", r#"{"path":"mod.rs"}"#);
+        let mut fresh = SubfolderInstructionTracker::new();
+        let outside = TempDir::new().unwrap();
+        assert!(instructions_for_results(
+            root,
+            outside.path(),
+            &mut fresh,
+            std::slice::from_ref(&relative),
+            &results[..1]
+        )
+        .is_none());
+        let nested =
+            instructions_for_results(root, &sub, &mut fresh, &[relative], &results[..1]).unwrap();
+        assert!(nested.contains("API_SUBFOLDER_RULE"));
+        assert_eq!(results[0].content, "file body");
         assert_eq!(results[1].content, "second read");
         assert_eq!(results[2].content, "term out");
         assert_eq!(results[3].content, "bad json");
         assert_eq!(results[4].content, "no path");
         assert_eq!(results[5].content, "failed");
         assert_eq!(results[6].content, "no matching call");
+    }
+
+    #[test]
+    fn patch_targets_follow_the_selected_shape_and_include_move_destinations() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        for dir in ["src", "dst", "new", "old", "unused"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("AGENTS.md"), format!("RULE_{dir}")).unwrap();
+        }
+        let patch = "*** Begin Patch\n*** Move File: src/a -> dst/b\n*** Add File: new/c\n+*** Delete File: unused/x\n*** Delete File: old/d\n*** End Patch";
+        let discover = |params: Value| {
+            let call = ToolCall {
+                id: "p".into(),
+                function: hermes_core::FunctionCall {
+                    name: "patch".into(),
+                    arguments: params.to_string(),
+                },
+                extra_content: None,
+            };
+            instructions_for_results(
+                root,
+                root,
+                &mut SubfolderInstructionTracker::new(),
+                &[call],
+                &[ToolResult::ok("p", "cut")],
+            )
+        };
+        for args in [
+            serde_json::json!({"patch": patch}),
+            serde_json::json!({"patch": patch, "mode": "patch", "path": "unused/x"}),
+        ] {
+            let note = discover(args).unwrap();
+            for dir in ["src", "dst", "new", "old"] {
+                assert!(note.contains(&format!("RULE_{dir}")), "{note}");
+            }
+            assert!(!note.contains("RULE_unused"));
+        }
+        let replace =
+            discover(serde_json::json!({"mode":"replace", "path":"unused/x", "patch":patch}))
+                .unwrap();
+        assert!(replace.contains("RULE_unused"));
+        assert!(!replace.contains("RULE_src"));
+        assert!(discover(serde_json::json!({"patch":patch, "path":"unused/x"})).is_none());
+        assert!(discover(
+            serde_json::json!({"patch":"*** Begin Patch\n*** Begin Patch\n*** Add File: new/c\n+x"})
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn missing_descendant_does_not_consume_an_unseen_parent_note() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join("src")).unwrap();
+        std::fs::write(tmp.path().join("src/AGENTS.md"), "PARENT").unwrap();
+        let mut tracker = SubfolderInstructionTracker::new();
+        let note = tracker
+            .load_for_target(tmp.path(), Path::new("src/gone/file"))
+            .unwrap();
+        assert!(note.contains("PARENT"));
+        assert!(tracker
+            .load_for_target(tmp.path(), Path::new("src/file"))
+            .is_none());
     }
 
     #[test]
@@ -335,9 +439,10 @@ mod tests {
                 extra_content: None,
             },
         ];
-        let mut results = vec![ToolResult::ok("2", "body")];
+        let results = vec![ToolResult::ok("2", "body")];
         let mut fresh = SubfolderInstructionTracker::default();
-        attach_to_tool_results(root, &mut fresh, &calls, &mut results);
-        assert!(results[0].content.contains("OK"));
+        let note = instructions_for_results(root, root, &mut fresh, &calls, &results).unwrap();
+        assert!(note.contains("OK"));
+        assert_eq!(results[0].content, "body");
     }
 }
