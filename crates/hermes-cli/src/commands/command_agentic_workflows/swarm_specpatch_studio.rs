@@ -636,6 +636,6 @@ mod swarm_git_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "swarm_specpatch_studio_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_swarm_specpatch_studio;

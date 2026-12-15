@@ -1059,6 +1059,6 @@ async fn schedule_filled_blueprint(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "skills_memory_cron_coverage_gen.rs"]
 mod coverage_gen_commands_command_reasoning_session_skills_memory_cron;
