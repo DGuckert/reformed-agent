@@ -417,12 +417,9 @@ mod windows {
             .map_err(|err| at(path, err))
     }
 
-    /// Whether `file` (opened with `READ_CONTROL`) is owned by the current user
-    /// with the protected owner-only DACL this module creates.
-    pub fn is_file_owner_only(file: &File) -> io::Result<bool> {
-        let expected = Descriptor::parse(&sddl(&current_user()?, false))?;
-        Current::read(file)?.matches(&expected)
-    }
+    #[path = "../../owner_only_windows_check.rs"]
+    mod owner_check;
+    pub use owner_check::is_file_owner_only;
 
     /// A new owner-only file open for writing, as
     /// `OpenOptions::new().write(true).create_new(true)`; a link at `path` is

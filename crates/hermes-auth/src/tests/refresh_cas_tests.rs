@@ -61,7 +61,9 @@ async fn refresh_does_not_overwrite_newer_login_saved_during_exchange() {
         async move { manager.get_access_token("codex").await }
     });
 
-    entered.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+        .await
+        .expect("refresh handler must enter");
     store_b
         .upsert(cred("codex", "newer-login", Some("newer-rt"), 3600))
         .await
@@ -120,7 +122,9 @@ async fn refresh_does_not_resurrect_provider_removed_during_exchange() {
         async move { manager.get_access_token("codex").await }
     });
 
-    entered.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+        .await
+        .expect("refresh handler must enter");
     store_b.remove("codex").await.expect("peer disconnects");
     release.notify_one();
 
@@ -251,4 +255,27 @@ async fn concurrent_expired_refreshes_execute_handler_once() {
     assert_eq!(res_a.expect("caller a").as_deref(), Some("fresh-1"));
     assert_eq!(res_b.expect("caller b").as_deref(), Some("fresh-1"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn compare_and_swap_checks_refresh_token_and_lock_suffix_varies_by_provider() {
+    assert_ne!(
+        crate::provider_refresh_lock_suffix("codex"),
+        crate::provider_refresh_lock_suffix("anthropic")
+    );
+    let (_dir, store) = temp_store().await;
+    let seed = cred("codex", "same-access", Some("rt-on-disk"), -10);
+    store.upsert(seed).await.expect("seed");
+    let expected_diff_rt = cred("codex", "same-access", Some("rt-stale"), -10);
+    let out = store
+        .compare_and_swap_refresh(
+            "codex",
+            &expected_diff_rt,
+            cred("codex", "should-not-win", Some("rt-new"), 3600),
+        )
+        .await
+        .expect("cas")
+        .expect("kept");
+    assert_eq!(out.access_token, "same-access");
+    assert_eq!(out.refresh_token.as_deref(), Some("rt-on-disk"));
 }

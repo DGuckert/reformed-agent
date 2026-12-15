@@ -20,7 +20,7 @@ use crate::tools::vision::VisionBackend;
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
 
 const VIDEO_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
-const VIDEO_DOWNLOAD_MAX_BYTES: u64 = 100 * 1024 * 1024;
+const VIDEO_DOWNLOAD_MAX_BYTES: u64 = 104_857_600;
 
 /// Video backend that samples frames via ffmpeg and calls a vision backend.
 pub struct VisionFrameSamplingVideoBackend {

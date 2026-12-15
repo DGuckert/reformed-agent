@@ -61,7 +61,7 @@ fn open_slot_no_follow(slot: &Path) -> io::Result<Option<File>> {
     use std::os::unix::fs::OpenOptionsExt as _;
     match fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(libc::O_NOFOLLOW + libc::O_NONBLOCK)
         .open(slot)
     {
         Ok(file) => Ok(Some(file)),
@@ -72,24 +72,6 @@ fn open_slot_no_follow(slot: &Path) -> io::Result<Option<File>> {
     }
 }
 
-#[cfg(windows)]
-fn open_slot_no_follow(slot: &Path) -> io::Result<Option<File>> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    const GENERIC_READ: u32 = 0x8000_0000;
-    const READ_CONTROL: u32 = 0x0002_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    let meta = fs::symlink_metadata(slot)?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Ok(None);
-    }
-    fs::OpenOptions::new()
-        .read(true)
-        .access_mode(GENERIC_READ | READ_CONTROL)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(slot)
-        .map(Some)
-}
-
 #[cfg(unix)]
 fn is_private_regular_file(_file: &File, meta: &fs::Metadata) -> io::Result<bool> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -97,15 +79,12 @@ fn is_private_regular_file(_file: &File, meta: &fs::Metadata) -> io::Result<bool
 }
 
 #[cfg(windows)]
-fn is_private_regular_file(file: &File, meta: &fs::Metadata) -> io::Result<bool> {
-    use std::os::windows::fs::MetadataExt as _;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    Ok(meta.is_file()
-        && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-        && hermes_config::owner_only::is_file_owner_only(file)?)
-}
+#[path = "corrupt_preserve_windows.rs"]
+mod corrupt_preserve_windows;
+#[cfg(windows)]
+use corrupt_preserve_windows::{is_private_regular_file, open_slot_no_follow};
 
-fn existing_slot_matches(
+pub(super) fn existing_slot_matches(
     slot: &Path,
     target_id: Option<FileIdentity>,
     bytes: &[u8],
@@ -260,8 +239,8 @@ where
     deserializer.deserialize_any(UniqueProvidersVisitor)
 }
 
-#[derive(Deserialize)]
-struct AuthStoreForSave {
+#[derive(Debug, Deserialize)]
+pub(super) struct AuthStoreForSave {
     #[serde(default = "super::default_auth_store_version")]
     version: u32,
     #[serde(default, deserialize_with = "deserialize_unique_providers")]

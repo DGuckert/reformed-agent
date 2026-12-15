@@ -118,9 +118,7 @@ fn embedded_ipv4(ip: &Ipv6Addr) -> Option<Ipv4Addr> {
     match segments {
         [0x2002, high, low, ..] => Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low))),
         [0x64, 0xff9b, 0, 0, 0, 0, ..] => Some(Ipv4Addr::from(u128::from(*ip) as u32)),
-        [0, 0, 0, 0, 0xffff, 0, high, low] => {
-            Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
-        }
+        [0, 0, 0, 0, 0xffff, 0, _, _] => Some(Ipv4Addr::from(u128::from(*ip) as u32)),
         _ => ip.to_ipv4(),
     }
 }

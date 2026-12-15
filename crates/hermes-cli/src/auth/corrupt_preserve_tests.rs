@@ -269,4 +269,50 @@ fn unix_skips_non_private_slot_and_sets_0600_on_backups() {
     assert!(
         super::corrupt_preserve::load_auth_store_for_save(&file_parent.join("auth.json")).is_err()
     );
+
+    // Unreadable slot (PermissionDenied != NotFound) must propagate Err instead of overwriting.
+    let dir_perm = tempfile::tempdir().expect("tempdir perm");
+    let auth_perm = dir_perm.path().join("auth.json");
+    fs::write(&auth_perm, payload).expect("seed auth");
+    let blocked_slot = dir_perm.path().join("auth.json.corrupt");
+    fs::write(&blocked_slot, payload).expect("seed blocked slot");
+    fs::set_permissions(&blocked_slot, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let perm_res = super::corrupt_preserve::preserve_corrupt_bytes(&auth_perm, payload);
+    fs::set_permissions(&blocked_slot, fs::Permissions::from_mode(0o600)).expect("restore perm");
+    assert!(perm_res.is_err());
+}
+
+#[test]
+fn corrupt_preserve_slot_matching_and_providers_visitor_edge_cases() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("auth.json");
+    let payload = b"{edge-payload";
+    fs::write(&target, payload).expect("write target");
+    let target_id = hermes_config::file_identity_no_follow(&target);
+
+    // Same file as target (links == 1, same_file == true) must NOT match.
+    assert!(
+        !super::corrupt_preserve::existing_slot_matches(&target, target_id, payload)
+            .expect("same-file check")
+    );
+
+    // Directory at slot0 and different-length file at slot1 must NOT match.
+    let slot_dir = dir.path().join("slot-dir");
+    fs::create_dir(&slot_dir).expect("mkdir");
+    assert!(
+        !super::corrupt_preserve::existing_slot_matches(&slot_dir, target_id, payload)
+            .expect("dir check")
+    );
+    let slot_short = dir.path().join("slot-short");
+    fs::write(&slot_short, b"x").expect("write short");
+    assert!(
+        !super::corrupt_preserve::existing_slot_matches(&slot_short, target_id, payload)
+            .expect("len check")
+    );
+
+    // Non-map providers field triggers UniqueProvidersVisitor::expecting message.
+    let err =
+        serde_json::from_str::<super::corrupt_preserve::AuthStoreForSave>(r#"{"providers": 42}"#)
+            .expect_err("non-map providers must fail");
+    assert!(err.to_string().contains("a providers map or null"), "{err}");
 }
