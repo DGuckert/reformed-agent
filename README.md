@@ -829,9 +829,10 @@ OpenHuman runbooks and matrices:
 ### Security Posture
 
 - Skill content security scanning blocks dangerous patterns and restricted URL targets
-- Skill guard modes: `strict` (default), `relaxed` (only blocks destructive `rm` ops), `off`
-- Policy-controlled tool execution modes: `off`, `audit`, `simulate`, `enforce`
+- Skill guard modes: `strict`, `relaxed` (only blocks destructive `rm` ops), `off`
+- Policy-controlled tool execution modes: `off`, `audit` (records what it would block and lets the call run), `simulate`, `enforce`
 - Tool policy presets: `strict`, `balanced`, `dev`, `relaxed`
+- Defaults depend on the entry point. On their own, the skill guard defaults to `strict` and the tool policy to the `relaxed` preset in `enforce` mode. The `reformed` CLI app starts differently: with `HERMES_SKILL_GUARD_MODE` and `HERMES_GUARD_MODE` both unset or empty it turns the skill guard `off`, and with `HERMES_TOOL_POLICY_PRESET` unset or empty it uses the `dev` preset in `audit` mode. Until you set them, skill content is not scanned against the built-in patterns and tool-policy violations are recorded, not blocked. Setting either guard variable or the preset is enough; the CLI does not replace a mode you chose.
 - Sensitive field redaction in traces/log surfaces
 - Loaded secret values are matched exactly, whatever their shape. A loaded secret is the value of an environment variable whose name names a credential (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD`, `*_PASS`, `*_AUTH`, `Authorization` and similar; not `*_PATH`, `*_FILE`, `*_URL` or `*_ID`), whether it came from the profile's `.env`, a vault or the shell, or a credential-named value in `config.yaml`. Values under 8 characters, short words, paths, `${VAR}` references and documented placeholders such as `not-needed` or `lm-studio` do not count. Tool output and redacted text show `***` in place of the value, so a file read through a tool shows `***` and writing it back whole would store `***`. A tool call whose arguments contain the value is refused, naming the variable or config key but not the value. There is no allow-list: to use such a value in a tool call on purpose, rename or unset the variable, or move the value out of the credential-named key. Encoded or split copies are not matched, and tokens held only in the auth stores are covered by shape redaction alone.
 - Guardrails for path traversal, unsafe file ops, and runtime boundary violations
