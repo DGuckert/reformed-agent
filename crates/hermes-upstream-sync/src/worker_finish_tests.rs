@@ -21,8 +21,8 @@ struct Left {
 }
 
 /// Runs one delivery with `after`, the settings, the sync's plans and the
-/// `gh` plan, with `missing` (`git` or `cargo`) not found, and the sync and
-/// the hook limited to 2 s.
+/// `gh` plan, with `missing` (`git` or `cargo`) not found. Shorten the
+/// deadline only for cases that deliberately wait for it.
 fn one_delivery(after: &str, settings: &str, plans: &str, gh: &str, missing: &str) -> Left {
     let case = case(&format!(
         r#"{{"events": [{{"delivery_id": "d-1", "after": "{after}"}}], "settings": {{{settings}}},
@@ -37,8 +37,12 @@ fn one_delivery(after: &str, settings: &str, plans: &str, gh: &str, missing: &st
         _ => {}
     }
     let mut config = config(root.path(), &case);
-    config.sync.timeout = Duration::from_secs(2);
-    config.hook_timeout = Duration::from_secs(2);
+    if plans.contains(r#""hang""#) || plans.contains(r#""hold""#) {
+        config.sync.timeout = Duration::from_secs(2);
+    }
+    if config.assist_cmd.as_deref() == Some("hang") {
+        config.hook_timeout = Duration::from_secs(2);
+    }
     run_worker(&work.tools, &config, &queue, true).unwrap();
     let conn = Connection::open(work.dir.path().join("queue.db")).unwrap();
     let (status, attempts, error) = conn

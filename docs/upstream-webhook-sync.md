@@ -304,6 +304,8 @@ claims such a row again, and it stays `processing` when:
 
 - the worker was killed with `SIGKILL`, crashed or lost power;
 - the worker could not write the outcome (it exits 1 and names the row);
+- the worker could not wait for the sync or stop its process group,
+  even if no report has appeared yet;
 - the Rust worker was stopped (SIGTERM or SIGINT) after its sync wrote its
   report: by then the sync may have opened an issue, pushed a branch or
   opened a PR, so the row is not put back (it exits 1 and names the row).
@@ -317,14 +319,13 @@ cargo run --locked -q -p hermes-upstream-sync -- worker --recover \
   --sqlite-path .sync-queue/upstream-events.db
 ```
 
-It exits 0 once every row is settled, else 1 with the reason; run it again
-once the cause is fixed. Exit 0 does not mean no sync runs: a group left
-running (step 3) still ends its row `dead` with exit 0. Run it in the
-worker's PID namespace on the worker's host (`docker exec` into the
-worker's container, not a new container): from another namespace or host
-it cannot see the sync's group, takes the sync as ended and can put its
-row back to `pending` whilst that sync still runs, so both can publish.
-It:
+Use the original checkout, host and PID namespace. For a container, run
+the command inside the worker's container. Recovery requires an existing
+queue. It exits 1 on failure and lists unverified process groups after
+settling the remaining rows. Check those groups before restarting a
+worker. A second recovery skips rows that have already been settled.
+
+Recovery takes these steps.
 
 1. Refuses to start while a `hermes-upstream-sync worker` runs on the
    queue: workers share a lock on the file named by `--sqlite-path` with
@@ -334,18 +335,22 @@ It:
    sync recorded and `<repo-root>/.sync-reports` cannot be opened or does
    not exist (a folder that opens but fails part-way through being read
    ends the row as in step 5). The worker makes that folder before its
-   first claim, so its absence means `--repo-root` names another folder or the folder was
-   removed. Give the checkout the worker ran in. If the folder was removed,
-   recreating it empty makes every recorded sync count as having written
-   no report: do that only after checking each row's delivery as in step 5.
-3. Ends the sync each attempt started, if it still runs. The worker
-   records the sync's process group and its leader's start time when the
-   sync starts. Only a group whose leader still runs with that start time
-   is taken as the sync's: recovery sends it SIGTERM, then SIGKILL after
-   5 s, and fails if it still runs. A group led by a process with another
-   start time (a later process that took the id, or the sync seen through
-   a clock stepped since), or a group whose leader has exited whilst
-   members run on, is not signalled: the row ends as in step 5.
+   first claim. Restore the original folder where possible. If it is lost,
+   check each delivery as in step 5 before doing any more work.
+3. Checks the report directory and its `.worker-recovery-id` marker
+   against the recorded attempt. Keep that file with the original reports.
+   Recovery never creates a missing marker.
+   On Linux it also checks the boot and PID namespace. A mismatch stops
+   recovery and leaves that row `processing`, even if the group appears
+   empty. Older rows with only a timestamp follow step 5.
+   For a live group it verifies the leader before SIGTERM and again
+   before SIGKILL after 5 seconds. On Linux it checks the start time in
+   clock ticks and the leader's process file descriptor, then signals
+   each verified member through its own descriptor. If the leader changed
+   or disappeared whilst members remained, recovery leaves them alone
+   and follows step 5. Recovery checks an empty process list against
+   the operating system. An unreadable list, a hidden group or a group
+   still running after both attempts leaves the row `processing`.
 4. Puts a row back to `pending` only when its sync had no effect: it wrote
    no `upstream-sync-*.txt` in `.sync-reports` modified since 2 s before
    the claim (the margin covers file systems that keep whole seconds, so a
@@ -371,36 +376,30 @@ It:
 
 Each outcome write changes a row only while it is `processing`, so running
 the command again never gives a row a second outcome. A SIGTERM or SIGINT
-sent to recovery's process alone does not stop it: it settles the remaining
-rows, cuts each of their hooks short and exits 143 or 130. Ctrl+C at a
-terminal also reaches the `ps` and `kill` processes recovery runs, which
-share its process group: if the signal ends a `ps` that is reading the process
-list, recovery exits 1 and leaves the remaining rows `processing` for the
-next run.
+stops recovery before the next row and leaves the remaining rows
+`processing`. Recovery exits 143 or 130 unless an error takes precedence. Ctrl+C at a
+terminal can interrupt a process listing. If that happens, recovery
+exits 1 and leaves the remaining rows `processing` for the next run.
 
-Limits: a process the sync started that left its process group (`setsid`)
-is not tracked. The checks after the sync (CLI and global parity drift,
-upkeep issues) are not tracked either, but a row whose sync got that far
-wrote a report and is never run again. The leader's start time is checked
-once, to the second. Every later read asks only whether a group of that id
-has members, so until the SIGKILL (up to about 5 s later) recovery takes
-any group holding the id as the sync's: if the sync's group ends and a new
-group gets the id between any 2 of those reads or between a read and a
-signal (between 2 reads, a 50 ms wait and one process listing; between
-a read and a signal, a log line and the launch of `kill`; none has a hard
-bound under load), that group is signalled. A new leader that took the
-id within the recorded second also passes the check, as does one started
-as long after that second as the clock has since been stepped back. Each
-case needs the system's process ids to come round to the same number in
-that time.
-Recovery sees only the processes of its own PID namespace and host (see
-above). A `--repo-root` naming another checkout that has its own
-`.sync-reports` is not detected. The worker
-itself, outside recovery, still retries a sync it killed at its timeout
-or could not wait for, even after that sync wrote its report, so such a
-row can open a second branch and PR. Recovery is run by hand: there is no
-lease, so unattended use needs a person or supervisor to run it after a
-worker dies.
+Recovery cannot follow children that leave their process group or checks
+that run after the sync. A row that reached those checks has a report.
+On Linux, older kernels can share an inode across process descriptors.
+A replacement would also have to reuse the group number in the same
+clock tick to match the recorded start. Other Unix systems compare start
+times to the second. A replacement within that second or between the
+last check and the group signal can still receive the signal on those
+systems. A missing process descriptor or a failed identity read never
+authorises a signal.
+
+After signalling the group, the Unix worker waits for the leader and
+allows up to 1 second to confirm the group has gone. If it cannot
+confirm this, the row stays `processing`.
+
+A timeout leaves the row for recovery when a report may have been
+written. With no report and successful cleanup the usual retry limit
+applies. A failed wait always leaves the row for recovery. Manual
+recovery has no lease. Arrange for an operator to inspect the queue and
+run recovery after a worker dies.
 
 ## Reliability Notes
 

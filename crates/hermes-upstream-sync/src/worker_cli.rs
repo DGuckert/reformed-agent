@@ -140,7 +140,8 @@ pub struct WorkerArgs {
     #[arg(long, default_value_t = 40)]
     pub upkeep_commit_max_per_event: i64,
     /// Settle the rows a stopped or killed worker left `processing`, then
-    /// exit. Refused while a worker runs on the queue.
+    /// exit. Requires an existing queue with no active worker. Exits 1 if
+    /// any recorded process group cannot be verified.
     #[arg(long)]
     pub recover: bool,
 }
@@ -388,7 +389,12 @@ pub fn run(args: &WorkerArgs) -> Result<(), (u8, String)> {
     #[cfg(unix)]
     watch_signals(Arc::clone(&tools.stop), Arc::clone(&caught)).map_err(|e| (1, e))?;
     let config = config(args, std::env::var("UPSTREAM_SYNC_ASSIST_CMD").ok());
-    let queue = SqliteQueue::open(&args.sqlite_path).map_err(|e| (1, e))?;
+    let queue = if args.recover {
+        SqliteQueue::for_recovery(&args.sqlite_path)
+    } else {
+        SqliteQueue::open(&args.sqlite_path)
+    }
+    .map_err(|e| (1, e))?;
     let _lock = lock(&args.sqlite_path, args.recover).map_err(|e| (1, e))?;
     let result = if args.recover {
         recover(&tools, &config, &queue)

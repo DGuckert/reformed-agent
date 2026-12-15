@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::event::SyncEvent;
 
@@ -21,7 +21,7 @@ pub struct Stranded {
     pub attempts: i64,
     /// `updated_at`: when the attempt was claimed.
     pub claimed: String,
-    /// The process group and leader start time [`SqliteQueue::record_sync`]
+    /// The process group and leader identity [`SqliteQueue::record_sync`]
     /// recorded, if any.
     pub sync: Option<(u32, String)>,
     /// Without its payload, which recovery does not need.
@@ -67,7 +67,7 @@ CREATE INDEX IF NOT EXISTS idx_queue_events_status_created ON queue_events(statu
 /// rows by column name, so it still shares the file): the SHA-256 of the
 /// body each delivery came with, unique where known; and the process group
 /// of the sync started for the row's current attempt with its leader's
-/// start time, so recovery can tell whether that sync still runs.
+/// identity, so recovery can tell whether that sync still runs.
 const ADDED_COLUMNS: [(&str, &str); 3] = [
     ("body_sha256", "TEXT"),
     ("sync_pgid", "INTEGER"),
@@ -81,11 +81,25 @@ impl SqliteQueue {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
         }
+        Self::initialise(path, true)
+    }
+
+    pub fn for_recovery(path: &Path) -> Result<SqliteQueue, String> {
+        Self::initialise(path, false)
+            .map_err(|e| format!("cannot recover queue {}: {e}", path.display()))
+    }
+
+    fn initialise(path: &Path, create: bool) -> Result<SqliteQueue, String> {
         let queue = SqliteQueue {
             path: path.to_path_buf(),
         };
         retry_busy(|timeout| {
-            let mut conn = queue.connect(timeout)?;
+            let mut conn = queue.connection(timeout, create)?;
+            if !create {
+                conn.prepare(
+                    "SELECT id, delivery_id, status, attempts, updated_at FROM queue_events",
+                )?;
+            }
             conn.execute_batch("PRAGMA journal_mode=WAL;")?;
             // A read first: `IF NOT EXISTS` and the column check write nothing when the
             // schema is current, so an open waits for no writer. Otherwise the first
@@ -111,7 +125,13 @@ impl SqliteQueue {
     }
 
     fn connect(&self, timeout: Duration) -> rusqlite::Result<Connection> {
-        let conn = Connection::open(&self.path)?;
+        self.connection(timeout, false)
+    }
+
+    fn connection(&self, timeout: Duration, create: bool) -> rusqlite::Result<Connection> {
+        let mut flags = OpenFlags::default();
+        flags.set(OpenFlags::SQLITE_OPEN_CREATE, create);
+        let conn = Connection::open_with_flags(&self.path, flags)?;
         // Each call closes its own connection. Closing the last one would take an exclusive
         // lock, checkpoint the whole WAL with its own syncs and delete it, whilst other
         // workers wait; on slow storage that outlasts their busy budget. Commits still sync
@@ -234,7 +254,7 @@ impl SqliteQueue {
     }
 
     /// Records the sync started for the row's current attempt: its process
-    /// group and the group leader's start time.
+    /// group and its leader's identity in the original report directory.
     pub fn record_sync(&self, id: i64, pgid: u32, started: &str) -> Result<bool, QueueError> {
         self.write(
             "UPDATE queue_events SET sync_pgid=?1, sync_started=?2 WHERE id=?3 AND status='processing'",

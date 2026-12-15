@@ -413,10 +413,58 @@ fn strand(dir: &Path, pgid: u32) {
     .unwrap();
 }
 
-/// A recorded group led by a process that started at another time is a
-/// later process that took the id, or the sync seen through a clock stepped
-/// since the record: recovery cannot tell which, so it signals nothing and
-/// ends the row `dead` with its outcome unknown, never running it again.
+#[test]
+fn recovery_refuses_to_create_a_queue_or_use_an_unrelated_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("q.db");
+    let mut command = worker(dir.path(), "quick");
+    command.arg("--recover");
+    fs::remove_file(&db).unwrap();
+    let out = command.output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!db.exists());
+
+    let conn = Connection::open(&db).unwrap();
+    conn.execute("CREATE TABLE unrelated(id INTEGER)", [])
+        .unwrap();
+    drop(conn);
+    let before = fs::read(&db).unwrap();
+    assert_eq!(command.output().unwrap().status.code(), Some(1));
+    assert_eq!(fs::read(&db).unwrap(), before);
+}
+
+#[test]
+fn recovery_settles_later_rows_but_reports_unverified_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    strand(dir.path(), i32::MAX as u32);
+    let db = dir.path().join("q.db");
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "INSERT INTO queue_events
+         (delivery_id,event_name,repository,ref,before_sha,after_sha,compare_url,
+          pushed_at,payload_json,status,attempts,created_at,updated_at)
+         SELECT 'd-2',event_name,repository,ref,before_sha,after_sha,compare_url,
+                pushed_at,payload_json,status,attempts,created_at,updated_at
+         FROM queue_events",
+    )
+    .unwrap();
+    let (code, stderr) = recover(dir.path());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("2147483647"), "{stderr}");
+    let dead: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM queue_events WHERE status='dead'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(dead, 2);
+    assert_eq!(runs(dir.path()), "hook\nhook\n");
+    assert_eq!(recover(dir.path()).0, Some(0));
+    assert_eq!(runs(dir.path()), "hook\nhook\n");
+}
+
+/// Legacy timestamps cannot establish the original process or its host.
 #[test]
 fn recovery_leaves_a_leader_with_another_start_time_running_and_the_row_dead() {
     let dir = tempfile::tempdir().unwrap();
@@ -430,7 +478,7 @@ fn recovery_leaves_a_leader_with_another_start_time_running_and_the_row_dead() {
     let left = alive(&other.id().to_string());
     other.kill().unwrap();
     other.wait().unwrap();
-    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
     assert!(
         left,
         "recovery signalled a group it could not tell was the sync's"
@@ -440,8 +488,8 @@ fn recovery_leaves_a_leader_with_another_start_time_running_and_the_row_dead() {
     let pid = other.id();
     assert!(
         error.starts_with(&format!(
-            "outcome unknown, not run again: process {pid} leads its group but started at "
-        )) && error.contains(", not at Thu Jan  1 00:00:00 1970 as recorded, so whether it is the sync cannot be told; it was left running"),
+            "outcome unknown, not run again: process group {pid} has no matching recovery context, so it was left alone"
+        )),
         "{error}"
     );
     assert_eq!(runs(dir.path()), "hook\n");
@@ -470,7 +518,7 @@ fn recovery_leaves_a_group_without_its_leader_running_and_the_row_dead() {
     let left = member.try_wait().unwrap().is_none();
     member.kill().unwrap();
     member.wait().unwrap();
-    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(code, Some(1), "{stderr}");
     assert!(
         left,
         "recovery signalled a group it could not tell was the sync's"
@@ -480,7 +528,7 @@ fn recovery_leaves_a_group_without_its_leader_running_and_the_row_dead() {
     assert_eq!(
         error,
         format!(
-            "outcome unknown, not run again: process group {} runs without its leader, so whether it is the sync's cannot be told; it was left running; check the upstream sync branches, PRs and issues before queueing it again",
+            "outcome unknown, not run again: process group {} has no matching recovery context, so it was left alone; check the upstream sync branches, PRs and issues before queueing it again",
             leader.id()
         )
     );
@@ -498,11 +546,22 @@ fn recovery_changes_nothing_when_the_report_folder_cannot_be_read() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("q.db");
         let reports = dir.path().join("repo/.sync-reports");
+        if case == "unreadable" {
+            // A privileged runner can open a mode-000 directory. Check
+            // before starting any child so skipping cannot strand a sync.
+            fs::create_dir_all(&reports).unwrap();
+            fs::set_permissions(&reports, fs::Permissions::from_mode(0o000)).unwrap();
+            let readable = fs::read_dir(&reports).is_ok();
+            fs::set_permissions(&reports, fs::Permissions::from_mode(0o700)).unwrap();
+            if readable {
+                continue;
+            }
+        }
         let mut running = start(dir.path(), "hang", "sync");
         signal(&mut running, "KILL");
         let (root, error) = match case {
             "missing" => {
-                fs::remove_dir_all(&reports).unwrap();
+                fs::rename(&reports, dir.path().join("original-reports")).unwrap();
                 (
                     dir.path().join("repo"),
                     "No such file or directory (os error 2)",
@@ -530,13 +589,24 @@ fn recovery_changes_nothing_when_the_report_folder_cannot_be_read() {
             )),
             "{case}: {stderr}"
         );
+        if case == "wrong root" {
+            fs::create_dir_all(root.join(".sync-reports")).unwrap();
+            let other = worker_at(dir.path(), &root, "quick")
+                .arg("--recover")
+                .output()
+                .unwrap();
+            assert_eq!(other.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&other.stderr).contains("row left processing"));
+        }
         assert!(alive(&running.grandchild), "{case}: the sync was signalled");
         assert_eq!(
             row(&db),
             ("processing".to_string(), 1, String::new()),
             "{case}"
         );
-        fs::create_dir_all(&reports).unwrap();
+        if case == "missing" {
+            fs::rename(dir.path().join("original-reports"), &reports).unwrap();
+        }
         fs::set_permissions(&reports, fs::Permissions::from_mode(0o700)).unwrap();
         let (code, stderr) = recover(dir.path());
         assert_eq!(code, Some(0), "{case}: {stderr}");

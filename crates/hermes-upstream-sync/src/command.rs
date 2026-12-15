@@ -114,7 +114,7 @@ pub enum WorkerError {
     Read { command: String, error: io::Error },
     /// Killed, with its process group, because the worker was stopped.
     Stopped { command: String },
-    /// The wait for the child failed (for example `SIGCHLD` is ignored).
+    /// The child could not be waited for or its group could not be stopped.
     Wait { command: String, error: io::Error },
     /// A file the worker writes could not be written.
     Write { path: String, error: io::Error },
@@ -281,6 +281,7 @@ pub fn run_ended(
         kill_tree(&mut child).map_err(wait_error)?;
     }
     let mut signalled = !exited || reaped;
+    let mut cleanup = Ok(());
     let mut text = |stream: Receiver<io::Result<Vec<u8>>>| {
         let result = match collect(&command, &stream, deadline, stop) {
             Some(read) => read.and_then(|bytes| {
@@ -291,13 +292,20 @@ pub fn run_ended(
             None => Err(interrupted()),
         };
         if result.is_err() && !signalled {
-            let _ = kill_tree(&mut child);
+            cleanup = kill_tree(&mut child);
             signalled = true;
         }
         result
     };
     let (stdout, stderr) = (text(stdout), text(stderr));
+    cleanup.map_err(wait_error)?;
+    #[cfg(unix)]
+    let group = (signalled && !reaped).then(|| rustix::process::Pid::from_child(&child));
     let status = child.wait().map_err(wait_error)?;
+    #[cfg(unix)]
+    if let Some(group) = group {
+        wait_for_group(group, Duration::from_secs(1)).map_err(wait_error)?;
+    }
     if let Some(error) = interruption {
         if killed(status) || matches!(error, WorkerError::TimedOut { .. }) {
             return Err(error);
@@ -460,117 +468,63 @@ fn collect(
     }))
 }
 
-/// The caller owns the unreaped leader and waits after collecting both pipes.
+#[cfg(unix)]
+fn group_gone(group: rustix::process::Pid) -> io::Result<bool> {
+    match rustix::process::test_kill_process_group(group) {
+        Err(rustix::io::Errno::SRCH) => Ok(true),
+        Ok(()) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// Success from a group signal only establishes that at least one member
+// received it. After waiting for the leader, only probe. Never signal again.
+#[cfg(unix)]
+fn wait_for_group(group: rustix::process::Pid, grace: Duration) -> io::Result<()> {
+    if wait_until(Instant::now() + grace, &AtomicBool::new(false), || {
+        group_gone(group)
+    })? {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "sync process group still present after cleanup",
+        ))
+    }
+}
+
+/// The caller owns the unreaped leader. Stopping the leader alone cannot
+/// establish that a descendant will not write a report after we return.
 fn kill_tree(child: &mut Child) -> io::Result<()> {
     #[cfg(unix)]
     {
         use rustix::process::{kill_process_group, Pid, Signal};
-        if kill_process_group(Pid::from_child(child), Signal::KILL).is_ok() {
-            return Ok(());
+        if let Err(error) = kill_process_group(Pid::from_child(child), Signal::KILL) {
+            if child.kill().is_ok() {
+                let _ = child.wait();
+            } else {
+                let _ = child.try_wait();
+            }
+            return Err(error.into());
         }
+        Ok(())
     }
+    #[cfg(not(unix))]
     child.kill()
 }
 
-/// How long recovery waits for a stranded sync's group after SIGTERM, and
-/// again after SIGKILL.
-pub const STOP_GRACE: Duration = Duration::from_secs(5);
-
-/// Each process in group `pgid` (above 1) with its start time, read by
-/// `ps` in UTC and the C locale, so two readings of one process match.
 #[cfg(unix)]
-pub fn group(pgid: u32) -> Result<Vec<(u32, String)>, String> {
-    let out = Command::new("ps")
-        .args(["-A", "-o", "pgid=,pid=,lstart="])
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .ok_or("the process list could not be read with ps")?;
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let group: u32 = words.next()?.parse().ok()?;
-            let pid: u32 = words.next()?.parse().ok()?;
-            (pgid > 1 && group == pgid).then(|| (pid, words.collect::<Vec<_>>().join(" ")))
-        })
-        .collect())
-}
+mod recovery;
+#[cfg(unix)]
+pub(crate) use recovery::{leader_start, stop_group};
 
-/// No process groups elsewhere: a sync's group is never recorded.
 #[cfg(not(unix))]
-pub fn group(_: u32) -> Result<Vec<(u32, String)>, String> {
-    Err("process groups are not read on this system".to_string())
+pub fn leader_start(_: u32, _: &Path) -> Result<String, String> {
+    Err("process groups are not read on this system".into())
 }
 
-/// The start time of `pid`, which leads its own group.
-pub fn leader_start(pid: u32) -> Result<String, String> {
-    group(pid)?
-        .into_iter()
-        .find(|(member, _)| *member == pid)
-        .map(|(_, start)| start)
-        .ok_or(format!("process {pid} is not running"))
-}
-
-/// Ends the group that `pgid` led from `started`, if it runs: SIGTERM, then
-/// SIGKILL after [`STOP_GRACE`]. A group is taken as the sync's only when
-/// its leader runs with the start time recorded, to the second, and that is
-/// checked once. Every later read asks only whether a group of that id has
-/// members, so until the SIGKILL (up to about 5 s later) another group is
-/// signalled if the sync's group ends and a new group gets the id between
-/// any 2 of those reads or between a read and a signal (between 2 reads, a
-/// 50 ms wait and one `ps` run; between a read and a signal, a log line and
-/// the launch of `kill`; none has a hard bound under load). A new leader
-/// that took the id within the recorded second also passes the check, as
-/// does one started as long after that second as the clock has since been
-/// stepped back. Each case needs process ids to come round to the same
-/// number in that time.
-/// `Ok(Some(reason))`, with nothing signalled, when the group runs but that
-/// cannot be told: a leader with another start time (a later process that
-/// took the id, or a clock stepped since the record), or members without
-/// their leader (the sync's, or a later group's once the sync's had ended).
-/// `Err` when it still runs after both signals.
-pub fn stop_group(pgid: u32, started: &str) -> Result<Option<String>, String> {
-    let members = group(pgid)?;
-    match members.iter().find(|(pid, _)| *pid == pgid) {
-        Some((_, start)) if start != started => {
-            return Ok(Some(format!(
-                "process {pgid} leads its group but started at {start}, not at {started} as recorded, so whether it is the sync cannot be told; it was left running"
-            )));
-        }
-        None if !members.is_empty() => {
-            return Ok(Some(format!(
-                "process group {pgid} runs without its leader, so whether it is the sync's cannot be told; it was left running"
-            )));
-        }
-        _ => {}
-    }
-    // Here the group was empty or its leader ran with the recorded start
-    // time. Later reads ask only whether the group has members, so they can
-    // see a later group that took the id (see above).
-    let running = || group(pgid).map(|members| !members.is_empty());
-    for signal in ["TERM", "KILL"] {
-        if !running()? {
-            return Ok(None);
-        }
-        log(
-            Level::Warning,
-            &format!("sending SIG{signal} to process group {pgid}, a sync left running"),
-        );
-        let _ = Command::new("kill")
-            .args([format!("-{signal}"), "--".into(), format!("-{pgid}")])
-            .status();
-        let until = Instant::now() + STOP_GRACE;
-        while running()? && Instant::now() < until {
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-    (!running()?).then_some(None).ok_or(format!(
-        "process group {pgid}, a sync left running, did not end"
-    ))
+#[cfg(not(unix))]
+pub fn stop_group(_: u32, _: &str, _: &Path) -> Result<Option<String>, String> {
+    Err("process groups are not read on this system".into())
 }
 
 /// Reads a pipe to its end on its own thread, so a child that fills one
@@ -592,6 +546,16 @@ mod tests {
     use std::sync::mpsc::channel;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn killing_only_the_child_does_not_count_as_group_cleanup() {
+        // The child inherits our group, so it has no group of its own.
+        let mut child = Command::new("sleep").arg("10").spawn().unwrap();
+        let result = kill_tree(&mut child);
+        assert!(result.is_err());
+        assert!(killed(child.try_wait().unwrap().unwrap()));
+    }
 
     struct Failing;
 

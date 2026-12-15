@@ -173,6 +173,8 @@ fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_wait_that_fails_is_an_error_at_once() {
+    use crate::queue::Publisher;
+
     const INNER: &str = "HERMES_TEST_SIGCHLD_IGNORED";
     if std::env::var_os(INNER).is_none() {
         let out = Command::new("bash")
@@ -203,6 +205,21 @@ fn a_wait_that_fails_is_an_error_at_once() {
     .unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10), "{error}");
     assert!(error.to_string().contains("not waited for"), "{error}");
+
+    // With no report yet a child could still write one. A failed wait
+    // must leave the claimed row for recovery instead of retrying it.
+    let queue = crate::queue::SqliteQueue::open(&dir.path().join("queue.db")).unwrap();
+    let spec = case(r#"{"settings":{}}"#);
+    let event = crate::worker_git_tests::event(&spec);
+    assert!(queue.enqueue(&event, &event.delivery_id).unwrap());
+    let mut tools = crate::command::Tools::from_path(None);
+    tools.bash = "true".into();
+    let config = crate::worker_loop_tests::config(dir.path(), &spec);
+    let error = crate::worker::run_worker(&tools, &config, &queue, true).unwrap_err();
+    assert!(error.contains("sync may still be running"), "{error}");
+    let processing = queue.processing().unwrap();
+    assert_eq!(processing.len(), 1);
+    assert_eq!(processing[0].attempts, 1);
 }
 
 /// (i) Output that cannot be used ends the run with the whole group killed:

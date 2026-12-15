@@ -36,11 +36,9 @@
 //!   issue on each run, never runs twice for one delivery; a report or
 //!   check error is added to the note as `check_error=<error>`. After exit
 //!   0 the checks run even when the report cannot be read, with the outcome
-//!   `unknown`. A sync that did not finish (not started, killed at its
-//!   timeout, any other exit, or a report that cannot be read after a
-//!   non-zero exit), or a check error after it, is a failed attempt,
-//!   retried and then `dead`; the attempt's error is the row's
-//!   `last_error`.
+//!   `unknown`. A timeout or failed wait after a possible external effect
+//!   leaves the row for recovery. Other unfinished syncs are retried
+//!   up to the attempt limit, then marked `dead`.
 //! - The sync's output is decoded lossily (an invalid byte becomes
 //!   U+FFFD), where the script raised. A failed sync's `last_error` is the
 //!   last 1,000 characters of its own output (stdout, a newline, stderr)
@@ -254,7 +252,7 @@ fn run_sync(
     event: &SyncEvent,
     options: &SyncOptions,
     spawned: &dyn Fn(u32),
-) -> Result<SyncRun, String> {
+) -> Result<SyncRun, WorkerError> {
     let args = sync_args(root, report_dir, options);
     let after: String = event.after_sha.chars().take(12).collect();
     log(
@@ -275,9 +273,13 @@ fn run_sync(
         &tools.stop,
         lossy,
         spawned,
-    )
-    .map_err(|e| e.to_string())?;
-    let text = |stream: Result<String, WorkerError>| stream.unwrap_or_else(|e| e.to_string());
+    )?;
+    let text = |stream: Result<String, WorkerError>| {
+        stream.unwrap_or_else(|e| {
+            log(Level::Warning, &format!("sync output incomplete: {e}"));
+            e.to_string()
+        })
+    };
     let output = format!("{}\n{}", text(out.stdout), text(out.stderr));
     let named = output
         .split(LINE_BREAKS)
@@ -367,23 +369,16 @@ fn state_path(config: &WorkerConfig, report_dir: &str) -> String {
     }
 }
 
-/// One attempt: `Ok((status, note))` when it ends the row, `Err(error)`
-/// when it failed. `report` is set as soon as the sync names one. A sync
-/// that finished ends the row with its own status whatever fails after
-/// it: a report that cannot be read or a check that fails is added to the
-/// note as `check_error=`, so the sync never runs twice for one delivery.
-fn attempt(
+/// A finished sync keeps its status even if its report or a later check
+/// fails. Append the error to the note so it does not prompt a retry.
+fn finish(
     tools: &Tools,
     config: &WorkerConfig,
     event: &SyncEvent,
-    report: &mut String,
-    spawned: &dyn Fn(u32),
+    sync: SyncRun,
+    report_dir: &str,
 ) -> Result<(String, String), String> {
-    let root = config.repo_root.as_path();
-    let report_dir = path_str(&root.join(".sync-reports"));
-    let sync = run_sync(tools, root, &report_dir, event, &config.sync, spawned)?;
-    report.clone_from(&sync.report_path);
-    let checked = checks(tools, config, event, &sync, &report_dir);
+    let checked = checks(tools, config, event, &sync, report_dir);
     let Some(status) = sync.finished else {
         return checked;
     };
@@ -534,7 +529,8 @@ fn report_since(report_dir: &Path, since: SystemTime) -> io::Result<Option<Strin
 /// is recorded in the row when it starts, for [`recover`]. A row whose
 /// attempt failed once the worker was stopped goes back to `pending` with
 /// the claim's attempt taken back, unless its sync wrote a report: that row
-/// stays `processing` for [`recover`] and the worker fails. As in the
+/// stays `processing` for [`recover`] and the worker fails. A failed wait
+/// or failed group cleanup also leaves the row for recovery. As in the
 /// script, the row stays `processing` if the worker is killed (`SIGKILL`)
 /// before the outcome is written, and a kill after it loses the hook. An
 /// outcome write the queue's lock holds past its busy budget is tried again
@@ -560,14 +556,47 @@ pub fn process(
             .map_err(unwritten);
     }
     let claimed = hermes_py::utc_isoformat();
+    let root = config.repo_root.as_path();
+    let reports = root.join(".sync-reports");
+    let report_dir = path_str(&reports);
     // A record that fails leaves the row with no group, which recovery reads
     // as an outcome it cannot know. The sync's timeout starts once it is written.
     let record = |pid| {
-        let _ = leader_start(pid)
-            .and_then(|start| until_written(tools, || queue.record_sync(item.id, pid, &start)));
+        if cfg!(unix) {
+            let saved = leader_start(pid, &reports)
+                .and_then(|start| until_written(tools, || queue.record_sync(item.id, pid, &start)));
+            match saved {
+                Ok(true) => {}
+                Ok(false) => log(
+                    Level::Warning,
+                    &format!("{row}: queue ignored the sync record"),
+                ),
+                Err(e) => log(
+                    Level::Warning,
+                    &format!("{row}: sync identity not recorded: {e}"),
+                ),
+            }
+        }
     };
+    let sync = run_sync(tools, root, &report_dir, event, &config.sync, &record);
+    if let Err(error) = &sync {
+        let reason = match error {
+            WorkerError::Wait { .. } => Some("the sync may still be running".into()),
+            WorkerError::TimedOut { .. } => effect(&reports, &claimed),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Err(format!(
+                "{row} is still processing: {error}, and {reason}; run `worker --recover` once no worker runs"
+            ));
+        }
+    }
     let mut report = String::new();
-    match attempt(tools, config, event, &mut report, &record) {
+    let result = sync.map_err(|e| e.to_string()).and_then(|sync| {
+        report.clone_from(&sync.report_path);
+        finish(tools, config, event, sync, &report_dir)
+    });
+    match result {
         Ok((status, note)) => {
             let written = until_written(tools, || queue.mark_done(item.id, &status, Some(&note)));
             if written.map_err(unwritten)? && status != "done" {
@@ -575,7 +604,7 @@ pub fn process(
             }
         }
         Err(error) if tools.stop.load(Ordering::SeqCst) => {
-            if let Some(reason) = effect(&config.repo_root.join(".sync-reports"), &claimed) {
+            if let Some(reason) = effect(&reports, &claimed) {
                 return Err(format!(
                     "{row} is still processing: the worker stopped its sync, and {reason}; run `worker --recover` once no worker runs"
                 ));
@@ -646,7 +675,8 @@ pub(crate) fn until_written(
 /// first. A row whose sync wrote no report since the claim goes back to
 /// `pending` with its attempt counted; any other (a report, no group
 /// recorded, or a group it cannot tell is the sync's) is `dead` with its
-/// outcome unknown, and the hook runs once for it.
+/// outcome unknown, and the hook runs once for it. Report unverified
+/// groups after settling the remaining rows.
 pub fn recover(tools: &Tools, config: &WorkerConfig, queue: &SqliteQueue) -> Result<(), String> {
     let report_dir = config.repo_root.join(".sync-reports");
     let stranded = queue.processing()?;
@@ -658,18 +688,29 @@ pub fn recover(tools: &Tools, config: &WorkerConfig, queue: &SqliteQueue) -> Res
             )
         })?;
     }
+    let mut unverified = Vec::new();
     for stranded in stranded {
+        if tools.stop.load(Ordering::SeqCst) {
+            break;
+        }
         let event = &stranded.event;
         let row = format!("row {} (delivery={})", stranded.id, event.delivery_id);
         let unknown = match &stranded.sync {
-            Some((pgid, started)) => stop_group(*pgid, started)
-                .map_err(|e| format!("{row}: {e}"))?
-                .or_else(|| effect(&report_dir, &stranded.claimed)),
+            Some((pgid, started)) => {
+                let reason =
+                    stop_group(*pgid, started, &report_dir).map_err(|e| format!("{row}: {e}"))?;
+                if reason.is_some() {
+                    unverified.push(pgid.to_string());
+                }
+                reason.or_else(|| effect(&report_dir, &stranded.claimed))
+            }
             None => Some("no sync was recorded for the attempt, so one may still run".into()),
         };
         let Some(reason) = unknown else {
             let note = "recovered: its sync wrote no report, so it had no effect; run again";
-            queue.release(stranded.id, stranded.attempts, note)?;
+            if !queue.release(stranded.id, stranded.attempts, note)? {
+                return Err(format!("{row}: could not return the row to pending"));
+            }
             log(Level::Warning, &format!("{row} is pending again: {note}"));
             continue;
         };
@@ -681,7 +722,14 @@ pub fn recover(tools: &Tools, config: &WorkerConfig, queue: &SqliteQueue) -> Res
             run_assist_hook(tools, config, event, "", "dead");
         }
     }
-    Ok(())
+    if unverified.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "check process groups left unverified: {}",
+            unverified.join(", ")
+        ))
+    }
 }
 
 /// `worker_loop`: claims and runs rows until [`Tools::stop`] is set,

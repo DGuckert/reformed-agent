@@ -196,6 +196,31 @@ fn loop_case(id: &str, settings: &str, plans: &str, gh: &str) -> Py {
     ))
 }
 
+/// A report is written before publishing. A timeout must not publish a
+/// second time while the first attempt's outcome remains unknown.
+#[test]
+fn a_timeout_after_a_report_requires_recovery() {
+    let case = loop_case(
+        "d-1",
+        r#""assist_cmd": "notify""#,
+        r#""1": {"report": "started\n", "code": "hang"}"#,
+        "",
+    );
+    let root = repository();
+    let work = work(root.path(), &case);
+    let queue = prepare(&work, &case);
+    let mut config = config(root.path(), &case);
+    config.sync.timeout = Duration::from_secs(2);
+    let error = run_worker(&work.tools, &config, &queue, true).unwrap_err();
+    assert!(error.contains("worker --recover"), "{error}");
+    assert_eq!(queue.processing().unwrap().len(), 1);
+    crate::worker::recover(&work.tools, &config, &queue).unwrap();
+    let rows = aliased(&rows(&work), root.path());
+    assert!(rows.contains(r#""dead", 1"#), "{rows}");
+    assert!(rows.contains("wrote the report"), "{rows}");
+    assert_eq!(work.log().iter().filter(|e| e[0] == "hook").count(), 1);
+}
+
 /// (a) A sync run past its timeout is killed and is a failed attempt: the
 /// row is retried and then `dead`, never left `processing`, and the hook
 /// is told.
