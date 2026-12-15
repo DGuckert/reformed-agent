@@ -844,7 +844,9 @@ jobs:
           grep -F skills_list tools.txt
 
   # Builds the container image from each staged Linux binary and runs it on
-  # its own architecture. Nothing is pushed here; the container job pushes.
+  # its own architecture (arm/v7 and riscv64 under QEMU, 386 natively on
+  # x86_64). Nothing is pushed here; the container job pushes. arch is
+  # buildx's TARGETARCH, the directory the Dockerfile copies from.
   container-build:
     needs: [qualify, stage]
     strategy:
@@ -852,16 +854,33 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-latest
+            platform: linux/amd64
             arch: amd64
             artifact: reformed-agent-linux-x86_64-musl.tar.gz
           - runner: ubuntu-24.04-arm
+            platform: linux/arm64
             arch: arm64
             artifact: reformed-agent-linux-aarch64.tar.gz
+          - runner: ubuntu-latest
+            platform: linux/arm/v7
+            arch: arm
+            artifact: reformed-agent-linux-armv7-musl.tar.gz
+            qemu: arm
+          - runner: ubuntu-latest
+            platform: linux/386
+            arch: "386"
+            artifact: reformed-agent-linux-i686-musl.tar.gz
+          - runner: ubuntu-latest
+            platform: linux/riscv64
+            arch: riscv64
+            artifact: reformed-agent-linux-riscv64-musl.tar.gz
+            qemu: riscv64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
       contents: read
     env:
+      PLATFORM: ${{ matrix.platform }}
       ARCH: ${{ matrix.arch }}
       ARTIFACT: ${{ matrix.artifact }}
     steps:
@@ -877,6 +896,14 @@ jobs:
       - name: Check the archive against SHA256SUMS
         working-directory: staged
         run: grep -F "  ${ARTIFACT}" SHA256SUMS | sha256sum -c -
+      - name: Register QEMU user emulation
+        if: matrix.qemu
+        env:
+          QEMU_ARCH: ${{ matrix.qemu }}
+        run: |
+          docker run --rm --privileged \
+            tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+            --install "${QEMU_ARCH}"
       - name: Build and run the image
         env:
           VERSION: ${{ needs.qualify.outputs.version }}
@@ -884,16 +911,16 @@ jobs:
           mkdir -p "context/${ARCH}"
           tar -xzf "staged/${ARTIFACT}" -C "context/${ARCH}" reformed
           cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md context/
-          docker build --platform "linux/${ARCH}" -f docker/Dockerfile.release -t reformed-agent:smoke context
+          docker build --platform "${PLATFORM}" -f docker/Dockerfile.release -t reformed-agent:smoke context
           ref=reformed-agent:smoke
           # Keep in step with the same checks in container-verify.
-          test "$(docker image inspect --format '{{.Config.User}}' "${ref}")" = 10000:10000
-          docker run --rm --network none "${ref}" --version | tee version.txt
+          test "$(docker image inspect --format '{{.Architecture}} {{.Config.User}}' "${ref}")" = "${ARCH} 10000:10000"
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" --version | tee version.txt
           grep -F "${VERSION#v}" version.txt
-          docker run --rm --network none "${ref}" tools list > tools.txt
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" tools list > tools.txt
           grep -F skills_list tools.txt
           # Runs bash, then sh and git, and writes its report under /data.
-          docker run --rm --network none "${ref}" slo-rollback --repo-root /data \
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" slo-rollback --repo-root /data \
             --check-cmd 'sh -c "test -w /data && git --version"' --rollback-cmd true --dry-run
 
   # Signs and attests only assets every smoke job passed, then installs the
@@ -1039,7 +1066,7 @@ jobs:
 
   # Pushes the image built from the published Linux binaries by digest only,
   # then signs and attests that digest. Nothing is tagged until
-  # container-verify has run it on both architectures.
+  # container-verify has run it on all 5 platforms.
   container:
     concurrency:
       group: release-container
@@ -1082,18 +1109,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p context/amd64 context/arm64
+          # Each directory is buildx's TARGETARCH for its platform.
+          mkdir -p context/amd64 context/arm64 context/arm context/386 context/riscv64
           tar -xzf dist/reformed-agent-linux-x86_64-musl.tar.gz -C context/amd64 reformed
           tar -xzf dist/reformed-agent-linux-aarch64.tar.gz -C context/arm64 reformed
+          tar -xzf dist/reformed-agent-linux-armv7-musl.tar.gz -C context/arm reformed
+          tar -xzf dist/reformed-agent-linux-i686-musl.tar.gz -C context/386 reformed
+          tar -xzf dist/reformed-agent-linux-riscv64-musl.tar.gz -C context/riscv64 reformed
           cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md context/
           printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-          # Emulation runs only the arm64 apt-get step; nothing is compiled.
+          # Emulation runs only the arm64, arm/v7 and riscv64 apt-get steps (386
+          # runs natively); nothing is compiled.
           docker run --rm --privileged \
             tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
-            --install arm64
+            --install arm64,arm,riscv64
           docker buildx create --use --driver docker-container \
             --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
-          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false \
+          docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7,linux/386,linux/riscv64 --provenance=false \
             -f docker/Dockerfile.release \
             --build-arg "VERSION=${VERSION#v}" --build-arg "REVISION=${GITHUB_SHA}" \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
@@ -1104,8 +1136,8 @@ jobs:
           digest="$(jq -r '."containerimage.digest"' "${RUNNER_TEMP}/image.json")"
           [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
           platforms="$(docker buildx imagetools inspect --raw "${IMAGE}@${digest}" \
-            | jq -r '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(",")')"
-          test "${platforms}" = "linux/amd64,linux/arm64"
+            | jq -r '[.manifests[].platform | [.os, .architecture, .variant // empty] | join("/")] | sort | join(",")')"
+          test "${platforms}" = "linux/386,linux/amd64,linux/arm/v7,linux/arm64,linux/riscv64"
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
       - name: Sign the index and each platform image (keyless)
         env:
@@ -1125,8 +1157,9 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           sbom-path: dist/release-sbom.cdx.json
 
-  # Pulls the pushed digest on each architecture's own runner, checks its
-  # signatures and attestations, and runs it.
+  # Pulls each platform's image from the pushed index by its own digest,
+  # checks the signatures and attestations, and runs it (amd64 and arm64 on
+  # their own runners, arm/v7 and riscv64 under QEMU, 386 natively on x86_64).
   container-verify:
     needs: [qualify, container]
     strategy:
@@ -1134,9 +1167,22 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-latest
+            platform: linux/amd64
             arch: amd64
           - runner: ubuntu-24.04-arm
+            platform: linux/arm64
             arch: arm64
+          - runner: ubuntu-latest
+            platform: linux/arm/v7
+            arch: arm
+            qemu: arm
+          - runner: ubuntu-latest
+            platform: linux/386
+            arch: "386"
+          - runner: ubuntu-latest
+            platform: linux/riscv64
+            arch: riscv64
+            qemu: riscv64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
@@ -1144,6 +1190,7 @@ jobs:
       packages: read
       attestations: read
     env:
+      PLATFORM: ${{ matrix.platform }}
       ARCH: ${{ matrix.arch }}
       IMAGE: ghcr.io/yungsnat/reformed-agent
       DIGEST: ${{ needs.container.outputs.digest }}
@@ -1158,7 +1205,11 @@ jobs:
           printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
           ref="${IMAGE}@${DIGEST}"
           platform="$(docker buildx imagetools inspect --raw "${ref}" \
-            | jq -r --arg arch "${ARCH}" '.manifests[] | select(.platform.architecture == $arch) | .digest')"
+            | jq -r --arg platform "${PLATFORM}" '.manifests[]
+                | select(([.platform.os, .platform.architecture, .platform.variant // empty] | join("/")) == $platform)
+                | .digest')"
+          [[ "${platform}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "PLATFORM_DIGEST=${platform}" >> "${GITHUB_ENV}"
           for signed in "${ref}" "${IMAGE}@${platform}"; do
             cosign verify --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com "${signed}" > /dev/null
@@ -1168,18 +1219,26 @@ jobs:
               --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
               --source-ref "${GITHUB_REF}" --predicate-type "${type}"
           done
+      - name: Register QEMU user emulation
+        if: matrix.qemu
+        env:
+          QEMU_ARCH: ${{ matrix.qemu }}
+        run: |
+          docker run --rm --privileged \
+            tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+            --install "${QEMU_ARCH}"
       - name: Run the image
         run: |
-          ref="${IMAGE}@${DIGEST}"
+          ref="${IMAGE}@${PLATFORM_DIGEST}"
           # Keep in step with the same checks in container-build.
-          docker pull "${ref}"
+          docker pull --platform "${PLATFORM}" "${ref}"
           test "$(docker image inspect --format '{{.Architecture}} {{.Config.User}}' "${ref}")" = "${ARCH} 10000:10000"
-          docker run --rm --network none "${ref}" --version | tee version.txt
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" --version | tee version.txt
           grep -F "${VERSION#v}" version.txt
-          docker run --rm --network none "${ref}" tools list > tools.txt
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" tools list > tools.txt
           grep -F skills_list tools.txt
           # Runs bash, then sh and git, and writes its report under /data.
-          docker run --rm --network none "${ref}" slo-rollback --repo-root /data \
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" slo-rollback --repo-root /data \
             --check-cmd 'sh -c "test -w /data && git --version"' --rollback-cmd true --dry-run
 
   # Tags the verified digest with the version, once: an existing version tag
