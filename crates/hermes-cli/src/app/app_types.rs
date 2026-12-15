@@ -427,6 +427,6 @@ pub struct UiTranscriptMessage {
 // App implementation
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "app_types_coverage_gen.rs"]
 mod coverage_gen_app_app_types;

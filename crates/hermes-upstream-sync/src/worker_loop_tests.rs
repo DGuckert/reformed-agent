@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -15,8 +16,8 @@ use hermes_py::{dumps, loads, str_of, Py};
 use rusqlite::Connection;
 
 use crate::command::Tools;
-use crate::queue::{Publisher, SqliteQueue};
-use crate::worker::{run_worker, SyncOptions, WorkerConfig};
+use crate::queue::{Publisher, QueueError, SqliteQueue};
+use crate::worker::{process, run_worker, until_written, SyncOptions, WorkerConfig};
 use crate::worker_git_tests::{blob, case, event, int, repository, work, write_script, Work};
 
 const NOW: &str = "2026-12-06T00:00:00+00:00";
@@ -425,4 +426,88 @@ fn an_empty_queue_ends_a_loop_that_stops_when_empty() {
         .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .unwrap();
+}
+
+/// (j) An outcome write that finds the queue locked past its busy budget is
+/// written again once the lock is gone, so the worker goes on; once the
+/// worker is stopped it is not, and the row stays `processing` for recovery.
+#[test]
+fn an_outcome_locked_past_its_busy_budget_is_written_again() {
+    let case = loop_case("a/b", "", "", "");
+    let root = repository();
+    let work = work(root.path(), &case);
+    let queue = prepare(&work, &case);
+    let item = queue.claim_next().unwrap().unwrap();
+    let config = config(root.path(), &case);
+    let lock = Connection::open(work.dir.path().join("queue.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| process(&work.tools, &config, &queue, &item));
+        std::thread::sleep(Duration::from_secs(6));
+        lock.execute_batch("COMMIT").unwrap();
+        worker.join().unwrap().unwrap();
+    });
+    let rows = dumps(&rows(&work), None, false);
+    assert!(rows.contains(r#""dead", 1, "delivery id"#), "{rows}");
+    work.tools.stop.store(true, Ordering::SeqCst);
+    let mut tries = [Err(QueueError::Busy("locked".into())), Ok(false)].into_iter();
+    let error = until_written(&work.tools, || tries.next().unwrap()).unwrap_err();
+    assert_eq!(error, "locked");
+}
+
+/// (k) A sync's record that finds the queue locked past its busy budget is
+/// written again once the lock is gone, so recovery can still tell whether
+/// the sync runs.
+#[test]
+fn a_sync_record_locked_past_its_busy_budget_is_written_again() {
+    let case = loop_case("d-1", "", r#""1": {"code": "hang"}"#, "");
+    let root = repository();
+    let work = work(root.path(), &case);
+    let queue = prepare(&work, &case);
+    // `run_worker` makes it; the stop reads it.
+    fs::create_dir_all(root.path().join(".sync-reports")).unwrap();
+    let item = queue.claim_next().unwrap().unwrap();
+    let config = config(root.path(), &case);
+    let lock = Connection::open(work.dir.path().join("queue.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let recorded = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| process(&work.tools, &config, &queue, &item));
+        std::thread::sleep(Duration::from_secs(6));
+        lock.execute_batch("COMMIT").unwrap();
+        let recorded = (0..1000).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            queue.processing().unwrap()[0].sync.is_some()
+        });
+        // The hanging sync ends at the stop, before any assertion.
+        work.tools.stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap().unwrap();
+        recorded
+    });
+    assert!(recorded, "the sync was never recorded");
+}
+
+/// (l) Persistent `SQLITE_BUSY` without a stop signal terminates after
+/// `MAX_BUSY_WRITE_ATTEMPTS`, while non-busy errors fail immediately.
+#[test]
+fn persistent_busy_write_stops_at_retry_budget_and_non_busy_fails_immediately() {
+    let case = loop_case("d-2", "", "", "");
+    let root = repository();
+    let work = work(root.path(), &case);
+    let mut busy_calls = 0usize;
+    let err = until_written(&work.tools, || {
+        busy_calls += 1;
+        Err(QueueError::Busy("still locked".into()))
+    })
+    .unwrap_err();
+    assert_eq!(err, "still locked");
+    assert_eq!(busy_calls, crate::worker::MAX_BUSY_WRITE_ATTEMPTS);
+
+    let mut other_calls = 0usize;
+    let err = until_written(&work.tools, || {
+        other_calls += 1;
+        Err(QueueError::Failed("disk full".into()))
+    })
+    .unwrap_err();
+    assert_eq!(err, "disk full");
+    assert_eq!(other_calls, 1);
 }

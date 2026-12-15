@@ -888,6 +888,6 @@ fn unreal_mcp_status(config_dir: &Path) -> (bool, bool) {
     (from_json, from_yaml)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "mcp_commands_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_plugins_memory_mcp_mcp_commands;

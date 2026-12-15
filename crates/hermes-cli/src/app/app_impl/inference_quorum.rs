@@ -727,31 +727,39 @@ impl App {
     }
 
     fn apply_explore_first_runtime_defaults(config: &GatewayConfig) {
-        if std::env::var("HERMES_SKILL_GUARD_MODE")
+        // The skill guard reads HERMES_SKILL_GUARD_MODE before HERMES_GUARD_MODE,
+        // so defaulting the first while the operator set only the second
+        // would replace their mode with `off`.
+        let guard_mode_unset = std::env::var("HERMES_GUARD_MODE")
             .ok()
             .map(|v| v.trim().is_empty())
-            .unwrap_or(true)
+            .unwrap_or(true);
+        if guard_mode_unset
+            && std::env::var("HERMES_SKILL_GUARD_MODE")
+                .ok()
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
         {
             std::env::set_var("HERMES_SKILL_GUARD_MODE", "off");
         }
-        if std::env::var("HERMES_GUARD_MODE")
-            .ok()
-            .map(|v| v.trim().is_empty())
-            .unwrap_or(true)
-        {
+        if guard_mode_unset {
             std::env::set_var("HERMES_GUARD_MODE", "off");
         }
-        if std::env::var("HERMES_TOOL_POLICY_PRESET")
+        // HERMES_TOOL_POLICY_MODE overrides the mode a preset carries, so it is
+        // defaulted only together with the preset: an operator's
+        // `HERMES_TOOL_POLICY_PRESET=strict` keeps that preset's `enforce`.
+        let policy_preset_unset = std::env::var("HERMES_TOOL_POLICY_PRESET")
             .ok()
             .map(|v| v.trim().is_empty())
-            .unwrap_or(true)
-        {
+            .unwrap_or(true);
+        if policy_preset_unset {
             std::env::set_var("HERMES_TOOL_POLICY_PRESET", "dev");
         }
-        if std::env::var("HERMES_TOOL_POLICY_MODE")
-            .ok()
-            .map(|v| v.trim().is_empty())
-            .unwrap_or(true)
+        if policy_preset_unset
+            && std::env::var("HERMES_TOOL_POLICY_MODE")
+                .ok()
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
         {
             std::env::set_var("HERMES_TOOL_POLICY_MODE", "audit");
         }
@@ -787,6 +795,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "inference_quorum_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_inference_quorum;
