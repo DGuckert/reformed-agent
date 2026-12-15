@@ -132,12 +132,9 @@ impl SqliteQueue {
 
     /// Oldest pending event, marked `processing` with one more attempt.
     pub fn claim_next(&self) -> Result<Option<QueueItem>, QueueError> {
-        enum Claim {
-            Empty,
-            Dead,
-            Item(Box<QueueItem>),
-        }
-        let claim = retry_busy(|timeout| {
+        use std::ops::ControlFlow::{Break, Continue};
+
+        let claim = |timeout| {
             let mut conn = self.connect(timeout)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let row = tx
@@ -157,7 +154,7 @@ impl SqliteQueue {
                 .optional()?;
             let Some((id, attempts, columns)) = row else {
                 tx.commit()?;
-                return Ok(Claim::Empty);
+                return Ok(Break(None));
             };
             let [delivery_id, event_name, repository, git_ref, before_sha, after_sha, compare_url, pushed_at, payload_json] =
                 columns.map(|c| c.map_err(db_error));
@@ -192,7 +189,7 @@ impl SqliteQueue {
                         params![attempts, error, now, id],
                     )?;
                     tx.commit()?;
-                    return Ok(Claim::Dead);
+                    return Ok(Continue(()));
                 }
             };
             tx.execute(
@@ -201,16 +198,16 @@ impl SqliteQueue {
                 params![attempts, now, id],
             )?;
             tx.commit()?;
-            Ok(Claim::Item(Box::new(QueueItem {
+            Ok(Break(Some(QueueItem {
                 id,
                 attempts,
                 event,
             })))
-        })?;
-        match claim {
-            Claim::Empty => Ok(None),
-            Claim::Dead => self.claim_next(),
-            Claim::Item(item) => Ok(Some(*item)),
+        };
+        loop {
+            if let Break(item) = retry_busy(claim)? {
+                return Ok(item);
+            }
         }
     }
 
@@ -705,30 +702,32 @@ mod tests {
         });
     }
 
-    /// A row whose payload is not JSON is `dead` at once, never left
-    /// `processing`, and the claim takes the next row.
+    /// A run of unreadable rows must not exhaust the stack before the next valid row.
     #[test]
     fn a_row_that_cannot_be_read_is_dead_and_the_claim_moves_on() {
         let scratch = tempfile::tempdir().unwrap();
         let db = scratch.path().join("queue.sqlite");
         let queue = SqliteQueue::open(&db).unwrap();
-        for id in ["bad", "good"] {
-            assert!(queue.enqueue(&push_event(id), id).unwrap());
-        }
         let conn = Connection::open(&db).unwrap();
-        let broken = "UPDATE queue_events SET payload_json='not json' WHERE delivery_id='bad'";
-        conn.execute(broken, []).unwrap();
+        let bad_rows = 512;
+        for n in 0..bad_rows {
+            let id = n.to_string();
+            assert!(queue.enqueue(&push_event(&id), &id).unwrap());
+        }
+        conn.execute("UPDATE queue_events SET payload_json='not json'", [])
+            .unwrap();
+        assert!(queue.enqueue(&push_event("good"), "good").unwrap());
         let item = queue.claim_next().unwrap().unwrap();
         assert_eq!(item.event.delivery_id, "good");
-        let (status, attempts, error): (String, i64, String) = conn
+        let dead: i64 = conn
             .query_row(
-                "SELECT status, attempts, last_error FROM queue_events WHERE delivery_id='bad'",
+                "SELECT count(*) FROM queue_events WHERE status='dead' AND attempts=1
+                 AND instr(last_error, 'queued payload ' || id || ' is not JSON') = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| r.get(0),
             )
             .unwrap();
-        assert_eq!((status.as_str(), attempts), ("dead", 1));
-        assert!(error.starts_with("queued payload 1 is not JSON"), "{error}");
+        assert_eq!(dead, bad_rows);
         assert!(queue.claim_next().unwrap().is_none());
     }
 
