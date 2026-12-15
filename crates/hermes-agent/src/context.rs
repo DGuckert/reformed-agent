@@ -523,7 +523,7 @@ impl ContextManager {
             }
             // Remove the oldest non-system message atomically with any paired
             // tool results so truncation never strands orphaned tool outputs.
-            let group_len = Self::removable_group_len(&self.messages[system_end..]);
+            let group_len = 1 + Self::paired_tool_result_count(&self.messages[system_end..]);
             if self.messages.len().saturating_sub(group_len) < system_end + 2 {
                 // Can't remove the whole atomic group without losing essential context.
                 break;
@@ -532,13 +532,13 @@ impl ContextManager {
         }
     }
 
-    fn removable_group_len(tail: &[Message]) -> usize {
+    fn paired_tool_result_count(tail: &[Message]) -> usize {
         let has_calls = tail[0].role == MessageRole::Assistant
             && tail[0].tool_calls.as_ref().is_some_and(|tc| !tc.is_empty());
         if !has_calls {
-            return 1;
+            return 0;
         }
-        1 + tail[1..]
+        tail[1..]
             .iter()
             .take_while(|m| m.role == MessageRole::Tool)
             .count()
@@ -1314,5 +1314,60 @@ mod coverage_extra {
         std::fs::write(ctx_dir.join("bad.md"), [0xff_u8, 0xfe]).unwrap();
         std::fs::write(ctx_dir.join("empty.md"), "   ").unwrap();
         assert!(load_context_files(ctx_bad_home.path()).is_empty());
+    }
+
+    #[test]
+    fn truncate_to_budget_paired_tool_group_boundaries() {
+        let call = hermes_core::ToolCall {
+            id: "c1".into(),
+            function: hermes_core::FunctionCall {
+                name: "read".into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        };
+        let mut asst_with_call = Message::assistant("calling");
+        asst_with_call.tool_calls = Some(vec![call]);
+        assert_eq!(
+            ContextManager::paired_tool_result_count(&[
+                Message::assistant("no tools"),
+                Message::tool_result("c1", "r"),
+            ]),
+            0
+        );
+        assert_eq!(
+            ContextManager::paired_tool_result_count(&[
+                asst_with_call.clone(),
+                Message::tool_result("c1", "r"),
+                Message::user("next"),
+            ]),
+            1
+        );
+
+        let budget = BudgetConfig {
+            max_aggregate_chars: 100,
+            ..BudgetConfig::default()
+        };
+        // 5 messages (sys + 2-msg group + 2 recent): removes the whole 2-msg group, leaving 3.
+        let mut cm = ContextManager::new(100);
+        cm.messages.push(Message::system("sys"));
+        cm.messages.push(asst_with_call.clone());
+        cm.messages
+            .push(Message::tool_result("c1", "x".repeat(200)));
+        cm.messages.push(Message::user("recent-u"));
+        cm.messages.push(Message::assistant("recent-a"));
+        cm.truncate_to_budget(&budget);
+        assert_eq!(cm.messages.len(), 3);
+        assert!(cm.messages.iter().all(|m| m.role != MessageRole::Tool));
+
+        // 4 messages (sys + 2-msg group + 1 recent): cannot drop group without dropping below sys+2.
+        let mut cm2 = ContextManager::new(100);
+        cm2.messages.push(Message::system("sys"));
+        cm2.messages.push(asst_with_call);
+        cm2.messages
+            .push(Message::tool_result("c1", "x".repeat(200)));
+        cm2.messages.push(Message::user("recent-u"));
+        cm2.truncate_to_budget(&budget);
+        assert_eq!(cm2.messages.len(), 4);
     }
 }

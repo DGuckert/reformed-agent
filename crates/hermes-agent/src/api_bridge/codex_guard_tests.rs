@@ -150,6 +150,10 @@ fn parse_response_drops_incomplete_or_truncated_tool_calls() {
         "content_filter"
     );
     assert_eq!(
+        map_responses_status("incomplete", Some("max_output_tokens")),
+        "length"
+    );
+    assert_eq!(
         map_responses_status("incomplete", Some("other_reason")),
         "incomplete"
     );
@@ -296,6 +300,38 @@ async fn streaming_codex_marks_early_eof_and_incomplete_and_failed_properly() {
         .collect()
         .await;
     assert!(fail_chunks.iter().any(Result::is_err));
+}
+
+#[test]
+fn stream_tool_call_buffer_matches_key_or_call_id_and_handles_missing_ids() {
+    use super::codex_guard::StreamToolCallBuffer;
+    let mut buf = StreamToolCallBuffer::default();
+    buf.push_output_item_added(&json!({
+        "item": {"type": "function_call", "id": "item_1", "call_id": "call_1", "name": "echo"}
+    }));
+    // Delta matching only by `item_id` (key) and delta matching only by `call_id` merge into slot 0.
+    buf.push_arguments_delta(&json!({"item_id": "item_1", "delta": "{\"a\":"}));
+    buf.push_arguments_delta(&json!({"call_id": "call_1", "delta": "1"}));
+    // Delta with neither id merges into existing slot 0.
+    buf.push_arguments_delta(&json!({"delta": "}"}));
+    let (calls, finish) = buf.finalize_completed(None);
+    assert_eq!(finish, "stop");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id.as_deref(), Some("call_1"));
+    assert_eq!(
+        calls[0]
+            .function
+            .as_ref()
+            .and_then(|f| f.arguments.as_deref()),
+        Some("{\"a\":1}")
+    );
+
+    // Delta with neither id on an empty buffer creates a slot without panicking.
+    let mut empty_buf = StreamToolCallBuffer::default();
+    empty_buf.push_arguments_delta(&json!({"delta": "{}"}));
+    let (empty_calls, empty_finish) = empty_buf.finalize_completed(None);
+    assert!(empty_calls.is_empty());
+    assert_eq!(empty_finish, "incomplete");
 }
 
 #[test]
