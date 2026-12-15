@@ -326,7 +326,8 @@ jobs:
                 'chat::host::tests::',
                 'chat::slash::tests::',
                 'lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames',
-                'webapp::routes::store::tests::'
+                'webapp::routes::store::tests::',
+                'dashboard::tests::sessions_and_tickets::same_user_is_false_off_unix'
               )
             },
             @{

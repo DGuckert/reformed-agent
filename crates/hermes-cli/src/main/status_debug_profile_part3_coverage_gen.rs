@@ -605,8 +605,11 @@ async fn run_cov_mode_child(mode: &str) {
         let pid = std::process::id() as libc::pid_t;
         tokio::spawn(async move {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !ready_for_signal.exists() && std::time::Instant::now() < deadline {
+            loop {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                if ready_for_signal.exists() || std::time::Instant::now() >= deadline {
+                    break;
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
