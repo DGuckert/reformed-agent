@@ -517,18 +517,18 @@ impl ContextManager {
                 break;
             }
 
-            // Find the first removable message (after system messages, not the last two).
-            if self.messages.len() <= system_end + 2 {
+            let Some(tail) = self.messages.get(system_end..).filter(|t| !t.is_empty()) else {
                 break;
-            }
+            };
             // Remove the oldest non-system message atomically with any paired
             // tool results so truncation never strands orphaned tool outputs.
-            let group_len = 1 + Self::paired_tool_result_count(&self.messages[system_end..]);
-            if self.messages.len().saturating_sub(group_len) < system_end + 2 {
+            let group_len = Self::paired_tool_result_count(tail).saturating_add(1);
+            if self.messages.len().saturating_sub(group_len) < system_end.saturating_add(2) {
                 // Can't remove the whole atomic group without losing essential context.
                 break;
             }
-            self.messages.drain(system_end..system_end + group_len);
+            let drain_end = system_end.saturating_add(group_len);
+            self.messages.drain(system_end..drain_end);
         }
     }
 
@@ -1369,5 +1369,11 @@ mod coverage_extra {
         cm2.messages.push(Message::user("recent-u"));
         cm2.truncate_to_budget(&budget);
         assert_eq!(cm2.messages.len(), 4);
+
+        // System-only over budget exits cleanly without panicking.
+        let mut cm3 = ContextManager::new(100);
+        cm3.messages.push(Message::system("x".repeat(200)));
+        cm3.truncate_to_budget(&budget);
+        assert_eq!(cm3.messages.len(), 1);
     }
 }

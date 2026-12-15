@@ -332,6 +332,33 @@ fn stream_tool_call_buffer_matches_key_or_call_id_and_handles_missing_ids() {
     let (empty_calls, empty_finish) = empty_buf.finalize_completed(None);
     assert!(empty_calls.is_empty());
     assert_eq!(empty_finish, "incomplete");
+
+    // parse_function_call_item keeps non-null extra_content and drops null (kills delete ! at codex_guard.rs:171).
+    let parsed_extra = CodexProvider::parse_response(&json!({
+        "status": "completed",
+        "output": [
+            {"type": "function_call", "call_id": "c1", "name": "a", "arguments": "{}", "extra_content": {"sig": "ok"}},
+            {"type": "function_call", "call_id": "c2", "name": "b", "arguments": "{}", "extra_content": null}
+        ]
+    }))
+    .expect("parses extra_content");
+    let extra_calls = parsed_extra.message.tool_calls.expect("two calls");
+    assert_eq!(extra_calls[0].extra_content, Some(json!({"sig": "ok"})));
+    assert!(extra_calls[1].extra_content.is_none());
+
+    // apply_stream_fallbacks preserves existing parsed content when content_text is non-empty (kills && -> || at api_bridge.rs:503).
+    let with_content = CodexProvider::finalize_collected_stream(
+        Some(json!({
+            "status": "completed",
+            "model": "gpt-5.5",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "final"}]}]
+        })),
+        None,
+        "streamed-fallback".to_string(),
+        "gpt-5.5",
+        true,
+    );
+    assert_eq!(with_content.message.content.as_deref(), Some("final"));
 }
 
 #[test]
