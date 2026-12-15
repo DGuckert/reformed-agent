@@ -229,6 +229,7 @@ fn checked_dir_fd(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
         Err(std::io::Error::last_os_error())
     } else {
         // SAFETY: fd >= 0 is a freshly opened owned descriptor.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
     }
 }
@@ -248,13 +249,16 @@ fn create_dir_no_symlink(anchor: &Path, rel: &Path) -> std::io::Result<()> {
     let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let c_anchor = c_str(anchor.as_os_str().as_bytes())?;
     // SAFETY: c_anchor is NUL-terminated; O_DIRECTORY | O_NOFOLLOW rejects symlinks.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let mut dir = checked_dir_fd(unsafe { libc::open(c_anchor.as_ptr(), dir_flags) })?;
     for part in rel.components() {
         if let std::path::Component::Normal(name) = part {
             let c_name = c_str(name.as_bytes())?;
             // SAFETY: dir is an open directory fd and c_name is NUL-terminated.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let _ = unsafe { libc::mkdirat(dir.as_raw_fd(), c_name.as_ptr(), 0o700) };
             // SAFETY: dir is an open directory fd; O_DIRECTORY | O_NOFOLLOW rejects symlinks.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             dir = checked_dir_fd(unsafe {
                 libc::openat(dir.as_raw_fd(), c_name.as_ptr(), dir_flags)
             })?;
