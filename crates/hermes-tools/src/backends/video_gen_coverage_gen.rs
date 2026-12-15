@@ -154,13 +154,13 @@ fn video_coverage_config_in_isolated_home() {
 fn invalid_or_unrelated_yaml_preserves_video_candidates() {
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("config.yaml");
-    let mut models = vec!["existing-model".to_string()];
+    let mut models = vec![("existing-model".to_string(), "seed")];
     let mut providers = vec!["existing-provider".to_string()];
     for yaml in ["video_gen: [", "unrelated: true"] {
         std::fs::write(&config, yaml).unwrap();
         collect_video_model_candidates(&config, &mut models);
         collect_video_provider_candidates(&config, &mut providers);
-        assert_eq!(models, ["existing-model"]);
+        assert_eq!(models, [("existing-model".to_string(), "seed")]);
         assert_eq!(providers, ["existing-provider"]);
     }
 
@@ -171,7 +171,14 @@ fn invalid_or_unrelated_yaml_preserves_video_candidates() {
     .unwrap();
     collect_video_model_candidates(&config, &mut models);
     collect_video_provider_candidates(&config, &mut providers);
-    assert_eq!(models, ["existing-model", "veo3.1", "happy-horse"]);
+    assert_eq!(
+        models,
+        [
+            ("existing-model".to_string(), "seed"),
+            ("veo3.1".to_string(), "video_gen.fal.model"),
+            ("happy-horse".to_string(), "video_gen.model"),
+        ]
+    );
     assert_eq!(providers, ["existing-provider", "FAL-AI", "grok"]);
 
     for alias in ["fal", " FAL-AI ", "fal_ai", "Fal-Queue"] {
