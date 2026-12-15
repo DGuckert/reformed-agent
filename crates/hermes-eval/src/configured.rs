@@ -324,18 +324,42 @@ async fn llm_judge(
     }
 
     let payload: Value = resp.json().await?;
-    let content = payload
+    let content = extract_judge_content(&payload)?;
+    let judged = parse_judge_json(content)?;
+    Ok(judged)
+}
+
+fn is_truncated_finish_reason(reason: &str) -> bool {
+    matches!(
+        reason.trim().to_ascii_lowercase().as_str(),
+        "length" | "max_tokens" | "incomplete" | "content_filter"
+    )
+}
+
+fn extract_judge_content(payload: &Value) -> EvalResult<&str> {
+    let choice = payload
         .get("choices")
         .and_then(|v| v.as_array())
         .and_then(|arr| arr.first())
-        .and_then(|v| v.get("message"))
+        .ok_or_else(|| {
+            EvalError::Verification("judge response missing choices[0].message.content".to_string())
+        })?;
+    if let Some(reason) = choice
+        .get("finish_reason")
+        .and_then(Value::as_str)
+        .filter(|r| is_truncated_finish_reason(r))
+    {
+        return Err(EvalError::Verification(format!(
+            "judge response was truncated (finish_reason={reason})"
+        )));
+    }
+    choice
+        .get("message")
         .and_then(|v| v.get("content"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| {
             EvalError::Verification("judge response missing choices[0].message.content".to_string())
-        })?;
-    let judged = parse_judge_json(content)?;
-    Ok(judged)
+        })
 }
 
 fn parse_judge_json(content: &str) -> EvalResult<VerificationOutcome> {
@@ -439,6 +463,50 @@ timeout_secs = 30
         let bad = v.verify(&task, &state_bad).await.unwrap();
         assert!(ok.passed);
         assert!(!bad.passed);
+    }
+
+    #[test]
+    fn extract_judge_content_rejects_truncated_finish_reasons() {
+        for reason in [
+            "length",
+            "max_tokens",
+            "incomplete",
+            "content_filter",
+            "LENGTH",
+        ] {
+            let payload = json!({
+                "choices": [{
+                    "finish_reason": reason,
+                    "message": {"content": "{\"passed\":true,\"score\":1.0}"}
+                }]
+            });
+            let err = extract_judge_content(&payload).expect_err(reason);
+            assert!(
+                err.to_string().contains("truncated"),
+                "expected truncation error for {reason}, got: {err}"
+            );
+        }
+        let ok_stop = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": "{\"passed\":true}"}
+            }]
+        });
+        assert_eq!(
+            extract_judge_content(&ok_stop).unwrap(),
+            "{\"passed\":true}"
+        );
+        let ok_none = json!({
+            "choices": [{
+                "message": {"content": "{\"passed\":false}"}
+            }]
+        });
+        assert_eq!(
+            extract_judge_content(&ok_none).unwrap(),
+            "{\"passed\":false}"
+        );
+        assert!(extract_judge_content(&json!({})).is_err());
+        assert!(extract_judge_content(&json!({"choices": [{}]})).is_err());
     }
 }
 

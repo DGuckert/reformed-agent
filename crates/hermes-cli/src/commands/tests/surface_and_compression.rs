@@ -513,6 +513,63 @@
         assert_eq!(std::fs::read(&oneshot).expect("read one-shot"), saved);
     }
 
+    #[tokio::test]
+    async fn slash_resume_skips_cron_delegated_kanban_and_other_workspaces() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        let sessions = tmp.path().join("sessions");
+        std::fs::create_dir_all(&sessions).expect("sessions dir");
+        let other_ws = tmp.path().join("other-workspace");
+        std::fs::create_dir_all(&other_ws).expect("other ws");
+        let current_ws = std::env::current_dir().expect("cwd");
+
+        let write_snap = |id: &str, source: Option<&str>, cwd: Option<&std::path::Path>, age: u64| {
+            let path = sessions.join(format!("{id}.json"));
+            let mut doc = serde_json::json!({
+                "session_info": {"session_id": id},
+                "messages": [{"role": "User", "content": "hi"}],
+            });
+            if let Some(src) = source {
+                doc["source"] = serde_json::Value::from(src);
+            }
+            if let Some(dir) = cwd {
+                doc["cwd"] = serde_json::Value::from(dir.to_string_lossy().into_owned());
+            }
+            std::fs::write(&path, serde_json::to_string(&doc).unwrap()).expect("write");
+            let _ = std::fs::File::options().write(true).open(&path).and_then(|f| {
+                f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age))
+            });
+        };
+
+        let expected = "c0ffee00-0000-4000-8000-000000000010";
+        write_snap(expected, None, Some(&current_ws), 200);
+        write_snap("other-ws-session", None, Some(&other_ws), 50);
+        write_snap("cronjob-01", None, Some(&current_ws), 30);
+        write_snap("delegate-01", None, Some(&current_ws), 20);
+        write_snap("kanban-01", None, Some(&current_ws), 10);
+        write_snap("bg-tagged", Some("cron"), Some(&current_ws), 5);
+
+        handle_slash_command(&mut app, "/resume", &[])
+            .await
+            .expect("bare resume");
+        assert_eq!(app.session_id, expected);
+
+        // Exercise untagged legacy fallback, malformed snapshot, and workspace=None path.
+        std::fs::write(sessions.join("corrupt.json"), "{broken").expect("write corrupt");
+        write_snap("legacy-untagged", None, None, 300);
+        let entries = enumerate_saved_sessions(&sessions);
+        let fallback_ws = tmp.path().join("brand-new-ws");
+        std::fs::create_dir_all(&fallback_ws).expect("fallback ws");
+        let picked_untagged = pick_workspace_resume_entry(&entries, Some(&fallback_ws))
+            .expect("legacy untagged fallback");
+        assert_eq!(picked_untagged.0, "legacy-untagged");
+        let picked_any =
+            pick_workspace_resume_entry(&entries, None).expect("workspace=None selects newest");
+        assert_eq!(picked_any.0, "other-ws-session");
+    }
+
     #[test]
     fn test_timetravel_command_and_alias_are_registered() {
         assert!(SLASH_COMMANDS

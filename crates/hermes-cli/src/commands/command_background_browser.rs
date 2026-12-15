@@ -859,6 +859,108 @@ fn handle_load_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
     load_session_from_path(app, name, &path, false)
 }
 
+struct SnapshotResumeMeta {
+    background: bool,
+    cwd: Option<String>,
+}
+
+fn inspect_snapshot_resume_meta(path: &Path) -> SnapshotResumeMeta {
+    let mut background = crate::app::is_non_interactive_snapshot_path(path);
+    let Some(doc) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    else {
+        return SnapshotResumeMeta {
+            background,
+            cwd: None,
+        };
+    };
+    let info = doc.get("session_info");
+    if !background {
+        background = [
+            doc.get("source"),
+            doc.get("platform"),
+            info.and_then(|v| v.get("source")),
+            info.and_then(|v| v.get("platform")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .any(crate::app::is_background_session_source)
+            || info
+                .and_then(|v| v.get("session_id"))
+                .and_then(|v| v.as_str())
+                .is_some_and(crate::app::is_background_session_id);
+    }
+    let cwd = doc
+        .get("cwd")
+        .or_else(|| info.and_then(|v| v.get("cwd")))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    SnapshotResumeMeta { background, cwd }
+}
+
+fn pick_best_resume_entry<'a>(
+    candidates: &[&'a (String, PathBuf, SystemTime)],
+) -> Option<&'a (String, PathBuf, SystemTime)> {
+    candidates
+        .iter()
+        .copied()
+        .find(|(name, path, _)| {
+            let integrity = inspect_snapshot_integrity(path);
+            integrity.valid
+                && integrity.message_count > 0
+                && is_canonical_snapshot_name(name, &integrity)
+        })
+        .or_else(|| {
+            candidates.iter().copied().find(|(name, path, _)| {
+                let integrity = inspect_snapshot_integrity(path);
+                integrity.valid && is_canonical_snapshot_name(name, &integrity)
+            })
+        })
+        .or_else(|| {
+            candidates
+                .iter()
+                .copied()
+                .find(|(_, path, _)| inspect_snapshot_integrity(path).valid)
+        })
+}
+
+fn pick_workspace_resume_entry<'a>(
+    entries: &'a [(String, PathBuf, SystemTime)],
+    workspace: Option<&Path>,
+) -> Option<&'a (String, PathBuf, SystemTime)> {
+    let interactive: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| {
+            let meta = inspect_snapshot_resume_meta(&entry.1);
+            (!meta.background).then_some((entry, meta.cwd))
+        })
+        .collect();
+    let Some(dir) = workspace else {
+        let all: Vec<_> = interactive.iter().map(|(entry, _)| *entry).collect();
+        return pick_best_resume_entry(&all);
+    };
+    let in_ws: Vec<_> = interactive
+        .iter()
+        .filter(|(_, cwd)| {
+            cwd.as_deref()
+                .is_some_and(|c| crate::app::snapshot_cwd_matches(c, dir))
+        })
+        .map(|(entry, _)| *entry)
+        .collect();
+    pick_best_resume_entry(&in_ws).or_else(|| {
+        let untagged: Vec<_> = interactive
+            .iter()
+            .filter(|(_, cwd)| cwd.is_none())
+            .map(|(entry, _)| *entry)
+            .collect();
+        pick_best_resume_entry(&untagged)
+    })
+}
+
 fn handle_resume_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     let sessions_dir = hermes_config::hermes_home().join("sessions");
     if !sessions_dir.exists() {
@@ -872,31 +974,10 @@ fn handle_resume_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     }
 
     if args.is_empty() {
-        // Like `hermes resume`, a bare resume skips one-shot runs.
-        let candidates: Vec<_> = entries
-            .iter()
-            .filter(|(_, path, _)| !crate::app::is_oneshot_snapshot_path(path))
-            .collect();
-        let pick = candidates
-            .iter()
-            .find(|(name, path, _)| {
-                let integrity = inspect_snapshot_integrity(path);
-                integrity.valid
-                    && integrity.message_count > 0
-                    && is_canonical_snapshot_name(name, &integrity)
-            })
-            .or_else(|| {
-                candidates.iter().find(|(name, path, _)| {
-                    let integrity = inspect_snapshot_integrity(path);
-                    integrity.valid && is_canonical_snapshot_name(name, &integrity)
-                })
-            })
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .find(|(_, path, _)| inspect_snapshot_integrity(path).valid)
-            });
-        if let Some((name, path, _)) = pick {
+        // Like `hermes resume`, a bare resume skips one-shot, cron, delegated,
+        // and kanban sessions and prefers snapshots recorded in this workspace.
+        let workspace = std::env::current_dir().ok();
+        if let Some((name, path, _)) = pick_workspace_resume_entry(&entries, workspace.as_deref()) {
             return load_session_from_path(app, name, path, true);
         }
         emit_command_output(

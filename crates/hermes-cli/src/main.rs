@@ -321,3 +321,7 @@ mod test_subprocess_helpers {
 }
 
 include!("main/tests.rs");
+
+#[cfg(test)]
+#[path = "main/interactive_resume_workspace_tests.rs"]
+mod interactive_resume_workspace_tests;

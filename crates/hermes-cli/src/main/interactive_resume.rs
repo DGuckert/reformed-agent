@@ -583,10 +583,10 @@ fn should_resume_fallback_to_fresh(requested: Option<&str>, err: &AgentError) ->
     }
 }
 
-fn resolve_latest_nonempty_session_file(
+fn collect_interactive_snapshot_candidates(
     sessions_dir: &Path,
-) -> Result<(String, PathBuf), AgentError> {
-    let mut candidates: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+) -> Result<Vec<(PathBuf, Option<SessionFileSummary>)>, AgentError> {
+    let mut entries: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
     let rd = std::fs::read_dir(sessions_dir).map_err(|e| {
         AgentError::Io(format!(
             "Failed to read sessions directory {}: {}",
@@ -597,30 +597,115 @@ fn resolve_latest_nonempty_session_file(
     for entry in rd.filter_map(|entry| entry.ok()) {
         let path = entry.path();
         if !path.extension().map(|ext| ext == "json").unwrap_or(false)
-            || hermes_cli::app::is_oneshot_snapshot_path(&path)
+            || hermes_cli::app::is_non_interactive_snapshot_path(&path)
         {
             continue;
         }
         let modified = std::fs::metadata(&path)
             .and_then(|m| m.modified())
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        candidates.push((path, modified));
+        entries.push((path, modified));
     }
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
-    // Prefer canonical snapshots: file stem == session_info.session_id.
-    for (path, _) in candidates {
-        if session_file_summary(&path).is_some_and(|s| s.message_count > 0 && s.canonical) {
-            let resolved_id = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "latest".to_string());
-            return Ok((resolved_id, path));
+    entries.sort_by_key(|c| std::cmp::Reverse(c.1));
+    Ok(entries
+        .into_iter()
+        .filter_map(|(path, _)| {
+            let summary = session_file_summary(&path);
+            if summary.as_ref().is_some_and(|s| s.background) {
+                return None;
+            }
+            Some((path, summary))
+        })
+        .collect())
+}
+
+fn snapshot_matches_workspace(summary: Option<&SessionFileSummary>, workspace: &Path) -> bool {
+    summary
+        .and_then(|s| s.cwd.as_deref())
+        .is_some_and(|cwd| hermes_cli::app::snapshot_cwd_matches(cwd, workspace))
+}
+
+fn snapshot_has_no_cwd(summary: Option<&SessionFileSummary>) -> bool {
+    summary.is_none_or(|s| s.cwd.is_none())
+}
+
+fn stem_and_path(path: &Path) -> (String, PathBuf) {
+    let resolved_id = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "latest".to_string());
+    (resolved_id, path.to_path_buf())
+}
+
+fn pick_best_latest_candidate(
+    candidates: &[(PathBuf, Option<SessionFileSummary>)],
+    require_nonempty: bool,
+) -> Option<(String, PathBuf)> {
+    // 1) newest canonical non-empty snapshot
+    for (path, summary) in candidates {
+        if summary
+            .as_ref()
+            .is_some_and(|s| s.canonical && s.message_count > 0)
+        {
+            return Some(stem_and_path(path));
         }
     }
-    Err(AgentError::Config(format!(
-        "No non-empty saved sessions found in {}.",
-        sessions_dir.display()
-    )))
+    if require_nonempty {
+        return None;
+    }
+    // 2) newest canonical snapshot (may be startup empty snapshot)
+    for (path, summary) in candidates {
+        if summary.as_ref().is_some_and(|s| s.canonical) {
+            return Some(stem_and_path(path));
+        }
+    }
+    candidates.first().map(|(path, _)| stem_and_path(path))
+}
+
+fn select_latest_for_workspace(
+    candidates: &[(PathBuf, Option<SessionFileSummary>)],
+    workspace: Option<&Path>,
+    require_nonempty: bool,
+) -> Option<(String, PathBuf)> {
+    let Some(dir) = workspace else {
+        return pick_best_latest_candidate(candidates, require_nonempty);
+    };
+    let in_workspace: Vec<_> = candidates
+        .iter()
+        .filter(|(_, s)| snapshot_matches_workspace(s.as_ref(), dir))
+        .cloned()
+        .collect();
+    if let Some(found) = pick_best_latest_candidate(&in_workspace, require_nonempty) {
+        return Some(found);
+    }
+    // Preserve backward compatibility with legacy snapshots that predate `cwd`,
+    // without silently jumping into a session recorded in a different workspace.
+    let untagged: Vec<_> = candidates
+        .iter()
+        .filter(|(_, s)| snapshot_has_no_cwd(s.as_ref()))
+        .cloned()
+        .collect();
+    pick_best_latest_candidate(&untagged, require_nonempty)
+}
+
+fn resolve_latest_nonempty_session_file(
+    sessions_dir: &Path,
+) -> Result<(String, PathBuf), AgentError> {
+    let workspace = std::env::current_dir().ok();
+    resolve_latest_nonempty_session_file_in(sessions_dir, workspace.as_deref())
+}
+
+fn resolve_latest_nonempty_session_file_in(
+    sessions_dir: &Path,
+    workspace: Option<&Path>,
+) -> Result<(String, PathBuf), AgentError> {
+    let candidates = collect_interactive_snapshot_candidates(sessions_dir)?;
+    select_latest_for_workspace(&candidates, workspace, true).ok_or_else(|| {
+        AgentError::Config(format!(
+            "No non-empty saved sessions found in {}.",
+            sessions_dir.display()
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -628,6 +713,31 @@ struct SessionFileSummary {
     message_count: usize,
     canonical: bool,
     session_id: Option<String>,
+    background: bool,
+    cwd: Option<String>,
+}
+
+fn snapshot_source_is_background(doc: &serde_json::Value) -> bool {
+    let info = doc.get("session_info");
+    [
+        doc.get("source"),
+        doc.get("platform"),
+        info.and_then(|v| v.get("source")),
+        info.and_then(|v| v.get("platform")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|v| v.as_str())
+    .any(hermes_cli::app::is_background_session_source)
+}
+
+fn snapshot_cwd_from_doc(doc: &serde_json::Value) -> Option<String> {
+    doc.get("cwd")
+        .or_else(|| doc.get("session_info").and_then(|v| v.get("cwd")))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
@@ -658,10 +768,18 @@ fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
         && session_id
             .as_deref()
             .is_some_and(|id| stem.eq_ignore_ascii_case(id));
+    let background = hermes_cli::app::is_non_interactive_snapshot_path(path)
+        || session_id
+            .as_deref()
+            .is_some_and(hermes_cli::app::is_background_session_id)
+        || snapshot_source_is_background(&doc);
+    let cwd = snapshot_cwd_from_doc(&doc);
     Some(SessionFileSummary {
         message_count,
         canonical,
         session_id,
+        background,
+        cwd,
     })
 }
 
@@ -751,60 +869,32 @@ fn resolve_resume_session_file(
     sessions_dir: &Path,
     requested: Option<&str>,
 ) -> Result<(String, PathBuf), AgentError> {
+    let workspace = std::env::current_dir().ok();
+    resolve_resume_session_file_in(sessions_dir, requested, workspace.as_deref())
+}
+
+fn resolve_resume_session_file_in(
+    sessions_dir: &Path,
+    requested: Option<&str>,
+    workspace: Option<&Path>,
+) -> Result<(String, PathBuf), AgentError> {
     let req = requested.unwrap_or("latest").trim();
     if req.is_empty() || req.eq_ignore_ascii_case("latest") {
-        let mut candidates: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
-        let rd = std::fs::read_dir(sessions_dir).map_err(|e| {
-            AgentError::Io(format!(
-                "Failed to read sessions directory {}: {}",
-                sessions_dir.display(),
-                e
-            ))
-        })?;
-        for entry in rd.filter_map(|entry| entry.ok()) {
-            let path = entry.path();
-            if !path.extension().map(|ext| ext == "json").unwrap_or(false)
-                || hermes_cli::app::is_oneshot_snapshot_path(&path)
-            {
-                continue;
+        let candidates = collect_interactive_snapshot_candidates(sessions_dir)?;
+        return select_latest_for_workspace(&candidates, workspace, false).ok_or_else(|| {
+            if let Some(dir) = workspace.filter(|_| !candidates.is_empty()) {
+                AgentError::Config(format!(
+                    "No saved sessions found for workspace {} in {}.",
+                    dir.display(),
+                    sessions_dir.display()
+                ))
+            } else {
+                AgentError::Config(format!(
+                    "No saved sessions found in {}.",
+                    sessions_dir.display()
+                ))
             }
-            let modified = std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            candidates.push((path, modified));
-        }
-        candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
-        // 1) newest canonical non-empty snapshot
-        for (path, _) in &candidates {
-            if session_file_summary(path).is_some_and(|s| s.canonical && s.message_count > 0) {
-                let resolved_id = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "latest".to_string());
-                return Ok((resolved_id, path.clone()));
-            }
-        }
-        // 2) newest canonical snapshot (may be startup empty snapshot)
-        for (path, _) in &candidates {
-            if session_file_summary(path).is_some_and(|s| s.canonical) {
-                let resolved_id = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "latest".to_string());
-                return Ok((resolved_id, path.clone()));
-            }
-        }
-        let Some((path, _)) = candidates.into_iter().next() else {
-            return Err(AgentError::Config(format!(
-                "No saved sessions found in {}.",
-                sessions_dir.display()
-            )));
-        };
-        let resolved_id = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "latest".to_string());
-        return Ok((resolved_id, path));
+        });
     }
 
     if req.contains('/') || req.contains('\\') {

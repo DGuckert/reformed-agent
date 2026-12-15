@@ -15,9 +15,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    AgentError, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole, StreamChunk,
+    StreamDelta, ToolCallDelta, ToolSchema, UsageStats,
 };
+#[cfg(test)]
+use hermes_core::{FunctionCall, ToolCall};
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
@@ -27,6 +29,11 @@ use crate::provider::{
 };
 use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
+
+#[path = "api_bridge/codex_guard.rs"]
+mod codex_guard;
+pub use codex_guard::is_official_codex_base_url;
+pub(crate) use codex_guard::is_official_openai_api_base_url;
 
 const CODEX_RESPONSES_BETA_HEADER: &str = "responses=2026-02-06";
 
@@ -79,9 +86,28 @@ impl CodexProvider {
     }
 
     /// Record whether this provider's credential came from the OAuth store.
+    /// OAuth-backed Codex requests never follow redirects so credentials cannot
+    /// leave the official endpoint.
     pub fn with_oauth_store_credential(mut self, from_oauth_store: bool) -> Self {
         self.credential_from_oauth_store = from_oauth_store;
+        if from_oauth_store {
+            self.transport_policy = HttpTransportPolicy::NoRedirect;
+            if let Ok(client) =
+                build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
+            {
+                self.client = client;
+            }
+        }
         self
+    }
+
+    fn ensure_oauth_endpoint_allowed(&self) -> Result<(), AgentError> {
+        if self.credential_from_oauth_store() && !is_official_codex_base_url(&self.base_url) {
+            return Err(AgentError::AuthFailed(
+                "Refusing to send Codex OAuth credentials to a non-official endpoint; configure an explicit API key for custom endpoints.".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
@@ -146,12 +172,7 @@ impl CodexProvider {
     }
 
     fn uses_chatgpt_codex_backend(&self) -> bool {
-        self.chatgpt_codex_backend
-            || self
-                .base_url
-                .trim()
-                .to_ascii_lowercase()
-                .contains("chatgpt.com/backend-api/codex")
+        self.chatgpt_codex_backend || is_official_codex_base_url(&self.base_url)
     }
 
     fn effective_wire_model(&self, requested_model: &str) -> String {
@@ -377,87 +398,37 @@ impl CodexProvider {
 
     /// Parse a Responses API response.
     fn parse_response(json: &Value) -> Result<LlmResponse, AgentError> {
-        let mut content_text = String::new();
-        let mut tool_calls: Vec<ToolCall> = Vec::new();
-
-        if let Some(output) = json.get("output").and_then(|o| o.as_array()) {
-            for item in output {
-                let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                match item_type {
-                    "message" => {
-                        if let Some(content) = item.get("content").and_then(|c| c.as_array()) {
-                            for block in content {
-                                if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                                    content_text.push_str(text);
-                                }
-                            }
-                        }
-                    }
-                    "function_call" => {
-                        let id = item
-                            .get("call_id")
-                            .and_then(|i| i.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let name = item
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let arguments = item
-                            .get("arguments")
-                            .and_then(|a| a.as_str())
-                            .unwrap_or("{}")
-                            .to_string();
-                        let extra_content =
-                            item.get("extra_content").filter(|v| !v.is_null()).cloned();
-                        tool_calls.push(ToolCall {
-                            id,
-                            function: FunctionCall { name, arguments },
-                            extra_content,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-
+        let mut items = codex_guard::parse_output_items(json);
         let usage = json.get("usage").map(responses_usage);
-
         let model = json
             .get("model")
-            .and_then(|m| m.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string();
-
-        let stop_reason = json
-            .get("status")
-            .and_then(|s| s.as_str())
-            .map(|s| match s {
-                "completed" => "stop".to_string(),
-                "incomplete" => "length".to_string(),
-                other => other.to_string(),
-            });
-
+        let raw_status = json.get("status").and_then(Value::as_str);
+        let incomplete_reason = codex_guard::extract_incomplete_reason(json);
+        if codex_guard::response_status_is_cut_off(raw_status) || items.has_incomplete_tool {
+            items.tool_calls.clear();
+        }
+        let stop_reason = if items.has_incomplete_tool
+            && raw_status.is_none_or(|s| s.eq_ignore_ascii_case("completed"))
+        {
+            Some("incomplete".to_string())
+        } else {
+            raw_status.map(|s| codex_guard::map_responses_status(s, incomplete_reason))
+        };
+        let reasoning_content =
+            (!items.reasoning_parts.is_empty()).then(|| items.reasoning_parts.join("\n"));
         let message = Message {
             role: MessageRole::Assistant,
-            content: if content_text.is_empty() {
-                None
-            } else {
-                Some(content_text)
-            },
-            tool_calls: if tool_calls.is_empty() {
-                None
-            } else {
-                Some(tool_calls)
-            },
+            content: (!items.content_text.is_empty()).then_some(items.content_text),
+            tool_calls: (!items.tool_calls.is_empty()).then_some(items.tool_calls),
             tool_call_id: None,
             name: None,
-            reasoning_content: None,
+            reasoning_content,
             anthropic_content_blocks: None,
             cache_control: None,
         };
-
         Ok(LlmResponse {
             message,
             usage,
@@ -487,54 +458,54 @@ impl CodexProvider {
         Some((event_type, json))
     }
 
-    async fn collect_streaming_response(
-        &self,
-        resp: reqwest::Response,
+    fn apply_stream_fallbacks(
+        mut parsed: LlmResponse,
+        content_text: String,
         effective_model: &str,
-    ) -> Result<LlmResponse, AgentError> {
-        let mut events = SseEvents::open(resp).await?;
-        let mut content_text = String::new();
-        let mut completed_response: Option<Value> = None;
+    ) -> LlmResponse {
+        if parsed.message.content.is_none() && !content_text.is_empty() {
+            parsed.message.content = Some(content_text);
+        }
+        if parsed.model == "unknown" {
+            parsed.model = effective_model.to_string();
+        }
+        parsed
+    }
 
-        while let Some(event_block) = events.next().await {
-            let event_block = event_block?;
-            let Some((event_type, json)) = Self::parse_sse_event_block(&event_block) else {
-                continue;
-            };
-
-            match event_type.as_str() {
-                "response.output_text.delta" => {
-                    if let Some(delta) = json.get("delta").and_then(|d| d.as_str()) {
-                        content_text.push_str(delta);
-                    }
-                }
-                "response.completed" => {
-                    completed_response = json.get("response").cloned();
-                }
-                "response.failed" => {
-                    return Err(AgentError::LlmApi(format!("response failed: {json}")));
-                }
-                _ => {}
+    fn finalize_collected_stream(
+        completed_response: Option<Value>,
+        incomplete_response: Option<Value>,
+        content_text: String,
+        effective_model: &str,
+        saw_completed: bool,
+    ) -> LlmResponse {
+        if let Some(parsed) =
+            completed_response.and_then(|response| Self::parse_response(&response).ok())
+        {
+            if parsed.message.content.is_some()
+                || parsed.message.tool_calls.is_some()
+                || parsed.finish_reason.as_deref() != Some("stop")
+            {
+                return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
             }
         }
-
-        if let Some(parsed) = completed_response
-            .and_then(|response| Self::parse_response(&response).ok())
-            .filter(|parsed| {
-                parsed.message.content.is_some() || parsed.message.tool_calls.is_some()
-            })
-        {
-            return Ok(parsed);
+        if let Some(response) = incomplete_response {
+            if let Ok(mut parsed) = Self::parse_response(&response) {
+                parsed.message.tool_calls = None;
+                if parsed.finish_reason.is_none() || parsed.finish_reason.as_deref() == Some("stop")
+                {
+                    let reason = codex_guard::extract_incomplete_reason(&response);
+                    parsed.finish_reason =
+                        Some(codex_guard::map_responses_status("incomplete", reason));
+                }
+                return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
+            }
         }
-
-        Ok(LlmResponse {
+        let finish_reason = if saw_completed { "stop" } else { "incomplete" };
+        LlmResponse {
             message: Message {
                 role: MessageRole::Assistant,
-                content: if content_text.is_empty() {
-                    None
-                } else {
-                    Some(content_text)
-                },
+                content: (!content_text.is_empty()).then_some(content_text),
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
@@ -544,8 +515,50 @@ impl CodexProvider {
             },
             usage: None,
             model: effective_model.to_string(),
-            finish_reason: Some("stop".to_string()),
-        })
+            finish_reason: Some(finish_reason.to_string()),
+        }
+    }
+
+    async fn collect_streaming_response(
+        &self,
+        resp: reqwest::Response,
+        effective_model: &str,
+    ) -> Result<LlmResponse, AgentError> {
+        let mut events = SseEvents::open(resp).await?;
+        let mut content_text = String::new();
+        let mut completed_response: Option<Value> = None;
+        let mut incomplete_response: Option<Value> = None;
+        let mut saw_completed = false;
+
+        while let Some(event_block) = events.next().await {
+            let event_block = event_block?;
+            let Some((event_type, json)) = Self::parse_sse_event_block(&event_block) else {
+                continue;
+            };
+            match event_type.as_str() {
+                "response.output_text.delta" => {
+                    if let Some(delta) = json.get("delta").and_then(|d| d.as_str()) {
+                        content_text.push_str(delta);
+                    }
+                }
+                "response.completed" => {
+                    saw_completed = true;
+                    completed_response = json.get("response").cloned();
+                }
+                "response.incomplete" => incomplete_response = json.get("response").cloned(),
+                "response.failed" => {
+                    return Err(AgentError::LlmApi(format!("response failed: {json}")));
+                }
+                _ => {}
+            }
+        }
+        Ok(Self::finalize_collected_stream(
+            completed_response,
+            incomplete_response,
+            content_text,
+            effective_model,
+            saw_completed,
+        ))
     }
 }
 
@@ -574,6 +587,7 @@ impl LlmProvider for CodexProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
+        self.ensure_oauth_endpoint_allowed()?;
         self.check_rate_limit().await;
         let effective_model = self.effective_wire_model(model.unwrap_or(&self.model));
         let api_key = self.effective_api_key();
@@ -647,6 +661,10 @@ impl LlmProvider for CodexProvider {
         let extra_body = extra_body.cloned();
 
         async_stream::stream! {
+            if let Err(err) = provider.ensure_oauth_endpoint_allowed() {
+                yield Err(err);
+                return;
+            }
             provider.check_rate_limit().await;
             let effective_model = provider.effective_wire_model(model.as_deref().unwrap_or(&provider.model));
             let api_key = provider.effective_api_key();
@@ -745,9 +763,31 @@ impl LlmProvider for CodexProvider {
                         });
                         return;
                     }
+                    "response.incomplete" => {
+                        let resp_obj = json.get("response");
+                        let reason = resp_obj
+                            .and_then(codex_guard::extract_incomplete_reason);
+                        let mapped = codex_guard::map_responses_status("incomplete", reason);
+                        let usage = resp_obj.and_then(|r| r.get("usage")).map(responses_usage);
+                        yield Ok(StreamChunk {
+                            delta: None,
+                            finish_reason: Some(mapped),
+                            usage,
+                        });
+                        return;
+                    }
+                    "response.failed" => {
+                        yield Err(AgentError::LlmApi(format!("response failed: {json}")));
+                        return;
+                    }
                     _ => {}
                 }
             }
+            yield Ok(StreamChunk {
+                delta: None,
+                finish_reason: Some("incomplete".to_string()),
+                usage: None,
+            });
         }
         .boxed()
     }
@@ -1181,6 +1221,10 @@ mod tests {
         assert!(streamed.message.content.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "api_bridge/codex_guard_tests.rs"]
+mod codex_guard_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "api_bridge_coverage_gen.rs"]

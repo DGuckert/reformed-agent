@@ -517,16 +517,31 @@ impl ContextManager {
                 break;
             }
 
-            // Find the first removable message (after system messages, not the last one)
+            // Find the first removable message (after system messages, not the last two).
             if self.messages.len() <= system_end + 2 {
-                // Can't remove any more without losing essential context
                 break;
             }
-
-            // Remove the oldest non-system message
-            let remove_idx = system_end;
-            self.messages.remove(remove_idx);
+            // Remove the oldest non-system message atomically with any paired
+            // tool results so truncation never strands orphaned tool outputs.
+            let group_len = Self::removable_group_len(&self.messages[system_end..]);
+            if self.messages.len().saturating_sub(group_len) < system_end + 2 {
+                // Can't remove the whole atomic group without losing essential context.
+                break;
+            }
+            self.messages.drain(system_end..system_end + group_len);
         }
+    }
+
+    fn removable_group_len(tail: &[Message]) -> usize {
+        let has_calls = tail[0].role == MessageRole::Assistant
+            && tail[0].tool_calls.as_ref().is_some_and(|tc| !tc.is_empty());
+        if !has_calls {
+            return 1;
+        }
+        1 + tail[1..]
+            .iter()
+            .take_while(|m| m.role == MessageRole::Tool)
+            .count()
     }
 
     /// Compress the conversation history when it exceeds the budget.

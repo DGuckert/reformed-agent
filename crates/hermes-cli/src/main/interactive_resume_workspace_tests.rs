@@ -1,0 +1,183 @@
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use super::{
+    resolve_latest_nonempty_session_file_in, resolve_resume_session_file_in,
+    should_resume_fallback_to_fresh,
+};
+
+fn write_snapshot(
+    dir: &Path,
+    stem: &str,
+    session_id: &str,
+    source: Option<&str>,
+    cwd: Option<&Path>,
+    messages: &str,
+    age_secs: u64,
+) {
+    let mut obj = serde_json::json!({
+        "session_info": { "session_id": session_id },
+        "messages": serde_json::from_str::<serde_json::Value>(messages).unwrap(),
+    });
+    if let Some(src) = source {
+        obj["source"] = serde_json::Value::from(src);
+    }
+    if let Some(ws) = cwd {
+        obj["cwd"] = serde_json::Value::from(ws.to_string_lossy().into_owned());
+    }
+    let path = dir.join(format!("{stem}.json"));
+    fs::write(&path, serde_json::to_string(&obj).unwrap()).unwrap();
+    let _ = fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|f| f.set_modified(SystemTime::now() - Duration::from_secs(age_secs)));
+}
+
+#[test]
+fn resume_latest_skips_cron_delegated_kanban_and_background_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions = tmp.path().join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let msgs = r#"[{"role":"User","content":"hi"}]"#;
+
+    write_snapshot(
+        &sessions,
+        "interactive-1",
+        "interactive-1",
+        None,
+        None,
+        msgs,
+        600,
+    );
+    write_snapshot(
+        &sessions,
+        "cronjob-daily",
+        "cronjob-daily",
+        None,
+        None,
+        msgs,
+        50,
+    );
+    write_snapshot(
+        &sessions,
+        "delegate-sub1",
+        "delegate-sub1",
+        None,
+        None,
+        msgs,
+        40,
+    );
+    write_snapshot(
+        &sessions,
+        "kanban-card7",
+        "kanban-card7",
+        None,
+        None,
+        msgs,
+        30,
+    );
+    write_snapshot(
+        &sessions,
+        "custom-bg",
+        "custom-bg",
+        Some("subagent"),
+        None,
+        msgs,
+        20,
+    );
+
+    let (id, _) = resolve_resume_session_file_in(&sessions, Some("latest"), None)
+        .expect("selects interactive session");
+    assert_eq!(id, "interactive-1");
+
+    // Explicit ID resume still finds a named background session.
+    let (explicit, _) = resolve_resume_session_file_in(&sessions, Some("kanban-card7"), None)
+        .expect("explicit id works");
+    assert_eq!(explicit, "kanban-card7");
+}
+
+#[test]
+fn resume_latest_prefers_current_workspace_and_does_not_jump_across_workspaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions = tmp.path().join("sessions");
+    let ws_a = tmp.path().join("repo-a");
+    let ws_b = tmp.path().join("repo-b");
+    let ws_c = tmp.path().join("repo-c");
+    for d in [&sessions, &ws_a, &ws_b, &ws_c] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let msgs = r#"[{"role":"User","content":"hi"}]"#;
+
+    write_snapshot(&sessions, "sess-a", "sess-a", None, Some(&ws_a), msgs, 120);
+    write_snapshot(&sessions, "sess-b", "sess-b", None, Some(&ws_b), msgs, 10);
+
+    // Even though sess-b is newer, resuming from ws_a picks sess-a.
+    let (id_a, _) =
+        resolve_resume_session_file_in(&sessions, Some("latest"), Some(&ws_a)).expect("picks ws_a");
+    assert_eq!(id_a, "sess-a");
+
+    let (nonempty_a, _) =
+        resolve_latest_nonempty_session_file_in(&sessions, Some(&ws_a)).expect("nonempty ws_a");
+    assert_eq!(nonempty_a, "sess-a");
+
+    // In ws_c (no matching sessions and no legacy untagged sessions), return workspace error
+    // rather than silently opening repo-b's session.
+    let err = resolve_resume_session_file_in(&sessions, Some("latest"), Some(&ws_c))
+        .expect_err("must not jump into repo-b");
+    assert!(err
+        .to_string()
+        .contains("No saved sessions found for workspace"));
+    assert!(should_resume_fallback_to_fresh(Some("latest"), &err));
+
+    // Legacy untagged snapshot still acts as fallback when no workspace-tagged match exists.
+    write_snapshot(&sessions, "legacy-1", "legacy-1", None, None, msgs, 300);
+    let (id_c, _) = resolve_resume_session_file_in(&sessions, Some("latest"), Some(&ws_c))
+        .expect("falls back to legacy untagged");
+    assert_eq!(id_c, "legacy-1");
+
+    // Canonicalized path comparison, nonexistent path fallback, and empty-path guard.
+    let dot_ws_a = ws_a.join(".");
+    assert!(hermes_cli::app::snapshot_cwd_matches(
+        &dot_ws_a.to_string_lossy(),
+        &ws_a
+    ));
+    assert!(!hermes_cli::app::snapshot_cwd_matches("  ", &ws_a));
+    let missing_ws = tmp.path().join("does-not-exist");
+    assert!(!hermes_cli::app::snapshot_cwd_matches(
+        &missing_ws.to_string_lossy(),
+        &ws_a
+    ));
+
+    // Empty canonical snapshot, non-canonical snapshot, and empty directory paths.
+    let empty_dir = tmp.path().join("empty-sessions");
+    fs::create_dir_all(&empty_dir).unwrap();
+    assert!(resolve_resume_session_file_in(&empty_dir, Some("latest"), Some(&ws_a)).is_err());
+    assert!(resolve_latest_nonempty_session_file_in(&empty_dir, Some(&ws_a)).is_err());
+
+    write_snapshot(
+        &empty_dir,
+        "alias-file",
+        "real-id",
+        None,
+        Some(&ws_a),
+        "[]",
+        10,
+    );
+    let (alias_id, _) = resolve_resume_session_file_in(&empty_dir, Some("latest"), Some(&ws_a))
+        .expect("falls back to non-canonical when only option");
+    assert_eq!(alias_id, "alias-file");
+
+    write_snapshot(
+        &empty_dir,
+        "empty-canon",
+        "empty-canon",
+        None,
+        Some(&ws_a),
+        "[]",
+        5,
+    );
+    let (canon_id, _) = resolve_resume_session_file_in(&empty_dir, Some("latest"), Some(&ws_a))
+        .expect("prefers canonical empty over non-canonical");
+    assert_eq!(canon_id, "empty-canon");
+}

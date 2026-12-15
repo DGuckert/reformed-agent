@@ -312,6 +312,23 @@ impl App {
 }
 
 const ONESHOT_SESSION_ID_PREFIX: &str = "oneshot-";
+const BACKGROUND_SESSION_ID_PREFIXES: &[&str] = &[
+    "cronjob-",
+    "cron-",
+    "delegate-",
+    "subagent-",
+    "kanban-",
+];
+const BACKGROUND_SESSION_SOURCES: &[&str] = &[
+    "oneshot",
+    "cron",
+    "cronjob",
+    "delegate",
+    "delegated",
+    "subagent",
+    "kanban",
+    "tool",
+];
 
 /// Whether `id` names a one-shot run (`hermes -z`, `chat "<q>"`): the
 /// `oneshot-` prefix and a UUID, as `save_oneshot_session` assigns. Other
@@ -321,11 +338,61 @@ pub fn is_oneshot_session_id(id: &str) -> bool {
         .is_some_and(|rest| Uuid::parse_str(rest).is_ok())
 }
 
+/// Whether `id` belongs to a background or automated run (`oneshot-<uuid>`,
+/// `cronjob-*`, `cron-*`, `delegate-*`, `subagent-*`, `kanban-*`) that
+/// `--resume latest` and bare `/resume` should skip.
+pub fn is_background_session_id(id: &str) -> bool {
+    if is_oneshot_session_id(id) {
+        return true;
+    }
+    let lower = id.trim().to_ascii_lowercase();
+    BACKGROUND_SESSION_ID_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Whether a snapshot `source` or `platform` tag denotes a non-interactive
+/// background run.
+pub fn is_background_session_source(source: &str) -> bool {
+    let lower = source.trim().to_ascii_lowercase();
+    BACKGROUND_SESSION_SOURCES.contains(&lower.as_str())
+}
+
 /// Whether a snapshot file belongs to a one-shot run.
 pub fn is_oneshot_snapshot_path(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(is_oneshot_session_id)
+}
+
+/// Whether a snapshot file name belongs to a non-interactive background run.
+pub fn is_non_interactive_snapshot_path(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(is_background_session_id)
+}
+
+/// Returns whether a snapshot's recorded `cwd` refers to `workspace`.
+pub fn snapshot_cwd_matches(recorded: &str, workspace: &Path) -> bool {
+    let recorded = recorded.trim();
+    if recorded.is_empty() {
+        return false;
+    }
+    let rec_path = Path::new(recorded);
+    if rec_path == workspace {
+        return true;
+    }
+    if let (Ok(a), Ok(b)) = (rec_path.canonicalize(), workspace.canonicalize()) {
+        return a == b;
+    }
+    #[cfg(windows)]
+    {
+        recorded.eq_ignore_ascii_case(&workspace.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// The session id to save under after resuming the snapshot of session `id`.
@@ -371,6 +438,9 @@ fn write_session_snapshot(
     });
     if let Some(source) = source {
         payload["source"] = Value::from(source);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        payload["cwd"] = Value::from(cwd.to_string_lossy().into_owned());
     }
     let json = serde_json::to_string_pretty(&payload)
         .map_err(|e| AgentError::Config(format!("Failed to serialize session snapshot: {e}")))?;

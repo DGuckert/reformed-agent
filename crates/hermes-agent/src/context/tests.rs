@@ -73,6 +73,84 @@ mod tests {
         );
     }
 
+    #[test]
+    fn truncate_to_budget_drops_tool_call_and_results_atomically() {
+        let mut cm = ContextManager::new(10_000);
+        cm.add_message(Message::system("System"));
+        let mut call_msg = Message::assistant("Running tools");
+        call_msg.tool_calls = Some(vec![
+            ToolCall {
+                id: "call_1".into(),
+                function: FunctionCall {
+                    name: "read_file".into(),
+                    arguments: "{}".into(),
+                },
+                extra_content: None,
+            },
+            ToolCall {
+                id: "call_2".into(),
+                function: FunctionCall {
+                    name: "read_file".into(),
+                    arguments: "{}".into(),
+                },
+                extra_content: None,
+            },
+        ]);
+        cm.add_message(call_msg);
+        cm.add_message(Message::tool_result("call_1", "A".repeat(300)));
+        cm.add_message(Message::tool_result("call_2", "B".repeat(300)));
+        cm.add_message(Message::user("Latest question"));
+        cm.add_message(Message::assistant("Latest answer"));
+
+        let budget = BudgetConfig {
+            max_result_size_chars: 100_000,
+            max_aggregate_chars: 100,
+        };
+        cm.truncate_to_budget(&budget);
+
+        // Entire tool-call round is dropped together; zero orphaned Tool messages remain.
+        let roles: Vec<_> = cm.get_messages().iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![MessageRole::System, MessageRole::User, MessageRole::Assistant]
+        );
+    }
+
+    #[test]
+    fn truncate_to_budget_keeps_only_active_tool_round_intact_when_nothing_else_fits() {
+        let mut cm = ContextManager::new(10_000);
+        cm.add_message(Message::system("System"));
+        let mut call_msg = Message::assistant("Only round");
+        call_msg.tool_calls = Some(vec![ToolCall {
+            id: "call_only".into(),
+            function: FunctionCall {
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        }]);
+        cm.add_message(call_msg);
+        cm.add_message(Message::tool_result("call_only", "X".repeat(300)));
+
+        let budget = BudgetConfig {
+            max_result_size_chars: 100_000,
+            max_aggregate_chars: 10,
+        };
+        cm.truncate_to_budget(&budget);
+
+        // Removing the 2-message tool group would leave 0 non-system messages (< 2),
+        // so both the call and its paired tool result are preserved intact.
+        let roles: Vec<_> = cm.get_messages().iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                MessageRole::System,
+                MessageRole::Assistant,
+                MessageRole::Tool
+            ]
+        );
+    }
+
     // ---- ContextCompressor tests ----
 
     #[test]

@@ -510,9 +510,18 @@ impl AnthropicProvider {
     }
 
     /// Convert internal messages to Anthropic format, extracting system message.
+    #[cfg(test)]
     fn convert_messages(
         messages: &[Message],
         base_url: Option<&str>,
+    ) -> (Option<String>, Vec<Value>) {
+        Self::convert_messages_for_issuer(messages, base_url, None)
+    }
+
+    fn convert_messages_for_issuer(
+        messages: &[Message],
+        base_url: Option<&str>,
+        target_model: Option<&str>,
     ) -> (Option<String>, Vec<Value>) {
         let mut system_text: Option<String> = None;
         let mut anthropic_messages: Vec<Value> = Vec::new();
@@ -546,12 +555,15 @@ impl AnthropicProvider {
                 }
                 MessageRole::Assistant => {
                     let mut content_blocks = Vec::new();
-                    if let Some(ordered_blocks) = msg
-                        .anthropic_content_blocks
-                        .as_deref()
-                        .map(Self::replay_anthropic_content_blocks)
-                        .filter(|blocks| !blocks.is_empty())
-                    {
+                    if let Some(ordered_blocks) = msg.anthropic_content_blocks.as_deref().and_then(
+                        |blocks| {
+                            reasoning_scope::filter_anthropic_blocks_for_issuer(
+                                blocks,
+                                base_url,
+                                target_model,
+                            )
+                        },
+                    ) {
                         let mut ordered_blocks = ordered_blocks;
                         if msg.cache_control.is_some() {
                             mark_last_cacheable_block(&mut ordered_blocks);
@@ -626,14 +638,6 @@ impl AnthropicProvider {
         (system_text, anthropic_messages)
     }
 
-    fn replay_anthropic_content_blocks(blocks: &[Value]) -> Vec<Value> {
-        blocks
-            .iter()
-            .filter(|block| block.is_object())
-            .cloned()
-            .collect()
-    }
-
     /// Convert tool schemas to Anthropic tool format.
     fn convert_tools(tools: &[ToolSchema]) -> Vec<Value> {
         tools
@@ -649,14 +653,30 @@ impl AnthropicProvider {
     }
 
     /// Parse an Anthropic Messages API response into LlmResponse.
+    #[cfg(test)]
     fn parse_response(json: &Value) -> Result<LlmResponse, AgentError> {
+        Self::parse_response_for_issuer(json, None, None)
+    }
+
+    fn parse_response_for_issuer(
+        json: &Value,
+        issuer_base_url: Option<&str>,
+        issuer_model: Option<&str>,
+    ) -> Result<LlmResponse, AgentError> {
         let mut content_text = String::new();
         let mut reasoning_content = String::new();
         let mut tool_calls: Vec<ToolCall> = Vec::new();
         let mut anthropic_content_blocks: Option<Vec<Value>> = None;
 
         if let Some(content_arr) = json.get("content").and_then(|c| c.as_array()) {
-            anthropic_content_blocks = Self::interleaved_anthropic_content_blocks(content_arr);
+            anthropic_content_blocks =
+                Self::interleaved_anthropic_content_blocks(content_arr).map(|blocks| {
+                    reasoning_scope::tag_anthropic_blocks_with_issuer(
+                        blocks,
+                        issuer_base_url,
+                        issuer_model,
+                    )
+                });
             for block in content_arr {
                 let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 match block_type {
@@ -788,8 +808,11 @@ impl LlmProvider for AnthropicProvider {
 
         let effective_model = model.unwrap_or(&self.model);
         let api_key = self.effective_api_key();
-        let (system_text, anthropic_messages) =
-            Self::convert_messages(messages, Some(self.base_url.as_str()));
+        let (system_text, anthropic_messages) = Self::convert_messages_for_issuer(
+            messages,
+            Some(self.base_url.as_str()),
+            Some(effective_model),
+        );
         let resolved_max_tokens = Self::resolve_messages_max_tokens(max_tokens, effective_model);
 
         let mut body = serde_json::json!({
@@ -840,7 +863,11 @@ impl LlmProvider for AnthropicProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
 
-        Self::parse_response(&resp_json)
+        Self::parse_response_for_issuer(
+            &resp_json,
+            Some(self.base_url.as_str()),
+            Some(effective_model),
+        )
     }
 
     fn chat_completion_stream(
@@ -863,9 +890,10 @@ impl LlmProvider for AnthropicProvider {
 
             let effective_model = model.as_deref().unwrap_or(&provider.model);
             let api_key = provider.effective_api_key();
-            let (system_text, anthropic_messages) = AnthropicProvider::convert_messages(
+            let (system_text, anthropic_messages) = AnthropicProvider::convert_messages_for_issuer(
                 &messages,
                 Some(provider.base_url.as_str()),
+                Some(effective_model),
             );
             let resolved_max_tokens =
                 AnthropicProvider::resolve_messages_max_tokens(max_tokens, effective_model);

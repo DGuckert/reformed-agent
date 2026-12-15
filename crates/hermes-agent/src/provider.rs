@@ -36,6 +36,7 @@ use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;
 use crate::tool_call_args::arguments_value_to_string;
 
+mod reasoning_scope;
 mod redirect_guard;
 pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
 
@@ -217,10 +218,7 @@ pub fn openai_codex_provider_with_timeout(
 }
 
 fn is_codex_cloudflare_base_url(base_url: &str) -> bool {
-    base_url
-        .trim()
-        .to_ascii_lowercase()
-        .contains("chatgpt.com/backend-api/codex")
+    crate::api_bridge::is_official_codex_base_url(base_url)
 }
 
 pub fn codex_chatgpt_account_id(token: &str) -> Option<String> {
@@ -264,8 +262,8 @@ pub fn resolve_openai_chatgpt_dynamic_wire_model(requested_model: &str, api_key:
 }
 
 fn is_native_openai_base_url(base_url: &str) -> bool {
-    let base_url = base_url.trim().to_ascii_lowercase();
-    base_url.contains("api.openai.com") || base_url.contains("chatgpt.com/backend-api/codex")
+    crate::api_bridge::is_official_openai_api_base_url(base_url)
+        || crate::api_bridge::is_official_codex_base_url(base_url)
 }
 
 fn resolve_openai_compatible_dynamic_wire_model(
