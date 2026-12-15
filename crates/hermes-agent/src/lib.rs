@@ -11,6 +11,7 @@ pub mod bedrock;
 pub mod budget;
 pub mod code_index;
 pub mod coding_context;
+pub mod compaction_route_meter;
 pub mod context;
 pub mod context_files;
 pub mod context_references;
