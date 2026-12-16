@@ -38,8 +38,9 @@ impl Resolve for CountingResolver {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_dns_respects_monotonic_deadline_without_leaking_host() {
+    let budget = Duration::from_millis(120);
     let calls = Arc::new(AtomicUsize::new(0));
     let resolver = Arc::new(StalledResolver {
         calls: Arc::clone(&calls),
@@ -54,8 +55,9 @@ async fn stalled_dns_respects_monotonic_deadline_without_leaking_host() {
         "https://stalled.invalid/api/v1",
         "",
         stalled,
-        Some(Duration::from_millis(120)),
+        Some(budget),
     );
+    let started = tokio::time::Instant::now();
     let err = dns_client
         .search_skills("q", None)
         .await
@@ -64,11 +66,16 @@ async fn stalled_dns_respects_monotonic_deadline_without_leaking_host() {
     assert!(err.contains("Search request failed: request timed out"));
     assert!(!err.contains("stalled.invalid"));
     assert!(calls.load(Ordering::SeqCst) >= 1);
+    // Allow for rounding to the next timer tick on the paused clock.
+    assert!((budget..=budget + Duration::from_millis(2)).contains(&started.elapsed()));
 }
 
-fn spawn_slow_chunk_and_pin_server(listener: TcpListener) -> tokio::task::JoinHandle<()> {
+fn spawn_slow_chunk_and_pin_server(
+    listener: TcpListener,
+    sent: Arc<AtomicUsize>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(8), async {
             let (socket, _) = listener.accept().await.unwrap();
             let mut r1 = BufReader::new(socket);
             let _ = read_request_and_auth(&mut r1).await;
@@ -78,15 +85,19 @@ fn spawn_slow_chunk_and_pin_server(listener: TcpListener) -> tokio::task::JoinHa
                 )
                 .await
                 .unwrap();
+            // Send the first chunk immediately. Only the whole body should exceed the deadline.
             for chunk in b"{\"skills\":[]}".chunks(2) {
-                tokio::time::sleep(Duration::from_millis(45)).await;
                 let frame = [
                     format!("{:x}\r\n", chunk.len()).into_bytes(),
                     chunk.to_vec(),
                     b"\r\n".to_vec(),
                 ]
                 .concat();
-                let _ = r1.get_mut().write_all(&frame).await;
+                if r1.get_mut().write_all(&frame).await.is_err() {
+                    break;
+                }
+                sent.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
             let _ = r1.get_mut().write_all(b"0\r\n\r\n").await;
             let (socket2, _) = listener.accept().await.unwrap();
@@ -108,24 +119,29 @@ fn spawn_slow_chunk_and_pin_server(listener: TcpListener) -> tokio::task::JoinHa
 async fn slow_chunked_body_and_localhost_pinning_obey_contract() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = spawn_slow_chunk_and_pin_server(listener);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let server = spawn_slow_chunk_and_pin_server(listener, Arc::clone(&sent));
 
     let calls = Arc::new(AtomicUsize::new(0));
     let counting = Arc::new(CountingResolver {
         calls: Arc::clone(&calls),
     });
     let pinned = HubHttpClients::from_builders(
-        https_client_builder(Duration::from_secs(2)),
-        loopback_client_builder(Duration::from_secs(2)).dns_resolver(Arc::clone(&counting)),
+        https_client_builder(Duration::from_secs(5)),
+        loopback_client_builder(Duration::from_secs(5)).dns_resolver(Arc::clone(&counting)),
     );
     let slow = SkillsHubClient::with_test_overrides(
         format!("http://{addr}/api/v1"),
         "",
         pinned.clone(),
-        Some(Duration::from_millis(140)),
+        Some(Duration::from_secs(1)),
     );
     let slow_err = slow.search_skills("q", None).await.unwrap_err().to_string();
     assert!(slow_err.contains("Search request failed: request timed out"));
+    assert!(
+        sent.load(Ordering::SeqCst) > 0,
+        "deadline expired before the first body chunk"
+    );
 
     let local = SkillsHubClient::with_test_overrides(
         format!("http://localhost:{}/api/v1", addr.port()),
