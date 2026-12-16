@@ -244,8 +244,7 @@ fn connectors_catalog(req: &Request) -> Result<Value, RpcError> {
     let entries: Vec<Value> = CONNECTOR_CATALOG
         .iter()
         .filter(|&&(id, name, cat)| {
-            query.is_empty()
-                || id.contains(&query)
+            id.contains(&query)
                 || name.to_ascii_lowercase().contains(&query)
                 || cat.contains(&query)
         })

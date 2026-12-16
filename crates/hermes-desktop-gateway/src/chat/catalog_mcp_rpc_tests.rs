@@ -192,6 +192,17 @@ async fn connectors_catalog_and_list_report_policy_without_exposing_secrets() {
     assert_eq!(catalog["entries"][0]["configured"], true);
     assert_eq!(catalog["entries"][0]["enabled"], true);
 
+    let by_id_only = chat
+        .call(
+            &conn,
+            "connectors.catalog",
+            json!({"query": "homeassistant"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(by_id_only["total"], 1);
+    assert_eq!(by_id_only["entries"][0]["id"], "homeassistant");
+
     let by_name = chat
         .call(&conn, "connectors.catalog", json!({"query": "Microsoft"}))
         .await
