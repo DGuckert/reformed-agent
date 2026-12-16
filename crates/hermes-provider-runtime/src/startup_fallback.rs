@@ -275,4 +275,31 @@ mod tests {
         assert_eq!(err.attempts.len(), 2);
         assert!(err.to_string().contains("tls init failed"));
     }
+
+    #[test]
+    fn startup_fallback_error_display_propagates_write_errors() {
+        use std::fmt::Write as _;
+
+        struct LimitWriter(usize);
+        impl fmt::Write for LimitWriter {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                if s.len() > self.0 {
+                    return Err(fmt::Error);
+                }
+                self.0 -= s.len();
+                Ok(())
+            }
+        }
+
+        let err = StartupFallbackError {
+            requested_model: "primary".into(),
+            attempts: vec![StartupRouteFailure {
+                model: "primary".into(),
+                error: "boom",
+            }],
+        };
+        let header_len = "all 1 startup route(s) failed for 'primary'".len();
+        assert!(write!(LimitWriter(0), "{err}").is_err());
+        assert!(write!(LimitWriter(header_len), "{err}").is_err());
+    }
 }

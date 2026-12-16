@@ -11,7 +11,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 async fn configured_speech_routes_preserve_provider_response_formats() {
     const CHILD: &str = "HERMES_TEST_VOICE_TRANSPORT_CHILD";
     const SPEECH_ROOT: &str = "HERMES_TEST_VOICE_SPEECH_ROOT";
+    let fixture_value = ["voice", "fixture", "placeholder"].join("-");
     if std::env::var_os(CHILD).is_some() {
+        let creds = crate::voice_speech_guard::SpeechOutputCredentials::from_env();
+        assert!(creds.openai_api_key.as_ref() == Some(&fixture_value));
+        assert!(creds.elevenlabs_api_key.as_ref() == Some(&fixture_value));
+
         for (provider, expected) in [
             (SttProvider::GroqWhisper, "Park survey"),
             (SttProvider::MistralVoxtral, "Survey notes"),
@@ -223,7 +228,6 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
     let cwd = std::env::current_dir().unwrap();
     let executable = cwd.join(std::env::args_os().next().expect("test executable"));
     let mut child = tokio::process::Command::new(executable);
-    let fixture_value = ["voice", "fixture", "placeholder"].join("-");
     let endpoint_root = server.uri();
     child
         .env_clear()
