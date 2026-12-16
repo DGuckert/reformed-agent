@@ -125,3 +125,70 @@ fn other_completions_whilst_a_stop_is_outstanding_never_free_the_chat_for_a_late
     assert_eq!(chat.submit_state(), &SubmitState::Idle);
     assert!(!chat.snapshot().stopping);
 }
+
+#[test]
+fn another_turn_ending_does_not_clear_this_turns_stop() {
+    let (mut chat, sid, _) = streaming_chat();
+    let request_id = request_stop(&mut chat);
+    chat.on_stop_result(1, &request_id, Ok(()));
+    chat.on_event(ev(
+        1,
+        &sid,
+        2,
+        completion_of("adm-0", "Other", "interrupted"),
+    ));
+    assert!(
+        matches!(chat.submit_state(), SubmitState::Streaming { .. }),
+        "this window's turn still runs"
+    );
+    let notes = rows(&chat).iter().filter(|row| row.1 == "Stopped").count();
+    assert_eq!(notes, 1);
+    assert!(chat.snapshot().stopping);
+    assert_eq!(chat.request_stop(), None);
+    chat.on_event(ev(1, &sid, 3, completion("interrupted")));
+    assert!(!chat.snapshot().stopping);
+    assert!(chat.can_submit());
+}
+
+#[test]
+fn a_stop_refused_after_the_turn_ended_reports_nothing() {
+    let (mut chat, sid, _) = streaming_chat();
+    let request_id = request_stop(&mut chat);
+    chat.on_event(ev(1, &sid, 2, completion("complete")));
+    chat.on_stop_result(1, &request_id, Err("session not found".into()));
+    assert_eq!(chat.submit_state(), &SubmitState::Idle);
+    assert_eq!(chat.last_error(), None);
+
+    // The same answer after a new gateway epoch ended the turn with no completion.
+    let (mut chat, _, _) = streaming_chat();
+    let request_id = request_stop(&mut chat);
+    chat.on_connected(1, "ep-2".into());
+    assert!(!matches!(
+        chat.submit_state(),
+        SubmitState::Streaming { .. }
+    ));
+    let before = chat.last_error().map(str::to_owned);
+    chat.on_stop_result(1, &request_id, Err("session not found".into()));
+    assert_eq!(chat.last_error().map(str::to_owned), before);
+}
+
+#[test]
+fn a_stop_lost_with_its_connection_can_be_sent_again_after_reconnecting() {
+    let (mut chat, sid, _) = streaming_chat();
+    assert!(chat.request_stop().is_some());
+    chat.on_run_selected(2);
+    let Some(ChatEffect::ReplayEvents { request_id, .. }) = chat.on_connected(2, "ep-1".into())
+    else {
+        panic!("expected ReplayEvents");
+    };
+    let batch = ReplayBatch {
+        events: vec![ev(2, &sid, 2, delta(" more"))],
+        latest_seq: 2,
+        truncated: false,
+        epoch: Some("ep-1".into()),
+    };
+    chat.on_replay_result(2, &sid, "ep-1", &request_id, Ok(batch));
+    assert!(matches!(chat.submit_state(), SubmitState::Streaming { .. }));
+    assert!(!chat.snapshot().stopping);
+    assert!(chat.request_stop().is_some());
+}
