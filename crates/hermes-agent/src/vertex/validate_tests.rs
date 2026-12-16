@@ -249,6 +249,31 @@ fn platform_paths_and_file_read_errors_work() {
             .join("gcloud")
             .join("application_default_credentials.json")
     );
+    let posix_home_vars = std::collections::HashMap::from([
+        ("HOME", "/custom/posix-home"),
+        ("USERPROFILE", "/ignored/userprofile"),
+    ]);
+    let posix_home: EnvLookup =
+        Arc::new(move |k| posix_home_vars.get(k).copied().map(str::to_string));
+    assert_eq!(
+        cloud_sdk_adc_path_for(&posix_home, false).unwrap(),
+        PathBuf::from("/custom/posix-home")
+            .join(".config")
+            .join("gcloud")
+            .join("application_default_credentials.json")
+    );
+    let userprofile_only_vars =
+        std::collections::HashMap::from([("USERPROFILE", "/ignored/userprofile")]);
+    let userprofile_only: EnvLookup =
+        Arc::new(move |k| userprofile_only_vars.get(k).copied().map(str::to_string));
+    assert_eq!(
+        cloud_sdk_adc_path_for(&userprofile_only, false),
+        dirs::home_dir().map(|home| {
+            home.join(".config")
+                .join("gcloud")
+                .join("application_default_credentials.json")
+        })
+    );
     assert_eq!(gcloud_program(true), "gcloud.cmd");
     assert_eq!(gcloud_program(false), "gcloud");
 

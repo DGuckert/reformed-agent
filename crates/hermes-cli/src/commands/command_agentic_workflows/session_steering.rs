@@ -964,6 +964,6 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
 
 include!("session_ops.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_steering_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_session_steering;

@@ -99,19 +99,47 @@ fn tool_name_repair_preserves_call_identity_and_arguments() {
         ("fixture_count_items", "fixture_count", true),
         ("other_tool", "other_tool", false),
     ] {
-        let mut call = ToolCall {
-            id: "fixture-call".into(),
-            function: hermes_core::FunctionCall {
-                name: name.into(),
-                arguments: r#"{"limit":5}"#.into(),
-            },
-            extra_content: None,
-        };
-        assert_eq!(agent.repair_tool_call(&mut call), repaired);
-        assert_eq!(call.function.name, expected);
-        assert_eq!(call.id, "fixture-call");
-        assert_eq!(call.function.arguments, r#"{"limit":5}"#);
+        assert_repaired_to(&agent, name, expected, repaired);
     }
+}
+
+fn assert_repaired_to(agent: &AgentLoop, name: &str, expected: &str, repaired: bool) {
+    let mut call = ToolCall {
+        id: "fixture-call".into(),
+        function: hermes_core::FunctionCall {
+            name: name.into(),
+            arguments: r#"{"limit":5}"#.into(),
+        },
+        extra_content: None,
+    };
+    assert_eq!(agent.repair_tool_call(&mut call), repaired);
+    assert_eq!(call.function.name, expected);
+    assert_eq!(call.id, "fixture-call");
+    assert_eq!(call.function.arguments, r#"{"limit":5}"#);
+}
+
+#[test]
+fn v1_tool_names_resolve_exactly_before_fuzzy_repair() {
+    let mut registry = ToolRegistry::new();
+    // `todo_list_items` would also match `todo_list` by substring; the
+    // v1.0 alias must win whatever order the registry lists its names in.
+    for name in ["process", "todo", "todo_list_items"] {
+        registry.register(
+            name,
+            ToolSchema::new(name, "fixture", JsonSchema::new("object")),
+            Arc::new(|_| panic!("resolving a name must not run the tool")),
+        );
+    }
+    let mut config = AgentConfig::default();
+    let _home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(DummyProvider));
+
+    assert_repaired_to(&agent, "process_manage", "process", true);
+    assert_repaired_to(&agent, "todo_list", "todo", true);
+    assert_repaired_to(&agent, "todo", "todo", false);
+    // An alias whose target is not offered is left for the usual repair,
+    // which finds nothing here.
+    assert_repaired_to(&agent, "cronjob_manage", "cronjob_manage", false);
 }
 
 #[test]
@@ -2469,7 +2497,8 @@ include!("tests/coverage_agent_loop_part2.rs");
 include!("tests/coverage_agent_loop_part3.rs");
 include!("tests/coverage_agent_loop_part4.rs");
 include!("tests/coverage_agent_loop_part5.rs");
+include!("tests/kept_code_index.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tests_core_coverage_gen.rs"]
 mod coverage_gen;
