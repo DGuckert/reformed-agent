@@ -265,33 +265,6 @@ async fn transcript_matches_obey_read_access_visibility_and_active_message_roles
     }
 }
 
-async fn assert_refused_open_under_live_publish_delivers_no_events(
-    chat: &Arc<Chat>,
-    session: &Arc<crate::chat::LiveSession>,
-    conn: &Conn,
-    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::chat::Outgoing>,
-    params: Value,
-) {
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let publisher = tokio::spawn({
-        let session = Arc::clone(session);
-        let stop = Arc::clone(&stop);
-        async move {
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                session.publish(json!({"type":"message.delta","payload":{"text":"x"}}), None);
-                tokio::task::yield_now().await;
-            }
-        }
-    });
-    assert_eq!(
-        chat.call(conn, "session.resume", params).await.unwrap_err(),
-        (4001, "saved_chat_too_large".into())
-    );
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    publisher.await.unwrap();
-    assert!(events.try_recv().is_err());
-}
-
 #[tokio::test]
 async fn a_saved_chat_larger_than_the_reply_frame_is_refused() {
     let home = tempfile::tempdir().unwrap();
@@ -312,15 +285,6 @@ async fn a_saved_chat_larger_than_the_reply_frame_is_refused() {
     let session = Arc::clone(&chat.lock_sessions()["large"]);
     assert_eq!(session.publish(json!({"type":"test"}), None), 0);
     assert!(events.try_recv().is_err());
-    assert_refused_open_under_live_publish_delivers_no_events(
-        &chat,
-        &session,
-        &conn,
-        &mut events,
-        params.clone(),
-    )
-    .await;
-
     // An existing subscription is preserved on refusal.
     session.subscribe(conn.id, &conn.outbox);
     assert_eq!(

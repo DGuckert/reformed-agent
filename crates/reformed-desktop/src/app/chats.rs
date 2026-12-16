@@ -65,6 +65,15 @@ impl DesktopApp {
             browser.error = Some("Finish the current turn and clear your draft first.");
             return;
         }
+        if matches!(
+            action,
+            UiAction::NewChat | UiAction::BranchChat { .. } | UiAction::OpenChat(_)
+        ) {
+            if let Err(reason) = bridge.check_chat_switch() {
+                browser.error = Some(reason);
+                return;
+            }
+        }
         let mut message_query = None;
         let instance = match &action {
             UiAction::OpenChat(id)

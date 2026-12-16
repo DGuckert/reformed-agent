@@ -91,6 +91,17 @@ struct BridgeState {
 }
 
 impl BridgeState {
+    // Only showing the reply or explicitly submitting can acknowledge a
+    // recovery record. Opening the chat picker does neither.
+    fn check_chat_switch(&self) -> Result<(), &'static str> {
+        if self.record.is_some() {
+            return Err(
+                "Return to the current chat to review its last turn before opening another.",
+            );
+        }
+        Ok(())
+    }
+
     fn new(status: Status, max_notifications: usize) -> Self {
         Self::new_with_ownership(status, max_notifications, GatewayOwnership::OwnedEphemeral)
     }
@@ -376,6 +387,10 @@ impl Bridge {
         self.state.lock_or_recover().chat.lifecycle() == source
     }
 
+    pub(crate) fn check_chat_switch(&self) -> Result<(), &'static str> {
+        self.state.lock_or_recover().check_chat_switch()
+    }
+
     /// Commit a user-selected chat only while its originating view is still current.
     pub(crate) fn open_chat(
         &self,
@@ -385,13 +400,7 @@ impl Bridge {
     ) -> Result<(), &'static str> {
         let effect = {
             let mut state = self.state.lock_or_recover();
-            // Only showing the current reply or an explicit submission can
-            // acknowledge its recovery record. The chat picker does neither.
-            if state.record.is_some() {
-                return Err(
-                    "Return to the current chat to review its last turn before opening another.",
-                );
-            }
+            state.check_chat_switch()?;
             state.chat.open_chat(source, last_seq, target)?
         };
         self.dispatcher.dispatch(effect);

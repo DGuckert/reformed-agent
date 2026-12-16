@@ -271,7 +271,8 @@ fn without_loaded_replies_only_the_way_back_is_offered() {
     );
     h.run();
     h.get_by_label("All chats");
-    let none = "This chat has no completed replies available to branch from.";
+    h.get_by_label("A saved reply may be incomplete if the turn stopped or failed.");
+    let none = "This chat has no saved replies available to branch from.";
     assert!(h.query_by_label(none).is_none());
 }
 

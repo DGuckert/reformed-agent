@@ -3,6 +3,23 @@ use super::*;
 mod failures;
 use crate::chat::{ChatEffect, GatewayEvent, GatewayEventKind, SessionLifecycle};
 
+#[test]
+fn only_permanent_resume_refusals_offer_dismissal() {
+    let refused = |code, message: &str| crate::client::Error::Rpc {
+        code,
+        message: message.into(),
+    };
+    for reason in [
+        "session_not_found",
+        "recovery_reply_too_large",
+        "recovery_metadata_too_large",
+    ] {
+        assert!(cannot_resume(&refused(4001, reason)));
+        assert!(!cannot_resume(&refused(5000, reason)));
+    }
+    assert!(!cannot_resume(&refused(4001, "storage_unavailable")));
+}
+
 fn pending(input: &str, status: &str) -> Admission {
     Admission {
         admission_id: format!("admission-{input}"),
@@ -31,6 +48,7 @@ fn prepare(path: &Path) -> (ChatState, String, Recovery) {
     let snapshot = Snapshot {
         session_id: "original".into(),
         replay_epoch: "new".into(),
+        message_count: 0,
         messages: vec![],
         pending: vec![pending("ours", "unknown")],
         last_sequence: 0,
@@ -225,11 +243,44 @@ fn shared_receipt(path: &Path, outcome: &str) -> (ChatState, String, Recovery) {
 }
 
 #[test]
+fn recovery_reports_missing_history_without_replaying_it() {
+    let over = crate::chat::MAX_TRANSCRIPT_MESSAGES + 1;
+    for (sent, stored, incomplete) in [
+        (1, 0, false),
+        (1, 1, false),
+        (1, 2, true),
+        (over, over, true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending");
+        let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
+        recovery.snapshot.message_count = stored;
+        recovery.snapshot.messages = (0..sent)
+            .map(|i| Message {
+                role: "assistant".into(),
+                content: i.to_string(),
+            })
+            .collect();
+        recovery.apply(&mut chat, 1, "new", &request).unwrap();
+        assert_eq!(
+            chat.transcript().back().unwrap().content,
+            (sent - 1).to_string()
+        );
+        assert_eq!(chat.last_seq(), 14);
+        assert_eq!(
+            chat.last_error(),
+            incomplete.then_some("Some earlier messages are missing from this view.")
+        );
+    }
+}
+
+#[test]
 fn an_unsaved_reply_is_shown_if_retained_and_always_warns() {
     for answer in [Some("retained reply"), None] {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("pending");
         let (mut chat, request, mut recovery) = shared_receipt(&path, "completed");
+        recovery.snapshot.message_count = 1;
         let receipt = recovery.snapshot.submission.as_mut().unwrap();
         receipt.error = Some("reply_not_saved".into());
         receipt.unsaved_reply = answer.map(str::to_owned);
@@ -407,6 +458,21 @@ fn only_the_matching_live_admission_restores_a_prefix_at_the_snapshot_cursor() {
                 });
             }
             assert_eq!(chat.transcript().back().unwrap().content, "prefix suffix");
+            chat.on_event(GatewayEvent {
+                run: 1,
+                session_id: Some("original".into()),
+                replay_epoch: Some("new".into()),
+                seq: Some(16),
+                kind: GatewayEventKind::MessageComplete {
+                    turn_id: None,
+                    admission_id: Some("admission-ours".into()),
+                    text: String::new(),
+                    status: "complete".into(),
+                    error: Some("reply_not_saved".into()),
+                },
+            });
+            assert_eq!(chat.transcript().back().unwrap().content, "prefix suffix");
+            assert!(chat.last_error().unwrap().contains("Copy it"));
         }
     }
 }

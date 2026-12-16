@@ -300,10 +300,11 @@ impl ChatState {
         }
         message.status = MessageStatus::Complete;
         if settles_active {
+            let visible = !message.content.is_empty();
             self.submit = SubmitState::Idle;
             self.last_error = None;
             if error == Some("reply_not_saved") {
-                self.warn_unsaved_reply(!text.is_empty());
+                self.warn_unsaved_reply(visible);
             }
         }
     }

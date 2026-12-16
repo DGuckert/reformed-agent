@@ -799,6 +799,28 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_resume_excludes_publishers_until_the_subscription_decision() {
+        let live = session();
+        let (conn, mut events) = crate::chat::admissions_tests::canonical(1);
+        let refused = (4001, "saved_chat_too_large".to_owned());
+        let result = live.resume_and_subscribe(&conn, "large", None, |_| {
+            // Publishing must take this same lock. A single-threaded task
+            // racing a synchronous snapshot would never get a turn here.
+            assert!(matches!(
+                live.hub.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            Err::<(), _>(refused.clone())
+        });
+        assert_eq!(result, Err(refused));
+        assert_eq!(
+            live.publish(json!({"type":"message.delta","payload":{"text":"x"}}), None),
+            0
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
     fn every_subscriber_gets_each_event_in_order_and_a_closed_one_drops_out() {
         let live = session();
         let (a, mut a_rx) = mpsc::unbounded_channel();

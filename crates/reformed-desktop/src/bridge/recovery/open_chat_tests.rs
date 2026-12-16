@@ -33,6 +33,43 @@ fn bridge_with_unsaved_reply(path: &Path) -> (crate::bridge::Bridge, SessionLife
 }
 
 #[test]
+fn an_unseen_turn_blocks_new_sessions_before_allocating_request_ids() {
+    use crate::ui::{Screen, UiAction};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("pending");
+    let (bridge, _) = bridge_with_unsaved_reply(&path);
+    let mut app = crate::app::DesktopApp::new(Default::default(), false).with_bridge(bridge);
+    app.state_mut().screen = Screen::Chats;
+    let mut h = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .build_eframe(move |_| app);
+    for action in [
+        UiAction::NewChat,
+        UiAction::OpenChat("other".into()),
+        UiAction::BranchChat {
+            id: "other".into(),
+            through: 1,
+            number: 1,
+            digest: "d".into(),
+        },
+    ] {
+        let state = h.state_mut().state_mut();
+        state.chats.error = None;
+        state.actions.push(action);
+        h.step();
+        let chats = &h.state_mut().state_mut().chats;
+        assert_eq!(
+            chats.error,
+            Some("Return to the current chat to review its last turn before opening another.")
+        );
+        assert!(chats.new_chat.is_none());
+        assert!(chats.retries.is_empty());
+        assert!(path.exists());
+    }
+}
+
+#[test]
 fn opening_another_chat_waits_until_the_unsaved_reply_has_been_shown() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("pending");
@@ -54,6 +91,7 @@ fn opening_another_chat_waits_until_the_unsaved_reply_has_been_shown() {
         .iter()
         .any(|message| message.content == "unsaved reply"));
     assert!(visible.last_error.unwrap().contains("was not saved"));
+    assert_eq!(bridge.check_chat_switch(), Ok(()));
     assert!(bridge.open_chat(&source, 0, &target).is_ok());
     assert!(!path.exists());
     assert!(bridge.state.lock().unwrap().record.is_none());

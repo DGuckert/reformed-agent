@@ -37,11 +37,9 @@ fn trim_unrelated_pending(snapshot: &mut Value, input_id: &str) {
     }
 }
 
-/// Preserve the current admission and receipt in a recovery reply. Keeps as
-/// many trailing history rows as fit (returning the count to keep) and leaves
-/// `message_count` as the stored total. Drops unrelated `pending` rows if they
-/// would crowd out the metadata or a saved completed reply, and refuses if a
-/// saved completed reply itself cannot fit.
+/// Stored messages carry no submission ID. A later turn may have appended
+/// more rows, so only a full history can confirm a saved completion.
+/// For other outcomes keep the suffix that fits and the stored message count.
 pub(super) fn bound_recovery_history(
     snapshot: &mut Value,
     row_lens: &[usize],
@@ -52,9 +50,8 @@ pub(super) fn bound_recovery_history(
         return Err((REFUSED, "invalid_recovery_history".into()));
     }
     let expects_reply = receipt_expects_saved_reply(snapshot);
-    let newest_len = row_lens.last().copied().unwrap_or(0);
-    let base_len = crate::json_len(snapshot);
-    if base_len > limit || (expects_reply && base_len.saturating_add(newest_len) > limit) {
+    let required = if expects_reply { row_lens } else { &[] };
+    if total_frame_bytes(snapshot, required) > limit {
         trim_unrelated_pending(snapshot, input_id);
     }
     let mut budget = limit
@@ -69,7 +66,7 @@ pub(super) fn bound_recovery_history(
         budget = left;
         keep += 1;
     }
-    if keep == 0 && !row_lens.is_empty() && expects_reply {
+    if expects_reply && keep != row_lens.len() {
         return Err((REFUSED, "recovery_reply_too_large".into()));
     }
     Ok(keep)
@@ -96,6 +93,30 @@ mod tests {
             bound_recovery_history(&mut json!({}), &[], 1024, "pending"),
             Err((REFUSED, "invalid_recovery_history".into()))
         );
+    }
+
+    #[test]
+    fn a_later_reply_cannot_displace_the_requested_completion() {
+        let mut snapshot = json!({
+            "messages": [], "pending": [],
+            "submission": {"status": "terminal", "outcome": "completed", "input_id": "ours"}
+        });
+        let rows = [40, 60, 12, 8];
+        let limit = total_frame_bytes(&snapshot, &rows);
+        assert_eq!(
+            bound_recovery_history(&mut snapshot, &rows, limit - 1, "ours"),
+            Err((REFUSED, "recovery_reply_too_large".into()))
+        );
+        assert_eq!(
+            bound_recovery_history(&mut snapshot, &rows, limit, "ours"),
+            Ok(4)
+        );
+        snapshot["pending"] = json!([{"input_id": "other"}]);
+        assert_eq!(
+            bound_recovery_history(&mut snapshot, &rows, limit, "ours"),
+            Ok(4)
+        );
+        assert_eq!(snapshot["pending"], json!([]));
     }
 
     #[test]
@@ -166,7 +187,7 @@ mod tests {
         );
         assert_eq!(at_base["pending"].as_array().unwrap().len(), 2);
 
-        // expects_reply && base_len + newest_len == limit: must NOT trim unrelated pending rows
+        // At the exact frame limit unrelated pending rows still fit.
         let mut at_reply = json!({
             "messages": [],
             "pending": [{"input_id": "other"}, {"input_id": "cur"}],
@@ -287,8 +308,7 @@ mod tests {
         );
         assert_eq!(meta_heavy["pending"], json!([{"input_id": "ours"}]));
 
-        // base_len <= limit but base_len + newest_len > limit with expects_reply == true trims
-        // unrelated pending so the saved reply fits (kills > -> <).
+        // Trim unrelated pending rows only when the full reply would not fit.
         let mut reply_crowded = json!({
             "messages": [],
             "submission": {"status": "terminal", "outcome": "completed"},
