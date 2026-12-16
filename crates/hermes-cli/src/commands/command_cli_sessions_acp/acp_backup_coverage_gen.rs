@@ -430,24 +430,17 @@ fn backup_collect_regular_files_handles_unreadable_directory() {
 #[tokio::test]
 async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() {
     use hermes_acp::AcpPromptExecutor;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello from mock\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse.len(),
-                sse
-            );
-            let _ = stream.write_all(resp.as_bytes());
-        }
-    });
+    let server = MockServer::start().await;
+    let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello from mock\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
 
     let mut config = hermes_config::GatewayConfig {
         model: Some("openai:gpt-4o-mini".into()),
@@ -457,7 +450,7 @@ async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() 
         "openai".into(),
         hermes_config::LlmProviderConfig {
             api_key: Some("test-key".into()),
-            base_url: Some(format!("http://{addr}/v1")),
+            base_url: Some(format!("{}/v1", server.uri())),
             ..Default::default()
         },
     );
@@ -496,7 +489,6 @@ async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() 
         .execute_prompt(&session, "hi", &[])
         .await
         .expect("local mock SSE execution should succeed");
-    server.join().unwrap();
     assert_eq!(output.response_text, "hello from mock");
 
     // Fallback to "dynamic" when both session.model and config.model are None -> error path.
