@@ -254,11 +254,19 @@ fn network_accessibility_hostname_resolution_is_fail_closed() {
 
 #[test]
 fn bind_guard_requires_token_only_for_network_accessible_hosts() {
-    assert!(!requires_auth_token_for_bind("127.0.0.1", None));
-    assert!(!requires_auth_token_for_bind("::1", Some(" ")));
-    assert!(requires_auth_token_for_bind("0.0.0.0", None));
-    assert!(requires_auth_token_for_bind("::", Some("")));
-    assert!(!requires_auth_token_for_bind("0.0.0.0", Some("sk-test")));
+    assert!(validate_bind_auth_token("127.0.0.1", None).is_ok());
+    assert!(validate_bind_auth_token("::1", Some(" ")).is_ok());
+    assert!(validate_bind_auth_token("127.0.0.1", Some("short-local")).is_ok());
+    assert!(validate_bind_auth_token("127.0.0.1", Some("bad\x1btoken")).is_err());
+    assert!(validate_bind_auth_token("127.0.0.1", Some("bad token")).is_err());
+
+    assert!(validate_bind_auth_token("0.0.0.0", None).is_err());
+    assert!(validate_bind_auth_token("::", Some("")).is_err());
+    assert!(validate_bind_auth_token("0.0.0.0", Some(&"a".repeat(31))).is_err());
+    assert!(validate_bind_auth_token("0.0.0.0", Some(&"a".repeat(32))).is_ok());
+    assert!(validate_bind_auth_token("0.0.0.0", Some(&"a".repeat(512))).is_ok());
+    assert!(validate_bind_auth_token("0.0.0.0", Some(&"a".repeat(513))).is_err());
+    assert!(validate_bind_auth_token("127.0.0.1", Some(&"a".repeat(513))).is_err());
 }
 
 #[test]

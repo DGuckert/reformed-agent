@@ -269,6 +269,13 @@ async fn run_gateway(
             gateway
                 .set_streaming_handler_with_context(stream_handler)
                 .await;
+            gateway
+                .set_session_stop_continuation_handler(
+                    hermes_cli::app::build_gateway_stop_continuation_handler(
+                        hermes_config::hermes_home(),
+                    ),
+                )
+                .await;
 
             // Cron: same on-disk dir as `reformed cron` + real LLM/tools as the gateway agent.
             let (cron_dir, mut cron_scheduler) =

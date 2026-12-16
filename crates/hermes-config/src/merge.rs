@@ -48,10 +48,7 @@ pub fn deep_merge(base: &mut Value, overlay: &Value) {
 /// the managed overlay, later merges or the credential redactor. Callers that
 /// round-trip the config retain the original routes outside the JSON bridge.
 pub(crate) fn config_as_json(config: &GatewayConfig) -> Result<Value, serde_json::Error> {
-    serde_json::to_value(config).or_else(|err| {
-        if config.gateway.profile_routes.is_none() {
-            return Err(err);
-        }
+    serde_json::to_value(config).or_else(|_| {
         let mut copy = config.clone();
         copy.gateway.profile_routes = None;
         serde_json::to_value(copy)
