@@ -279,6 +279,14 @@ impl Chat {
         let row_lens: Vec<usize> = visible_rows.iter().map(crate::json_len).collect();
         let receipt = row.map(|row| self.resume_receipt(&session, row, omit));
         let instance = params.get("session_instance").cloned();
+        let expected = match params.get("expected_seq") {
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .ok_or_else(|| (REFUSED, "invalid_params: invalid expected_seq".to_owned()))?,
+            ),
+            None => None,
+        };
         let args = canonical_recovery::ResumeSnapshotArgs {
             id,
             count,
@@ -290,6 +298,19 @@ impl Chat {
         };
         let (mut snapshot, keep) =
             session.resume_and_subscribe(conn, id, input.filter(|_| !omit), |state| {
+                // Validate the picker cursor under the same lock as the subscription.
+                // An ordinary resume must still attach to a running turn.
+                if instance.is_some() || expected.is_some() {
+                    if expected.is_some_and(|seq| seq != state.last_sequence) {
+                        return Err((REFUSED, "saved_chat_changed".into()));
+                    }
+                    if state.running || !state.pending.is_empty() {
+                        return Err((
+                            super::SESSION_BUSY,
+                            "Wait for the current turn to finish.".into(),
+                        ));
+                    }
+                }
                 self.build_resume_snapshot(&args, state)
             })?;
         visible_rows.drain(..visible_rows.len() - keep);

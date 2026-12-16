@@ -229,6 +229,15 @@ impl DesktopApp {
                     message,
                 },
             ) if message == "saved_chat_too_large" => "This saved chat is too large to open here.",
+            (
+                _,
+                Rpc {
+                    code: 4001,
+                    message,
+                },
+            ) if message == "saved_chat_changed" => {
+                "The saved chat changed whilst opening. Try opening it again."
+            }
             (_, Rpc { code: -32601, .. }) => "This engine does not support that chat action.",
             (UiAction::BranchChat { .. }, _) => {
                 "Could not confirm the branch. Retry the same reply or check All chats."
@@ -311,7 +320,7 @@ impl DesktopApp {
                 let seq = value["latest_seq"].as_u64()
                     .filter(|_| matches!(&request.source, SessionLifecycle::Ready { epoch, .. } if value["epoch"].as_str() == Some(epoch)))
                     .ok_or("The chat connection changed. Refresh and try again.")?;
-                let mut params = json!({"session_id": id});
+                let mut params = json!({"session_id": id, "expected_seq": seq});
                 if let Some(key) = &request.instance {
                     params["session_instance"] = key.as_str().into();
                 }

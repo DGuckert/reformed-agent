@@ -216,17 +216,34 @@ async fn stale_rows_prefix_changes_and_rewind_never_select_another_reply() {
 async fn a_recovered_turn_with_unknown_outcome_blocks_a_new_branch() {
     let home = tempfile::tempdir().unwrap();
     let store = save(home.path(), &history());
+    let req = {
+        let chat = gateway(home.path());
+        let req = selection(&answers(&chat).await["points"][0]);
+        let admission = crate::chat::canonical::Admission::new(
+            &chat,
+            "interrupted".into(),
+            Some("input".into()),
+            "More detail".into(),
+        );
+        let prompt = crate::chat::Queued {
+            owner: 1,
+            allow_workspace_instructions: false,
+            text: "More detail".into(),
+            images: Vec::new(),
+            admission: Some(Box::new(admission)),
+            receipt: "interrupted".into(),
+            turn_config: Box::default(),
+        };
+        crate::chat::admissions::Admissions::claim(home.path())
+            .unwrap()
+            .insert(PARENT, &prompt, 1, Some(1), &prompt.turn_config)
+            .unwrap();
+        req
+    };
+    // A fresh gateway restores unresolved admissions before it accepts clients.
     let chat = gateway(home.path());
-    let req = selection(&answers(&chat).await["points"][0]);
-    let live = chat.restore_session(PARENT);
-    let prompt = crate::chat::canonical::Admission::new(
-        &chat,
-        "interrupted".into(),
-        None,
-        "More detail".into(),
-    );
-    live.recover(1, 1, vec![prompt], VecDeque::new());
-    chat.lock_sessions().insert(PARENT.into(), live);
+    assert!(!chat.lock_sessions().contains_key(PARENT));
+    chat.claim_admissions();
     assert_eq!(
         chat.call(&caller(|_| {}), "session.branch", req)
             .await

@@ -820,6 +820,40 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
+    #[tokio::test]
+    async fn a_stale_or_busy_picker_cannot_subscribe_the_new_window() {
+        use crate::chat::admissions_tests::{canonical, create, unclaimed_gateway, CLOSED};
+        let home = tempfile::tempdir().unwrap();
+        let chat = unclaimed_gateway(home.path(), CLOSED);
+        let (writer, mut current) = canonical(1);
+        let (reader, mut rejected) = canonical(2);
+        let id = create(&chat, &writer).await;
+        let live = Arc::clone(&chat.lock_sessions()[&id]);
+        let open = |seq: Value| {
+            chat.call(
+                &reader,
+                "session.resume",
+                json!({"session_id":id, "expected_seq":seq}),
+            )
+        };
+        assert_eq!(open(json!("0")).await.unwrap_err().0, 4001);
+        assert_eq!(open(json!(1)).await.unwrap_err().1, "saved_chat_changed");
+        live.hub().busy = true;
+        assert_eq!(open(json!(0)).await.unwrap_err().0, 4009);
+        live.hub().busy = false;
+        live.hub()
+            .unknown
+            .push(Admission::new(&chat, "a".into(), None, "pending".into()));
+        assert_eq!(open(json!(0)).await.unwrap_err().0, 4009);
+        assert_eq!(live.publish(json!({"type":"test"}), None), 1);
+        assert!(current.try_recv().is_ok());
+        assert!(rejected.try_recv().is_err());
+        live.hub().unknown.clear();
+        assert_eq!(open(json!(1)).await.unwrap()["session_id"], id);
+        assert_eq!(live.publish(json!({"type":"test"}), None), 2);
+        assert!(rejected.try_recv().is_ok());
+    }
+
     #[test]
     fn every_subscriber_gets_each_event_in_order_and_a_closed_one_drops_out() {
         let live = session();
