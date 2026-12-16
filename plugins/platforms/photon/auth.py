@@ -102,7 +102,7 @@ def _load_auth() -> Dict[str, Any]:
         with path.open("r", encoding="utf-8") as fh:
             return json.load(fh) or {}
     except (OSError, json.JSONDecodeError) as e:
-        logger.warning("photon: could not read credentials: %s", type(e).__name__)
+        logger.warning("photon: could not read the sign-in file: %s", type(e).__name__)
         return {}
 
 
@@ -248,7 +248,7 @@ def _persist_runtime_env(spectrum_project_id: str, project_secret: str) -> None:
         save_env_value("PHOTON_PROJECT_ID", spectrum_project_id)
         save_env_value("PHOTON_PROJECT_SECRET", project_secret)
     except Exception as e:  # pragma: no cover - defensive
-        logger.warning("photon: could not save project credentials: %s", type(e).__name__)
+        logger.warning("photon: could not save the project configuration: %s", type(e).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -354,7 +354,7 @@ def poll_for_token(
                 timeout=30.0,
             )
         except httpx.RequestError as e:
-            logger.warning("photon: device-token poll failed: %s", type(e).__name__)
+            logger.warning("photon: device login poll failed: %s", type(e).__name__)
             continue
         if resp.status_code in (200, 400):
             try:
@@ -393,7 +393,7 @@ def poll_for_token(
             if err in ("expired_token", "access_denied"):
                 raise RuntimeError(f"Photon login failed: {err}")
             raise RuntimeError("Photon device token error: HTTP 400")
-        logger.warning("photon: device-token unexpected status %s", resp.status_code)
+        logger.warning("photon: device login returned HTTP %s", resp.status_code)
     raise TimeoutError("Photon device login timed out")
 
 

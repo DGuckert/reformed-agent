@@ -1116,7 +1116,7 @@ class LineAdapter(BasePlatformAdapter):
                 await self._client.reply(token, messages)
                 return SendResult(success=True, message_id=token)
             except Exception as exc:
-                logger.info("LINE: reply token rejected (%s); falling back to push", _send_error(exc))
+                logger.info("LINE: reply failed (%s); falling back to push", _send_error(exc))
                 # fall through to push
 
         try:
@@ -1430,7 +1430,7 @@ class LineAdapter(BasePlatformAdapter):
             try:
                 await self._client.reply(token, first_batch)
             except Exception as exc:
-                logger.info("LINE: reply token rejected (%s); falling back to push", _send_error(exc))
+                logger.info("LINE: reply failed (%s); falling back to push", _send_error(exc))
                 try:
                     await self._client.push(chat_id, first_batch)
                 except Exception as exc2:
