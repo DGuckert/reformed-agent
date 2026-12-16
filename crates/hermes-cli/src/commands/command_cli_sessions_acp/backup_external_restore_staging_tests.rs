@@ -29,15 +29,7 @@ fn s13_i3_mtime_overflow_fails_without_residue_and_128bit_upper_bits_stay_distin
     .unwrap_err();
     assert!(matches!(err, ConfinedFsError::Extract(_)));
     assert!(!hermes.join("overflow.txt").exists());
-    let residue: Vec<_> = std::fs::read_dir(&hermes)
-        .unwrap()
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            name.contains(".hermes-restore-") || name.contains(".hermes-stage-")
-        })
-        .collect();
-    assert!(residue.is_empty(), "temp residue leaked: {residue:?}");
+    assert!(std::fs::read_dir(&hermes).unwrap().next().is_none());
 
     let lower_same_a = RestoredFileId {
         volume: 7,

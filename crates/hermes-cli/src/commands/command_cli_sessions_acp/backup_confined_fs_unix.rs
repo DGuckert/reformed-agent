@@ -398,7 +398,7 @@ fn publish_populated_tmpfile_with(
     target: UnixPublishTarget<'_>,
     mut link_fn: impl FnMut(&std::fs::File, &OwnedFd, &OsStr) -> Result<(), Errno>,
 ) -> Result<RestoredFileId, ConfinedFsError> {
-    if target.previous_id.is_none() {
+    let Some(prev_id) = target.previous_id else {
         return match link_fn(&open_file, target.parent_fd, target.leaf) {
             Ok(()) => Ok(current_id),
             Err(err) if is_tmpfile_fallback_errno(err) => {
@@ -406,13 +406,11 @@ fn publish_populated_tmpfile_with(
             }
             Err(err) => Err(extract_errno(err)),
         };
-    }
+    };
     let stage = PrivateStageDir::create(target.parent_fd)?;
     match link_fn(&open_file, stage.stage_fd(), stage.entry_name()) {
         Ok(()) => {
-            if let Some(prev_id) = target.previous_id {
-                verify_entry_identity(target.parent_fd, target.leaf, prev_id)?;
-            }
+            verify_entry_identity(target.parent_fd, target.leaf, prev_id)?;
             publish_verified_stage_entry(
                 stage.stage_fd(),
                 stage.entry_name(),

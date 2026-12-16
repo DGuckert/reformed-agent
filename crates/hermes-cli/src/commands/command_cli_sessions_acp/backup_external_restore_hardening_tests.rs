@@ -165,15 +165,7 @@ fn s7_hardlinked_target_is_replaced_without_modifying_outside_file_and_cleans_fa
         confined_fs_error_to_agent(err),
         hermes_core::AgentError::Io(ref msg) if msg.starts_with("Extract error: ")
     ));
-    let leftover: Vec<_> = std::fs::read_dir(&hermes)
-        .unwrap()
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            name.contains(".hermes-restore-") || name.contains(".hermes-stage-")
-        })
-        .collect();
-    assert!(leftover.is_empty(), "temp file leaked: {leftover:?}");
+    assert!(std::fs::read_dir(&hermes).unwrap().next().is_none());
 }
 
 #[test]
