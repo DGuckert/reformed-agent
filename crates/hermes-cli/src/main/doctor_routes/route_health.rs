@@ -200,12 +200,12 @@ fn route_autotune_state_path_for_cli(cli: &Cli) -> PathBuf {
         .join("route-autotune.json")
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize)]
 struct RouteHealthEntry {
     key: String,
     health_score: f64,
-    tier: String,
-    reasons: Vec<String>,
+    tier: &'static str,
+    reasons: Vec<&'static str>,
     stats: RouteLearningStatsRecord,
 }
 
@@ -233,24 +233,14 @@ fn build_route_autotune_plan(
     cli: &Cli,
     learning_path: &Path,
     report_path: &Path,
-    entries: &[RouteHealthEntry],
-    summary: &serde_json::Value,
+    summary: &RouteHealthSummary,
 ) -> RouteAutotunePlan {
-    let total = entries.len() as f64;
-    let healthy = summary.get("healthy").and_then(|v| v.as_u64()).unwrap_or(0) as f64;
-    let watch = summary.get("watch").and_then(|v| v.as_u64()).unwrap_or(0) as f64;
-    let degraded = summary
-        .get("degraded")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as f64;
-    let critical = summary
-        .get("critical")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as f64;
-    let avg_score = summary
-        .get("average_score")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
+    let total = summary.entries as f64;
+    let healthy = summary.healthy as f64;
+    let watch = summary.watch as f64;
+    let degraded = summary.degraded as f64;
+    let critical = summary.critical as f64;
+    let avg_score = summary.average_score;
 
     let unhealthy_ratio = if total > 0.0 {
         (degraded + critical) / total
@@ -361,29 +351,32 @@ fn build_route_autotune_plan(
         learning_path: learning_path.display().to_string(),
         health_report_path: report_path.display().to_string(),
         env_path: route_autotune_env_path_for_cli(cli).display().to_string(),
-        summary: summary.clone(),
+        summary: serde_json::json!(summary),
         confidence: confidence.to_string(),
         reasons,
         overrides,
     }
 }
 
-fn route_health_tier(stats: &RouteLearningStatsRecord, score: f64) -> (String, Vec<String>, f64) {
+fn route_health_tier(
+    stats: &RouteLearningStatsRecord,
+    score: f64,
+) -> (&'static str, Vec<&'static str>, f64) {
     let mut reasons = Vec::new();
     if stats.success_rate < 0.55 {
-        reasons.push("low_success_rate".to_string());
+        reasons.push("low_success_rate");
     } else if stats.success_rate < 0.72 {
-        reasons.push("recovering_success_rate".to_string());
+        reasons.push("recovering_success_rate");
     }
     if stats.consecutive_failures >= 5 {
-        reasons.push("failure_streak_critical".to_string());
+        reasons.push("failure_streak_critical");
     } else if stats.consecutive_failures >= 3 {
-        reasons.push("failure_streak_watch".to_string());
+        reasons.push("failure_streak_watch");
     }
     if stats.avg_latency_ms > 5000.0 {
-        reasons.push("high_latency".to_string());
+        reasons.push("high_latency");
     } else if stats.avg_latency_ms > 3000.0 {
-        reasons.push("latency_watch".to_string());
+        reasons.push("latency_watch");
     }
 
     let health_score = ((score + 0.30) / 1.20).clamp(0.0, 1.0);
@@ -398,7 +391,7 @@ fn route_health_tier(stats: &RouteLearningStatsRecord, score: f64) -> (String, V
     } else {
         "critical"
     };
-    (tier.to_string(), reasons, health_score)
+    (tier, reasons, health_score)
 }
 
 #[derive(Default, serde::Serialize)]
@@ -447,7 +440,7 @@ fn load_route_health(
     };
     for entry in &entries {
         summary.average_score += entry.health_score;
-        match entry.tier.as_str() {
+        match entry.tier {
             "healthy" => summary.healthy += 1,
             "watch" => summary.watch += 1,
             "degraded" => summary.degraded += 1,
@@ -622,14 +615,8 @@ fn run_route_autotune(
     }
 
     let learning_path = route_learning_state_path_for_cli(&cli);
-    let (entries, summary) = load_route_health(&learning_path)?;
-    let plan = build_route_autotune_plan(
-        &cli,
-        &learning_path,
-        &route_report_path,
-        &entries,
-        &serde_json::json!(summary),
-    );
+    let (_, summary) = load_route_health(&learning_path)?;
+    let plan = build_route_autotune_plan(&cli, &learning_path, &route_report_path, &summary);
     if strict && plan.confidence == "low" {
         return Err(AgentError::Config(
             "route-autotune strict mode requires at least 5 learned routes".to_string(),
@@ -657,16 +644,16 @@ fn run_route_autotune(
             .map_err(|e| AgentError::Io(format!("write {}: {}", autotune_env_path.display(), e)))?;
     }
 
-    let payload = serde_json::json!({
-        "ok": true,
-        "action": action,
-        "applied": should_apply,
-        "strict": strict,
-        "state_path": autotune_state_path.display().to_string(),
-        "env_path": autotune_env_path.display().to_string(),
-        "plan": &plan,
-    });
     if json {
+        let payload = serde_json::json!({
+            "ok": true,
+            "action": action,
+            "applied": should_apply,
+            "strict": strict,
+            "state_path": autotune_state_path.display().to_string(),
+            "env_path": autotune_env_path.display().to_string(),
+            "plan": &plan,
+        });
         println!(
             "{}",
             serde_json::to_string_pretty(&payload)

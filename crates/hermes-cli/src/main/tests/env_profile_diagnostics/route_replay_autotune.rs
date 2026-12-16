@@ -62,7 +62,7 @@ fn route_health_tier_marks_failure_streak_critical() {
     };
     let (tier, reasons, score) = route_health_tier(&stats, route_learning_score(&stats));
     assert_eq!(tier, "critical");
-    assert!(reasons.iter().any(|r| r == "failure_streak_critical"));
+    assert!(reasons.contains(&"failure_streak_critical"));
     assert!(score >= 0.0);
 }
 
@@ -187,33 +187,17 @@ fn build_route_autotune_plan_raises_bias_for_critical_health() {
         cfg.to_str().expect("utf8 path"),
         "status",
     ]);
-    let entry = RouteHealthEntry {
-        key: "openai:gpt-4o".to_string(),
-        health_score: 0.2,
-        tier: "critical".to_string(),
-        reasons: vec!["failure_streak_critical".to_string()],
-        stats: RouteLearningStatsRecord {
-            samples: 9,
-            success_rate: 0.4,
-            avg_latency_ms: 5200.0,
-            consecutive_failures: 7,
-            updated_at_unix_ms: jiff::Timestamp::now().as_millisecond(),
-        },
+    let summary = RouteHealthSummary {
+        entries: 1,
+        overall: "critical",
+        average_score: 0.2,
+        critical: 1,
+        ..Default::default()
     };
-    let summary = serde_json::json!({
-        "entries": 1,
-        "overall": "critical",
-        "average_score": 0.2,
-        "healthy": 0,
-        "watch": 0,
-        "degraded": 0,
-        "critical": 1
-    });
     let plan = build_route_autotune_plan(
         &cli,
         Path::new("/tmp/route-learning.json"),
         Path::new("/tmp/route-health.json"),
-        &[entry],
         &summary,
     );
     let cheap_bias = plan
