@@ -811,27 +811,57 @@ fn restore_backup_archive(
 }
 
 fn restore_backup_archive_with_limits(
-    mut archive: tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
+    archive: tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
     hermes_dir: &Path,
     home_dir: &Path,
     limits: BackupRestoreLimits,
 ) -> Result<(usize, usize), hermes_core::AgentError> {
-    use std::io::Seek;
-
-    // Reject an over-budget archive before overwriting any files. Recheck while
-    // unpacking in case the file changes between passes. I/O errors during the
-    // second pass can still leave a partial restore.
-    read_backup_entries(&mut archive, limits, None)?;
-    let mut file = archive.into_inner().into_inner();
-    file.rewind()
-        .map_err(|e| hermes_core::AgentError::Io(format!("Rewind backup: {e}")))?;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let checked = checked_backup(archive, limits)?;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(checked));
     std::fs::create_dir_all(hermes_dir).map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
     read_backup_entries(&mut archive, limits, Some((hermes_dir, home_dir)))
 }
 
-fn read_backup_entries(
-    archive: &mut tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
+// Save only the compressed bytes read during preflight. A concurrent save
+// cannot change the input between validation and extraction.
+fn checked_backup(
+    archive: tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
+    limits: BackupRestoreLimits,
+) -> Result<std::fs::File, hermes_core::AgentError> {
+    use std::io::{Read, Seek, Write};
+
+    fn with_context<T>(step: &str, result: std::io::Result<T>) -> std::io::Result<T> {
+        result.map_err(|e| std::io::Error::new(e.kind(), format!("{step}: {e}")))
+    }
+
+    struct Snapshot<'a> {
+        source: std::fs::File,
+        copy: &'a mut std::fs::File,
+    }
+
+    impl Read for Snapshot<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.source.read(buf)?;
+            with_context("Write backup snapshot", self.copy.write_all(&buf[..n]))?;
+            Ok(n)
+        }
+    }
+
+    let mut source = archive.into_inner().into_inner();
+    with_context("Rewind backup", source.rewind())?;
+    let mut copy = with_context("Create backup snapshot", tempfile::tempfile())?;
+    let reader = Snapshot {
+        source,
+        copy: &mut copy,
+    };
+    let mut preflight = tar::Archive::new(flate2::read::GzDecoder::new(reader));
+    read_backup_entries(&mut preflight, limits, None)?;
+    with_context("Rewind backup snapshot", copy.rewind())?;
+    Ok(copy)
+}
+
+fn read_backup_entries<R: std::io::Read>(
+    archive: &mut tar::Archive<R>,
     limits: BackupRestoreLimits,
     destinations: Option<(&Path, &Path)>,
 ) -> Result<(usize, usize), hermes_core::AgentError> {
@@ -1201,6 +1231,47 @@ mod restore_limit_tests {
         let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
         restore_backup_archive(archive, &dest, &dest).unwrap();
         assert_eq!(std::fs::read(dest.join("data")).unwrap(), b"hello");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn non_seekable_backup_reports_the_rewind_and_leaves_the_destination_alone() {
+        use std::os::fd::OwnedFd;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dest");
+        let (source, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(writer);
+        let file = std::fs::File::from(OwnedFd::from(source));
+        let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let err = restore_backup_archive(archive, &dest, &dest).unwrap_err();
+        assert!(err.to_string().contains("Rewind backup:"), "{err}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn rewriting_the_input_after_preflight_cannot_change_the_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup.tar.gz");
+        let dest = dir.path().join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(dest.join("existing"), b"keep").unwrap();
+        build_tar_gz(&backup, &[("hermes/saved", b"original")]);
+        let file = std::fs::File::open(&backup).unwrap();
+        let archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let limits = BackupRestoreLimits {
+            max_entries: 1,
+            ..Default::default()
+        };
+        let checked = checked_backup(archive, limits).unwrap();
+        build_tar_gz(
+            &backup,
+            &[("hermes/existing", b"changed"), ("hermes/late", b"late")],
+        );
+        let mut snapshot = tar::Archive::new(flate2::read::GzDecoder::new(checked));
+        read_backup_entries(&mut snapshot, limits, Some((&dest, &dest))).unwrap();
+        assert_eq!(std::fs::read(dest.join("existing")).unwrap(), b"keep");
+        assert_eq!(std::fs::read(dest.join("saved")).unwrap(), b"original");
+        assert!(!dest.join("late").exists());
     }
 
     #[test]
