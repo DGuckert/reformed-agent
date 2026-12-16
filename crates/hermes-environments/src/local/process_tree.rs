@@ -95,25 +95,10 @@ pub fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     spawn_locked(cmd)
 }
 
-/// Supervised gateways start local commands in their own process groups. Give
-/// the gateway a private session so those groups still belong to it after exit.
 #[cfg(unix)]
-pub fn spawn_supervised(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
-    // SAFETY: the child hook calls only setsid and reads errno before exec.
-    unsafe {
-        cmd.pre_exec(new_session);
-    }
-    spawn_locked(cmd)
-}
-
+mod supervised;
 #[cfg(unix)]
-fn new_session() -> io::Result<()> {
-    // SAFETY: setsid has no arguments and only affects the calling process.
-    if unsafe { libc::setsid() } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
+pub use supervised::spawn_supervised;
 
 /// Windows job objects already own child jobs across process groups.
 #[cfg(windows)]
@@ -235,6 +220,8 @@ impl ProcessTree {
     /// reaping its private session leader so that the session ID stays reserved.
     #[cfg(target_os = "macos")]
     pub fn kill_session_jobs(&self) -> io::Result<()> {
+        use rustix::process::{getpgid, getsid, Pid};
+
         // A failed wait cannot establish that we still own this session ID.
         has_exited_unreaped(self.pgid as u32)?;
         let pids = list_pids(None, 256).ok_or_else(io::Error::last_os_error)?;
@@ -242,12 +229,17 @@ impl ProcessTree {
         for pid in pids {
             // Check membership on both sides of the group lookup. A PID can
             // disappear or be reused between the listing and either query.
-            // SAFETY: getsid and getpgid only read kernel metadata.
-            let in_session = || unsafe { libc::getsid(pid) } == self.pgid;
-            if pid <= 1 || pid == self.pgid || !in_session() {
+            if pid <= 1 || pid == self.pgid {
                 continue;
             }
-            let group = unsafe { libc::getpgid(pid) };
+            let pid = Pid::from_raw(pid);
+            let in_session = || getsid(pid).map(Pid::as_raw_pid) == Ok(self.pgid);
+            if !in_session() {
+                continue;
+            }
+            let Ok(group) = getpgid(pid).map(Pid::as_raw_pid) else {
+                continue;
+            };
             if group <= 1 || group == self.pgid || !in_session() {
                 continue;
             }
@@ -563,14 +555,13 @@ fn list_pgrp_pids(pgid: libc::pid_t, initial_cap: usize) -> Option<Vec<libc::pid
 
 #[cfg(target_os = "macos")]
 fn list_pids(group: Option<libc::pid_t>, initial_cap: usize) -> Option<Vec<libc::pid_t>> {
-    use std::mem::size_of;
-
     let mut pids: Vec<libc::pid_t> = vec![0; initial_cap];
     loop {
-        let bytes = (pids.len() * size_of::<libc::pid_t>()) as libc::c_int;
+        let bytes = std::mem::size_of_val(pids.as_slice()).try_into().ok()?;
         // SAFETY: `pids` holds `bytes` bytes and the call writes at most
         // that many. It returns the number of pids, zombies included, and 0
         // on failure.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let listed = unsafe {
             let buffer = pids.as_mut_ptr().cast();
             match group {
@@ -838,23 +829,6 @@ fn resume_threads(pid: u32) -> io::Result<()> {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn a_supervised_session_has_its_own_group_and_cannot_start_twice() {
-        if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
-            let test = "local::process_tree::unit_tests::a_supervised_session_has_its_own_group_and_cannot_start_twice";
-            let child = crate::local::tests::child_test_command(test, &[]);
-            assert!(crate::local::tests::child_passed(child));
-            return;
-        }
-        new_session().unwrap();
-        let pid = i32::try_from(std::process::id()).unwrap();
-        // SAFETY: both queries read the calling process's identifiers.
-        let ids = unsafe { (libc::getsid(0), libc::getpgrp()) };
-        assert_eq!(ids, (pid, pid));
-        assert_eq!(new_session().unwrap_err().raw_os_error(), Some(libc::EPERM));
-    }
 
     #[cfg(unix)]
     #[tokio::test]
