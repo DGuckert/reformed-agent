@@ -1105,7 +1105,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocks_the_default_home_credential_stores_when_the_workspace_is_home() {
-        super::coverage_gen::in_isolated_env(
+        in_isolated_env(
             module_path!(),
             "blocks_the_default_home_credential_stores_when_the_workspace_is_home",
             |home| async move {
@@ -1163,7 +1163,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocks_sensitive_paths_in_the_profile_folder_and_the_selected_home() {
-        super::coverage_gen::in_isolated_env(
+        in_isolated_env(
             module_path!(),
             "blocks_sensitive_paths_in_the_profile_folder_and_the_selected_home",
             |home| async move {
