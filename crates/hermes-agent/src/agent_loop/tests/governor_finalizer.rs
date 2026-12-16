@@ -699,6 +699,9 @@ fn reporting_a_file_value_does_not_require_a_repo_research_plan() {
         "Read example.rs and report on the individual file.",
         "Read example.rs and report the value of the constant in this repo.",
         "Report the value of repo/example.rs.",
+        "In this repo report the value from src/lib.rs.",
+        "From the repository report the version in src/lib.rs.",
+        "Report the value from src/lib.rs. Start in the root of the repo.",
     ] {
         let msgs = [Message::user(prompt)];
         assert!(detect_repo_review_intent(&msgs), "{prompt}");
@@ -715,6 +718,8 @@ fn a_repo_report_still_requires_research_evidence() {
             format!("Report on the {scope}, starting at src/lib.rs."),
             format!("Write a report for the entire {scope}, starting at src/lib.rs."),
             format!("Report on the health of this {scope}. Start at src/lib.rs."),
+            format!("Report on the overall health of this {scope}, starting at src/lib.rs."),
+            format!("Write a report on the current build quality of our {scope} from src/lib.rs."),
             format!("Write a {scope}-wide report starting at src/lib.rs."),
             format!("Use src/lib.rs to prepare a {scope} report."),
             format!("Report on the {scope}'s architecture, starting at src/lib.rs."),
@@ -726,6 +731,19 @@ fn a_repo_report_still_requires_research_evidence() {
             assert!(finalizer_repo_research_plan_requires_retry(&msgs, "Looks fine.", 0));
         }
     }
+    let scoped = |request: &str| {
+        let objective = Message::system(format!("{SESSION_OBJECTIVE_PREFIX}{request}"));
+        let msgs = [objective, Message::user("Start at src/lib.rs.")];
+        (
+            detect_exploratory_repo_research_intent(&msgs),
+            detect_research_evidence_intent(&msgs),
+        )
+    };
+    assert_eq!(scoped("In this repo report the value."), (false, false));
+    assert_eq!(
+        scoped("Report on the overall health of this repository."),
+        (true, true)
+    );
     let objective = Message::system(format!("{SESSION_OBJECTIVE_PREFIX}Write a repo report."));
     let msgs = [objective, Message::user("Start at src/lib.rs.")];
     assert!(detect_exploratory_repo_research_intent(&msgs));
