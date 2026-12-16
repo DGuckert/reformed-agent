@@ -12,7 +12,7 @@
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
 [![rust: 1.99.1](.github/assets/badges/rust.svg)](rust-toolchain.toml) [![licence: MIT](.github/assets/badges/licence.svg)](#licence)
 
-[![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent)
+[![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent) [![Glama MCP server](https://glama.ai/mcp/servers/yungSNAT/reformed-agent/badges/score.svg)](https://glama.ai/mcp/servers/yungSNAT/reformed-agent)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md)
 
@@ -55,17 +55,17 @@ Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first rel
 v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
 `reformed-agent-linux-x86_64.deb` and `reformed-agent-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
 `SHA256SUMS` and signed and attested like the archives. Each installs `reformed` to
-`/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`:
+`/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`. Install with your system package manager (with administrator privileges):
 
 ```bash
-sudo dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
-sudo rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
 The `x86_64` packages hold the static musl build, so they install on any glibc (tested on Debian 12 and 13,
 Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which needs glibc 2.39 or later
 (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
-`sudo dpkg --purge reformed-agent` or `sudo rpm -e reformed-agent`. The packages run no scripts.
+`dpkg --purge reformed-agent` or `rpm -e reformed-agent`. The packages run no scripts.
 
 After v0.24.0 the release workflow added Linux musl targets for `aarch64`, `armv7`,
 `i686` and `riscv64` and Windows targets for `aarch64` and `i686`. Check the
@@ -202,8 +202,8 @@ If the Windows installer finished but v0.23.0 did not open, install
 engine now start without a separate Visual C++ runtime.
 
 On Linux, the AppImage needs `libxkbcommon-x11` to open a window under X11.
-If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, run
-`sudo apt install libxkbcommon-x11-0`. Then launch the app from the download
+If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, install the
+`libxkbcommon-x11-0` package via `apt install libxkbcommon-x11-0` (with administrator privileges). Then launch the app from the download
 directory.
 
 ```bash
@@ -714,7 +714,7 @@ You can still bring your own keys for individual tools; gateway routing is per b
 
 Optional Sentrux MCP profile:
 
-Full MCP guide: [docs/mcp.md](./docs/mcp.md)
+Full MCP guide: [docs/mcp.md](./docs/mcp.md). Browse the MCP server tools, check the quality score or test online with [Glama MCP Inspector](https://glama.ai/mcp/inspector) on the [Glama MCP listing](https://glama.ai/mcp/servers/yungSNAT/reformed-agent).
 
 ```bash
 reformed mcp sentrux
