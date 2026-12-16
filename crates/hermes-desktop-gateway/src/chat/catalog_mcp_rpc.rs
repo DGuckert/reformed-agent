@@ -1,6 +1,6 @@
 //! Bounded read-only RPCs for plugin catalog lookup (`plugins.catalog.lookup`),
 //! connector inventory (`connectors.catalog`, `connectors.list`), MCP server
-//! status (`mcp.servers.status`), and the structured `reply.save_failed` event.
+//! status (`mcp.servers.status`), and a draft `reply.save_failed` frame builder.
 
 use std::collections::BTreeMap;
 
@@ -354,6 +354,11 @@ fn mcp_server_row((index, entry): (usize, &McpServerEntry)) -> Value {
                 .command
                 .as_deref()
                 .and_then(|cmd| cmd.split_whitespace().next())
+                // A first word can be a variable assignment or a private path.
+                .filter(|word| {
+                    word.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+                })
                 .map(str::to_string),
         ),
     };
@@ -398,11 +403,11 @@ pub(super) fn sanitize_reason(reason: &str) -> String {
     trimmed[..end].trim_end().to_string()
 }
 
-/// Builds a structured JSON-RPC 2.0 `reply.save_failed` event frame for clients
-/// when a streamed assistant reply cannot be persisted to storage.
-#[allow(
-    dead_code,
-    reason = "wired for desktop replay/persistence error callers"
+/// Builds a proposed `reply.save_failed` frame. The gateway currently reports
+/// unsaved replies through `message.complete` and the admission receipt.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "No production caller emits this frame yet")
 )]
 pub(crate) fn reply_save_failed_event(
     session_id: &str,

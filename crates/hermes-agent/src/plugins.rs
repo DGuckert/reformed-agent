@@ -1492,8 +1492,15 @@ dependencies:
         if let Ok(enabled) = std::env::var(CHILD) {
             let project = std::env::current_dir().unwrap();
             let root = project.parent().expect("isolated fixture root");
-            let discovered = PluginManager::discover_plugins_runtime_default(&root.join("home"));
-            assert_scope(root, &discovered, enabled.parse::<bool>().unwrap());
+            let home = root.join("home");
+            let enabled = enabled.parse::<bool>().unwrap();
+            let discovered = PluginManager::discover_plugins_runtime_default(&home);
+            assert_scope(root, &discovered, enabled);
+
+            // The user entry consumes the shared budget before the project scan.
+            let (limited, incomplete) = PluginManager::discover_plugins_bounded(&home, 1);
+            assert_scope(root, &limited, false);
+            assert_eq!(incomplete, enabled);
             return;
         }
 

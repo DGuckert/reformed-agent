@@ -24,11 +24,14 @@ fn test_conn() -> (Conn, mpsc::UnboundedReceiver<super::Outgoing>) {
 async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
     let home = tempfile::tempdir().unwrap();
     let plugins_dir = home.path().join("plugins");
+    let too_long = "x".repeat(129);
     for (folder, name) in [
         ("memory", "memory"),
         ("my.plugin", "custom_plugin"),
         ("disabled", "hidden"),
         ("empty", ""),
+        ("overlong", too_long.as_str()),
+        ("control", "bad\tname"),
     ] {
         let path = plugins_dir.join(folder);
         std::fs::create_dir_all(&path).unwrap();
@@ -65,6 +68,8 @@ async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
     assert!(!ids.contains(&"incomplete"));
     assert!(!ids.contains(&"hidden"));
     assert!(!ids.contains(&"not_a_dir.txt"));
+    assert!(!ids.contains(&too_long.as_str()));
+    assert!(!ids.contains(&"bad\tname"));
     let mem = all["entries"]
         .as_array()
         .unwrap()
@@ -99,16 +104,24 @@ async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
     assert_eq!(at_limit["total"], 2);
     assert_eq!(at_limit["truncated"], false);
 
-    // Exact query length ceiling (128) + limit ceiling (100) + null optionals
+    // A 128-byte manifest name is both visible and searchable at the limit.
+    let path = plugins_dir.join("my.plugin/plugin.yaml");
+    let name = "é".repeat(64);
+    std::fs::write(
+        &path,
+        format!("name: {name}\nversion: '1'\ndescription: demo\n"),
+    )
+    .unwrap();
     let exact = chat
         .call(
             &conn,
             "plugins.catalog.lookup",
-            json!({"query": "a".repeat(128), "limit": 100, "installed_only": null}),
+            json!({"query": name, "limit": 100, "installed_only": null}),
         )
         .await
         .unwrap();
-    assert_eq!(exact["total"], 0);
+    assert_eq!(exact["total"], 1);
+    assert_eq!(exact["entries"][0]["id"], name);
     assert_eq!(exact["truncated"], false);
 
     let nulls = chat
@@ -152,8 +165,10 @@ async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
     let error = super::catalog_mcp_rpc::plugins_catalog_lookup(req, 1)
         .await
         .unwrap_err();
-    assert_eq!(error.1, "Plugin directory entry limit exceeded");
-    let path = plugins_dir.join("my.plugin/plugin.yaml");
+    assert_eq!(
+        error,
+        (-32603, "Plugin directory entry limit exceeded".into())
+    );
     std::fs::write(path, "name: my.plugin\nversion: '1'\ndescription: demo\n").unwrap();
     let dotted = chat
         .call(
@@ -201,6 +216,10 @@ async fn connectors_catalog_and_list_report_policy_without_exposing_secrets() {
             enabled: false,
             token: Some("   ".to_string()),
             webhook_url: None,
+            // Other adapters' credential keys do not configure Discord.
+            extra: ["access_token", "auth_token", "long_lived_token", "secret"]
+                .map(|key| (key.into(), json!("other-adapter")))
+                .into(),
             ..PlatformConfig::default()
         },
     );
@@ -306,6 +325,7 @@ async fn connectors_catalog_and_list_report_policy_without_exposing_secrets() {
         .unwrap();
     for i in 0..5 {
         assert_eq!(result["connectors"][i]["has_token"], true);
+        assert_eq!(result["connectors"][i]["has_webhook"], false);
     }
     assert_eq!(result["connectors"][5]["has_webhook"], true);
     assert!(!result.to_string().contains("private-fixture"));
@@ -418,6 +438,32 @@ async fn mcp_servers_status_sorts_entries_and_redacts_headers_and_urls() {
         label("https://example.test/a", 0),
         label("https://example.test/b", 1)
     );
+}
+
+#[tokio::test]
+async fn mcp_status_omits_stdio_assignments_and_private_paths() {
+    let mut cfg = GatewayConfig::default();
+    for (name, command) in [
+        ("assignment", "API_TOKEN=private-fixture npx server"),
+        ("unix", "/home/private-fixture/bin/node server"),
+        ("windows", r"C:\Users\private-fixture\node.exe server"),
+    ] {
+        cfg.mcp_servers.push(McpServerEntry {
+            name: name.into(),
+            command: Some(command.into()),
+            ..McpServerEntry::default()
+        });
+    }
+    let (conn, _rx) = test_conn();
+    let status = test_chat(cfg)
+        .call(&conn, "mcp.servers.status", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(status["server_count"], 3);
+    assert!(!status.to_string().contains("private-fixture"));
+    for server in status["servers"].as_array().unwrap() {
+        assert_eq!(server["endpoint"], Value::Null);
+    }
 }
 
 #[tokio::test]
