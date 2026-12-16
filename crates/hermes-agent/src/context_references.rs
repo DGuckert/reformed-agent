@@ -795,6 +795,10 @@ fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
         .map(|home| canonicalize_or_normalize(&home))
         .collect();
     homes.dedup();
+    check_reference_homes(path, &homes)
+}
+
+fn check_reference_homes(path: &Path, homes: &[PathBuf]) -> Result<(), String> {
     if homes.is_empty() {
         return Err("home directory is unavailable".to_string());
     }
@@ -823,6 +827,13 @@ fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
         .flat_map(|home| under(home, SENSITIVE_HOME_DIRS))
         .collect();
     blocked_dirs.extend(under(&hermes_home, SENSITIVE_HERMES_PATHS));
+    for home in homes {
+        for root in hermes_config::paths::standard_agent_homes(home) {
+            if root != hermes_home {
+                blocked_dirs.extend(under(&root, SENSITIVE_HERMES_PATHS));
+            }
+        }
+    }
     if blocked_dirs.iter().any(|dir| path.starts_with(dir)) {
         return Err(
             "path is a sensitive credential or internal Hermes path and cannot be attached"
@@ -1156,6 +1167,40 @@ mod tests {
                     .filter(|w| w.contains("sensitive credential"))
                     .count();
                 assert_eq!(blocked, references.len(), "{:?}", result.warnings);
+            },
+        )
+        .await;
+    }
+
+    #[test]
+    fn reference_checks_fail_closed_without_an_account_home() {
+        assert_eq!(
+            check_reference_homes(Path::new("notes.txt"), &[]).unwrap_err(),
+            "home directory is unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn inactive_home_stores_stay_blocked_when_another_profile_is_active() {
+        in_isolated_env(
+            module_path!(),
+            "inactive_home_stores_stay_blocked_when_another_profile_is_active",
+            |home| async move {
+                std::env::set_var("HERMES_HOME", home.join("active"));
+                for dir in [".reformed-agent", ".hermes", ".hermes-agent-ultra"] {
+                    let root = home.join(dir);
+                    std::fs::create_dir_all(root.join("mcp-tokens")).unwrap();
+                    for file in [".env", "auth.json", "mcp-tokens/server.json"] {
+                        let path = root.join(file);
+                        std::fs::write(&path, "fixture").unwrap();
+                        assert!(
+                            ensure_reference_path_allowed(&path.canonicalize().unwrap()).is_err()
+                        );
+                    }
+                    let notes = root.join("notes.txt");
+                    std::fs::write(&notes, "ordinary").unwrap();
+                    assert!(ensure_reference_path_allowed(&notes.canonicalize().unwrap()).is_ok());
+                }
             },
         )
         .await;

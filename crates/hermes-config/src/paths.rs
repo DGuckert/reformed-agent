@@ -104,6 +104,11 @@ fn upstream_home_notice(own: &Path) -> Option<String> {
 /// existing install on its data.
 const EARLIER_HOME_DIR: &str = ".hermes-agent-ultra";
 
+/// Standard credential locations to protect even when a custom home is active.
+pub fn standard_agent_homes(user_home: &Path) -> [PathBuf; 3] {
+    [DEFAULT_HOME_DIR, UPSTREAM_HOME_DIR, EARLIER_HOME_DIR].map(|name| user_home.join(name))
+}
+
 /// `~/.hermes-agent-ultra`, this fork's default home before the rename.
 pub fn earlier_home() -> PathBuf {
     user_home_dir().join(EARLIER_HOME_DIR)
