@@ -24,6 +24,7 @@ pub mod hooks;
 pub mod markdown_split;
 pub mod media;
 pub mod mirror;
+pub mod multiplex;
 pub mod pairing;
 pub mod platforms;
 pub mod relay;

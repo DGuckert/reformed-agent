@@ -1281,6 +1281,41 @@ async fn api_jobs_endpoint_crud_filters_and_actions() {
     assert!(missing_response.starts_with("HTTP/1.1 404 Not Found"));
 }
 
+/// `gateway.multiplex_profiles` adds no `/p/<profile>/` prefix yet: with multiplexing off, every
+/// path under `/p/`, `/p/default/` included, is an unknown route, with or without a key.
+#[tokio::test]
+async fn profile_prefix_paths_are_not_found_without_multiplexing() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let state = ApiTestState::new(tx);
+    for path in [
+        "/p/",
+        "/p/default",
+        "/p/default/",
+        "/p/default/health",
+        "/p/default/v1/models",
+        "/p/work/v1/models",
+    ] {
+        let reply = state.roundtrip(empty_request("GET", path), None).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 404 Not Found"),
+            "{path}: {reply}"
+        );
+        assert_eq!(json_body(&reply)["error"]["type"], "not_found", "{path}");
+    }
+    let chat = json_request(
+        "POST",
+        "/p/default/v1/chat/completions",
+        serde_json::json!({"model": "hermes", "messages": [{"role": "user", "content": "hi"}]}),
+    );
+    let reply = state.roundtrip(chat, None).await;
+    assert!(reply.starts_with("HTTP/1.1 404 Not Found"), "{reply}");
+    assert!(rx.try_recv().is_err());
+
+    let keyed = empty_request_with_bearer("GET", "/p/default/v1/models", "sk-secret");
+    let reply = state.roundtrip(keyed, Some("sk-secret".into())).await;
+    assert!(reply.starts_with("HTTP/1.1 404 Not Found"), "{reply}");
+}
+
 #[tokio::test]
 async fn api_jobs_endpoint_validates_input_ids_and_auth() {
     let (tx, _rx) = mpsc::channel(1);

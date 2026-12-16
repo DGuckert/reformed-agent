@@ -2,6 +2,7 @@ type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 include!("gateway_command/desktop.rs");
+include!("gateway_command/migrate.rs");
 
 /// Ctrl+C, or on Unix the SIGTERM `reformed gateway stop` sends. Listening starts on the call, not
 /// when the future is first polled, so a signal sent as soon as the run reports ready is not met
@@ -470,7 +471,7 @@ async fn run_gateway(
         }
         Some(other) => {
             println!(
-                "Unknown gateway action: {}. Use 'run', 'start', 'stop', 'restart', 'status', 'install', 'uninstall', 'setup', or 'migrate-legacy'.",
+                "Unknown gateway action: {}. Use 'run', 'start', 'stop', 'restart', 'status', 'install', 'uninstall', 'setup', 'migrate-legacy' or 'migrate --multiplex'.",
                 other
             );
         }
