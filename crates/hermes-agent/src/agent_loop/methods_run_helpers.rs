@@ -124,18 +124,17 @@ impl AgentLoop {
     pub(super) fn maybe_retry_focus_or_repo_finalizer(
         &self,
         ctx: &mut ContextManager,
+        original_task: Option<&[Message]>,
         assistant_content: &str,
         finalizers_apply: bool,
         task_focus_retries: &mut u32,
         repo_research_plan_retries: &mut u32,
     ) -> bool {
-        if finalizers_apply
-            && finalizer_task_focus_requires_retry(
-                ctx.get_messages(),
-                assistant_content,
-                *task_focus_retries,
-            )
-        {
+        if !finalizers_apply {
+            return false;
+        }
+        let focus = original_task.unwrap_or_else(|| ctx.get_messages());
+        if finalizer_task_focus_requires_retry(focus, assistant_content, *task_focus_retries) {
             *task_focus_retries = task_focus_retries.saturating_add(1);
             self.emit_status(
                 "lifecycle",
@@ -150,7 +149,6 @@ impl AgentLoop {
             return true;
         }
         if !self.config.isolated
-            && finalizers_apply
             && finalizer_repo_research_plan_requires_retry(
                 ctx.get_messages(),
                 assistant_content,

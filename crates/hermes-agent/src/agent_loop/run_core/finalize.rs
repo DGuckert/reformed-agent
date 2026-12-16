@@ -67,8 +67,20 @@ impl AgentLoop {
         ) {
             return true;
         }
+        // A finalizer asks for a rewrite in a user message. Keep its wording
+        // out of the task anchors. An acknowledgement is still part of the
+        // first attempt and can be followed by tool calls.
+        let rewriting = state.finalizer_task_focus_retries > 0
+            || state.finalizer_repo_research_plan_retries > 0
+            || state.finalizer_evidence_retries > 0
+            || state.finalizer_output_quality_retries > 0
+            || state.finalizer_action_execution_retries > 0
+            || state.finalizer_web_research_retries > 0
+            || state.finalizer_google_workspace_retries > 0
+            || state.objective_guard_retries > 0;
         if self.maybe_retry_focus_or_repo_finalizer(
             &mut state.ctx,
+            rewriting.then_some(state.steers.turn_user.as_slice()),
             content,
             state.finalizers_apply,
             &mut state.finalizer_task_focus_retries,
