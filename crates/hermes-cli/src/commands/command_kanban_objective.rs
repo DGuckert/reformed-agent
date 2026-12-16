@@ -1434,6 +1434,6 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
 
 include!("command_kanban_objective/graph_objective.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_kanban_objective_coverage_gen.rs"]
 mod coverage_gen_commands_command_kanban_objective;

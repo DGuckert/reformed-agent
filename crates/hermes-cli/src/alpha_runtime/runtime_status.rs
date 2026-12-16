@@ -420,6 +420,6 @@ pub fn oauth_session_sentinel() -> Vec<OAuthTokenStatus> {
 
 include!("runtime_status_mission_board.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "runtime_status_coverage_gen.rs"]
 mod coverage_gen_alpha_runtime_runtime_status;

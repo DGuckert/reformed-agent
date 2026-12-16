@@ -424,6 +424,6 @@ fn canonical_command(cmd: &str) -> &str {
     hermes_cli_ui::canonical_command(cmd)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "completions_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog_skill_resolution_completions;

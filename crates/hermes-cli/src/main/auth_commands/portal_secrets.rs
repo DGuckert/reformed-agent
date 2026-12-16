@@ -1386,6 +1386,6 @@ fn cron_cli_error(e: CronError) -> AgentError {
     AgentError::Config(e.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "portal_secrets_coverage_gen.rs"]
 mod coverage_gen_main_auth_commands_portal_secrets;
