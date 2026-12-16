@@ -207,7 +207,7 @@ impl SkillProposalStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proposals::ProposalApproval;
+    use crate::proposals::{acquire_skill_mutation_lock, ProposalApproval, ProposalStatus};
     use std::fs;
     use tempfile::TempDir;
 
@@ -217,6 +217,85 @@ mod tests {
         let staging = tmp.path().join("staging");
         let store = SkillProposalStore::new(skills.clone(), staging.clone()).unwrap();
         (tmp, skills, staging, store)
+    }
+
+    #[test]
+    fn an_unwritable_archive_preserves_the_live_skill_and_consumes_the_approval() {
+        let (_tmp, skills, staging, store) = mk_store();
+        let live = skills.join("alpha/SKILL.md");
+        fs::create_dir(live.parent().unwrap()).unwrap();
+        fs::write(&live, "# Original").unwrap();
+        let p = store
+            .stage_proposal("change", "alpha", "# Replacement")
+            .unwrap();
+        let blocked = staging
+            .join("revisions/alpha")
+            .join(format!("{}.md", p.proposed_sha256));
+        fs::create_dir_all(&blocked).unwrap();
+        let approval = ProposalApproval {
+            proposal_id: p.proposal_id,
+            target_skill_id: p.target_skill_id,
+            original_sha256: p.original_sha256,
+            proposed_sha256: p.proposed_sha256,
+        };
+        assert!(matches!(
+            store.approve_and_promote(&approval),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+        fs::remove_dir(blocked).unwrap();
+        assert!(matches!(
+            store.approve_and_promote(&approval),
+            Err(ProposalError::NotPending(ProposalStatus::Applying))
+        ));
+        assert_eq!(fs::read_to_string(live).unwrap(), "# Original");
+    }
+
+    #[test]
+    fn rollback_preserves_both_revisions_on_lock_read_and_archive_failures() {
+        let (_tmp, skills, staging, store) = mk_store();
+        let live = skills.join("alpha/SKILL.md");
+        fs::create_dir(live.parent().unwrap()).unwrap();
+        let old = sha256_hex(b"# Original");
+        let new = sha256_hex(b"# Current");
+        store
+            .archive_skill_revision("alpha", &old, "# Original")
+            .unwrap();
+        assert!(store.list_skill_revisions("beta").unwrap().is_empty());
+        assert!(!staging.join("revisions/beta").exists());
+        let rollback = || store.rollback_skill_revision("alpha", &old, &new);
+
+        fs::write(&live, "# Current").unwrap();
+        let lock = acquire_skill_mutation_lock(&skills, "alpha").unwrap();
+        assert!(matches!(rollback(), Err(ProposalError::LockBusy(_))));
+        assert_eq!(fs::read_to_string(&live).unwrap(), "# Current");
+        drop(lock);
+
+        fs::write(&live, [0xff]).unwrap();
+        assert!(matches!(rollback(), Err(ProposalError::UnsafeFile(_))));
+        assert_eq!(fs::read(&live).unwrap(), [0xff]);
+
+        fs::write(&live, "# Current").unwrap();
+        let blocked = staging.join("revisions/alpha").join(format!("{new}.md"));
+        fs::create_dir(&blocked).unwrap();
+        assert!(matches!(rollback(), Err(ProposalError::UnsafeFile(_))));
+        assert_eq!(fs::read_to_string(&live).unwrap(), "# Current");
+        fs::remove_dir(blocked).unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _reader = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&live)
+                .unwrap();
+            assert!(matches!(rollback(), Err(ProposalError::Io(_))));
+            assert_eq!(fs::read_to_string(&live).unwrap(), "# Current");
+        }
+        rollback().unwrap();
+        assert_eq!(fs::read_to_string(&live).unwrap(), "# Original");
+        store.rollback_skill_revision("alpha", &new, &old).unwrap();
+        assert_eq!(fs::read_to_string(live).unwrap(), "# Current");
     }
 
     #[test]
