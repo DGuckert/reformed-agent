@@ -1,5 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+use syn::ext::IdentExt;
+use syn::{Expr, Item, Lit, LitStr, Meta};
 
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -12,191 +15,128 @@ fn canonical_rust_source_path(file: &str) -> &str {
     }
 }
 
-fn include_target(line: &str) -> Option<&str> {
-    line.trim()
-        .strip_prefix("include!(\"")
-        .and_then(|rest| rest.strip_suffix("\");"))
-}
+/// Resolve each manifest source once, even when many cases cite the same suite.
+#[derive(Default)]
+pub struct RustTests(BTreeMap<String, BTreeSet<String>>);
 
-fn declares_sidecar_tests(line: &str) -> bool {
-    matches!(line.trim(), "mod tests;" | "pub(crate) mod tests;")
-}
-
-fn module_decl_target(line: &str) -> Option<&str> {
-    let trimmed = line.trim();
-    let rest = trimmed
-        .strip_prefix("mod ")
-        .or_else(|| trimmed.strip_prefix("pub mod "))?;
-    rest.strip_suffix(';').filter(|name| {
-        !name.is_empty()
-            && name
-                .chars()
-                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-    })
-}
-
-fn sidecar_test_candidates(path: &Path) -> Vec<PathBuf> {
-    let Some(parent) = path.parent() else {
-        return Vec::new();
-    };
-    if path.file_name().and_then(|name| name.to_str()) == Some("mod.rs") {
-        return vec![parent.join("tests.rs"), parent.join("tests/mod.rs")];
+impl RustTests {
+    pub fn contains(&mut self, file: &str, name: &str) -> bool {
+        self.0
+            .entry(canonical_rust_source_path(file).to_owned())
+            .or_insert_with_key(|file| {
+                let path = repo_root().join(file);
+                let parent = path.parent().expect("source directory");
+                // The manifests also name two include! fragments directly.
+                // Their inline modules start beside the fragment.
+                let included = matches!(
+                    file.as_str(),
+                    "crates/hermes-cli/src/main/tests.rs"
+                        | "crates/hermes-cli/src/commands/command_tests.rs"
+                );
+                let target = parent.ends_with("src/bin")
+                    || parent.ends_with("tests")
+                        && parent
+                            .parent()
+                            .is_some_and(|dir| dir.join("Cargo.toml").is_file());
+                let directory = if included
+                    || target
+                    || matches!(
+                        path.file_name().and_then(|s| s.to_str()),
+                        Some("lib.rs" | "main.rs" | "mod.rs")
+                    ) {
+                    parent.to_path_buf()
+                } else {
+                    path.with_extension("")
+                };
+                let mut tests = SourceTests::default();
+                tests.read(&path, &directory);
+                tests.names
+            })
+            .contains(name)
     }
-
-    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-        return Vec::new();
-    };
-    vec![
-        parent.join(stem).join("tests.rs"),
-        parent.join(stem).join("tests/mod.rs"),
-    ]
 }
 
-fn sidecar_module_candidates(path: &Path, module_name: &str) -> Vec<PathBuf> {
-    let Some(parent) = path.parent() else {
-        return Vec::new();
-    };
-    if path.file_name().and_then(|name| name.to_str()) == Some("mod.rs") {
-        return vec![
-            parent.join(format!("{module_name}.rs")),
-            parent.join(module_name).join("mod.rs"),
-        ];
-    }
-
-    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-        return Vec::new();
-    };
-    vec![
-        parent.join(format!("{module_name}.rs")),
-        parent.join(module_name).join("mod.rs"),
-        parent.join(stem).join(format!("{module_name}.rs")),
-        parent.join(stem).join(module_name).join("mod.rs"),
-        parent.join("tests").join(format!("{module_name}.rs")),
-        parent.join("tests").join(module_name).join("mod.rs"),
-    ]
+#[derive(Default)]
+struct SourceTests {
+    names: BTreeSet<String>,
+    seen: BTreeSet<PathBuf>,
 }
 
-fn append_sidecar_tests(path: &Path, source: &mut String, seen: &mut BTreeSet<PathBuf>) {
-    let candidates = sidecar_test_candidates(path);
-    if let Some(candidate) = candidates.iter().find(|candidate| candidate.exists()) {
-        append_source_with_includes(candidate, source, seen);
-        return;
-    }
-    let rendered = candidates
-        .iter()
-        .map(|candidate| candidate.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    panic!(
-        "{} declares `mod tests;` but no sidecar test module exists at: {}",
-        path.display(),
-        rendered
-    );
-}
-
-fn append_sidecar_module(
-    path: &Path,
-    module_name: &str,
-    source: &mut String,
-    seen: &mut BTreeSet<PathBuf>,
-) {
-    let candidates = sidecar_module_candidates(path, module_name);
-    if let Some(candidate) = candidates.iter().find(|candidate| candidate.exists()) {
-        append_source_with_includes(candidate, source, seen);
-        return;
-    }
-    let rendered = candidates
-        .iter()
-        .map(|candidate| candidate.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    panic!(
-        "{} declares `mod {module_name};` but no sidecar module exists at: {}",
-        path.display(),
-        rendered
-    );
-}
-
-fn append_source_with_includes(path: &Path, source: &mut String, seen: &mut BTreeSet<PathBuf>) {
-    let path = path.to_path_buf();
-    if !seen.insert(path.clone()) {
-        return;
-    }
-
-    let raw = std::fs::read_to_string(&path).unwrap_or_else(|err| {
-        panic!(
-            "failed reading referenced Rust file {}: {}",
-            path.display(),
-            err
-        )
-    });
-    source.push_str(&raw);
-    source.push('\n');
-
-    let parent = path
-        .parent()
-        .unwrap_or_else(|| panic!("referenced Rust file has no parent: {}", path.display()));
-    let mut explicit_path = None;
-    for line in raw.lines() {
-        if let Some(target) = path_attribute_target(line) {
-            explicit_path = Some(target);
-            continue;
+impl SourceTests {
+    fn read(&mut self, path: &Path, directory: &Path) {
+        let path = path
+            .canonicalize()
+            .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        if !self.seen.insert(path.clone()) {
+            return;
         }
-        if line.trim_start().starts_with("#[") {
-            continue;
-        }
-        let explicit = explicit_path.take();
-        if let Some(target) = include_target(line) {
-            append_source_with_includes(&parent.join(target), source, seen);
-        } else if declares_sidecar_tests(line) || module_decl_target(line).is_some() {
-            match (explicit, module_decl_target(line)) {
-                (Some(target), _) => {
-                    append_source_with_includes(&parent.join(target), source, seen)
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        let file =
+            syn::parse_file(&source).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        let parent = path.parent().expect("source directory");
+        self.visit(parent, directory, parent, file.items);
+    }
+
+    fn visit(&mut self, parent: &Path, directory: &Path, attribute_dir: &Path, items: Vec<Item>) {
+        for item in items {
+            match item {
+                Item::Fn(function) if function.attrs.iter().any(is_test) => {
+                    self.names.insert(function.sig.ident.unraw().to_string());
                 }
-                (None, Some(module_name)) if !declares_sidecar_tests(line) => {
-                    append_sidecar_module(&path, module_name, source, seen)
+                Item::Macro(item) if item.mac.path.is_ident("include") => {
+                    if let Ok(target) = syn::parse2::<LitStr>(item.mac.tokens) {
+                        self.read_literal(&parent.join(target.value()));
+                    }
                 }
-                (None, _) => append_sidecar_tests(&path, source, seen),
+                Item::Mod(module) => {
+                    let name = module.ident.unraw().to_string();
+                    let explicit = module.attrs.iter().find_map(module_path);
+                    let child = match &explicit {
+                        Some(target) => attribute_dir.join(target),
+                        None => directory.join(name),
+                    };
+                    if let Some((_, items)) = module.content {
+                        // include! remains relative to the file, mod follows the inline directory.
+                        self.visit(parent, &child, &child, items);
+                    } else if explicit.is_some() {
+                        self.read_literal(&child);
+                    } else {
+                        let source = child.with_extension("rs");
+                        if source.is_file() {
+                            self.read(&source, &child);
+                        } else {
+                            self.read(&child.join("mod.rs"), &child);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
-}
 
-/// The file named by `#[path = "..."]`, which overrides where the next `mod` declaration is read from.
-fn path_attribute_target(line: &str) -> Option<&str> {
-    line.trim().strip_prefix("#[path = \"")?.strip_suffix("\"]")
-}
-
-pub fn read_rust_source_with_includes(file: &str) -> String {
-    let full = repo_root().join(canonical_rust_source_path(file));
-    let mut source = String::new();
-    let mut seen = BTreeSet::new();
-    append_source_with_includes(&full, &mut source, &mut seen);
-    source
-}
-
-fn has_test_attribute_immediately_before(source: &str, index: usize) -> bool {
-    let line_start = source[..index].rfind('\n').map(|idx| idx + 1).unwrap_or(0);
-    for line in source[..line_start].lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !trimmed.starts_with("#[") {
-            return false;
-        }
-        if trimmed == "#[test]" || trimmed.starts_with("#[tokio::test") {
-            return true;
-        }
+    fn read_literal(&mut self, file: &Path) {
+        self.read(file, file.parent().expect("literal source directory"));
     }
-    false
 }
 
-pub fn rust_test_exists(file: &str, name: &str) -> bool {
-    let source = read_rust_source_with_includes(file);
-    let needle = format!("fn {name}");
-    let Some(index) = source.find(&needle) else {
-        return false;
+fn is_test(attribute: &syn::Attribute) -> bool {
+    let path = attribute.path();
+    path.is_ident("test")
+        || (path.segments.len() == 2
+            && path.segments[0].ident == "tokio"
+            && path.segments[1].ident == "test")
+}
+
+fn module_path(attribute: &syn::Attribute) -> Option<String> {
+    let Meta::NameValue(value) = &attribute.meta else {
+        return None;
     };
-    has_test_attribute_immediately_before(&source, index)
+    let Expr::Lit(expr) = &value.value else {
+        return None;
+    };
+    match &expr.lit {
+        Lit::Str(path) if value.path.is_ident("path") => Some(path.value()),
+        _ => None,
+    }
 }

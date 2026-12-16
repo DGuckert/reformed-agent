@@ -111,8 +111,8 @@
           "name": "test_repo_research_plan_finalizer_requires_workstream_evidence"
         },
         {
-          "file": "crates/hermes-agent/src/context_files.rs",
-          "name": "test_scan_context_injection"
+          "file": "crates/hermes-agent/src/context_files_tests.rs",
+          "name": "test_scan_context_injection_and_untrusted_label_sanitization"
         },
         {
           "file": "crates/hermes-agent/src/context_files.rs",
@@ -331,8 +331,8 @@
           "name": "test_context_manager_compress_over_threshold"
         },
         {
-          "file": "crates/hermes-agent/src/context_files.rs",
-          "name": "test_scan_context_injection"
+          "file": "crates/hermes-agent/src/context_files_tests.rs",
+          "name": "test_scan_context_injection_and_untrusted_label_sanitization"
         },
         {
           "file": "crates/hermes-agent/src/context_files.rs",

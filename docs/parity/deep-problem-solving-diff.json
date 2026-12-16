@@ -120,8 +120,8 @@
           "name": "test_repo_research_plan_finalizer_requires_workstream_evidence"
         },
         {
-          "file": "crates/hermes-agent/src/context_files.rs",
-          "name": "test_scan_context_injection"
+          "file": "crates/hermes-agent/src/context_files_tests.rs",
+          "name": "test_scan_context_injection_and_untrusted_label_sanitization"
         },
         {
           "file": "crates/hermes-agent/src/context_files.rs",
@@ -367,8 +367,8 @@
           "name": "test_context_manager_compress_over_threshold"
         },
         {
-          "file": "crates/hermes-agent/src/context_files.rs",
-          "name": "test_scan_context_injection"
+          "file": "crates/hermes-agent/src/context_files_tests.rs",
+          "name": "test_scan_context_injection_and_untrusted_label_sanitization"
         },
         {
           "file": "crates/hermes-agent/src/context_files.rs",
@@ -445,7 +445,7 @@
     "pass": true
   },
   "gate_failures": [],
-  "generated_at_utc": "2026-11-21T04:53:31.084883+00:00",
+  "generated_at_utc": "2026-12-16T05:53:50.772255+00:00",
   "manifest": "docs/parity/deep-problem-solving-cases.json",
   "schema_version": 1,
   "summary": {

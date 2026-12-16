@@ -111,8 +111,8 @@
           "name": "test_load_workspace_context"
         },
         {
-          "file": "crates/hermes-agent/src/context_files.rs",
-          "name": "test_scan_context_injection"
+          "file": "crates/hermes-agent/src/context_files_tests.rs",
+          "name": "test_scan_context_injection_and_untrusted_label_sanitization"
         },
         {
           "file": "crates/hermes-cli/src/app/tests/session_runtime.rs",
@@ -448,7 +448,7 @@
     "pass": true
   },
   "gate_failures": [],
-  "generated_at_utc": "2026-11-21T04:53:32.747603+00:00",
+  "generated_at_utc": "2026-12-16T05:53:50.011000+00:00",
   "manifest": "docs/parity/behavioral-similarity-cases.json",
   "schema_version": 1,
   "summary": {

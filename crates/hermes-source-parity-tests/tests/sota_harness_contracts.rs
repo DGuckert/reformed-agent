@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 mod support;
-use support::rust_test_exists;
+use support::RustTests;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -51,6 +51,7 @@ fn sota_harness_matrix_gate_passes_and_references_real_tests() {
 
     let mut ids = BTreeSet::new();
     let mut direct_tests = 0_u64;
+    let mut rust_tests = RustTests::default();
     for domain in domains {
         let id = domain["id"].as_str().expect("domain id");
         assert!(ids.insert(id.to_string()), "duplicate domain id {id}");
@@ -81,7 +82,7 @@ fn sota_harness_matrix_gate_passes_and_references_real_tests() {
             let file = test["file"].as_str().expect("test file");
             let name = test["name"].as_str().expect("test name");
             assert!(
-                rust_test_exists(file, name),
+                rust_tests.contains(file, name),
                 "domain {id} references missing or non-test Rust function {file}::{name}"
             );
         }

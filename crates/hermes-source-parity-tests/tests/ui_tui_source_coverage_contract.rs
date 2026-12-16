@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 mod support;
-use support::rust_test_exists;
+use support::RustTests;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -76,6 +76,7 @@ fn ui_tui_manifest_covers_source_cluster_and_references_real_tests() {
         "TUI source coverage manifest must cover exactly the ui-tui backlog rows"
     );
 
+    let mut rust_tests = RustTests::default();
     for entry in manifest_entries {
         let path = entry["path"].as_str().expect("manifest path");
         // A deferred row cites no test; global_parity_governance checks its reason and count.
@@ -104,7 +105,7 @@ fn ui_tui_manifest_covers_source_cluster_and_references_real_tests() {
             let file = test["file"].as_str().expect("rust test file");
             let name = test["name"].as_str().expect("rust test name");
             assert!(
-                rust_test_exists(file, name),
+                rust_tests.contains(file, name),
                 "{path} references missing or non-test Rust function {file}::{name}"
             );
         }

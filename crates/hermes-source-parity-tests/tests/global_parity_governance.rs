@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 mod support;
-use support::rust_test_exists;
+use support::RustTests;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -15,6 +15,49 @@ fn read_json(path: &str) -> Value {
         .unwrap_or_else(|e| panic!("failed reading {}: {}", full.display(), e));
     serde_json::from_str(&raw)
         .unwrap_or_else(|e| panic!("failed parsing {}: {}", full.display(), e))
+}
+
+#[test]
+fn manifest_references_require_exact_test_names() {
+    let source = concat!(
+        "#[test]\nfn ready_later() {}\n",
+        "fn shadowed() {}\nmod tests {\n",
+        "#[tokio::test(flavor = \"current_thread\")]\n#[ignore]\n\nasync fn shadowed() {}\n}\n",
+        "#[test]\n// fn commented() {}\nfn helper() {}\n",
+        "#[tokio::test_helper]\nfn unrelated() {}\n",
+        "fn stale() {}\n/*\n#[test]\nfn stale() {}\nmod missing;\n*/\n",
+        "const CODE: &str = r#\"\n#[test]\nfn quoted() {}\n\"#;\n",
+        "#[test] pub(crate) fn r#type() {}\n",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.rs");
+    std::fs::write(&file, source).unwrap();
+    let mut tests = RustTests::default();
+    for name in ["type", "ready_later", "shadowed", "helper"] {
+        assert!(tests.contains(file.to_str().unwrap(), name), "{name}");
+    }
+    for name in ["stale", "quoted", "ready", "commented", "unrelated"] {
+        assert!(!tests.contains(file.to_str().unwrap(), name), "{name}");
+    }
+}
+
+#[test]
+fn inline_modules_resolve_children_and_includes_from_distinct_directories() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::create_dir(path.join("tests")).unwrap();
+    let file = path.join("lib.rs");
+    fs::write(&file, r#"mod tests { mod cases; include!("shared.rs"); }"#).unwrap();
+    fs::write(path.join("cases.rs"), "#[test] fn unrelated() {}").unwrap();
+    fs::write(path.join("tests/cases.rs"), "#[test] fn nested() {}").unwrap();
+    fs::write(path.join("shared.rs"), "#[test] fn included() {}").unwrap();
+    let mut tests = RustTests::default();
+    let file = file.to_str().unwrap();
+    assert!(tests.contains(file, "nested"));
+    assert!(tests.contains(file, "included"));
+    assert!(!tests.contains(file, "unrelated"));
 }
 
 #[test]
@@ -154,6 +197,7 @@ fn test_behavioral_similarity_diff_gate_passes_and_references_real_tests() {
 
     let cases = payload["cases"].as_array().expect("cases should be array");
     assert!(!cases.is_empty(), "behavioral diff must declare cases");
+    let mut rust_tests = RustTests::default();
     for case in cases {
         let id = case["id"].as_str().expect("case id");
         let classification = case["classification"]
@@ -181,7 +225,7 @@ fn test_behavioral_similarity_diff_gate_passes_and_references_real_tests() {
             let file = test["file"].as_str().expect("test file");
             let name = test["name"].as_str().expect("test name");
             assert!(
-                rust_test_exists(file, name),
+                rust_tests.contains(file, name),
                 "case {id} references missing or non-test Rust function {file}::{name}"
             );
         }
@@ -252,6 +296,7 @@ fn test_deep_problem_solving_diff_gate_passes_and_references_real_tests() {
         !cases.is_empty(),
         "deep problem-solving diff must declare cases"
     );
+    let mut rust_tests = RustTests::default();
     for case in cases {
         let id = case["id"].as_str().expect("case id");
         let classification = case["classification"]
@@ -279,7 +324,7 @@ fn test_deep_problem_solving_diff_gate_passes_and_references_real_tests() {
             let file = test["file"].as_str().expect("test file");
             let name = test["name"].as_str().expect("test name");
             assert!(
-                rust_test_exists(file, name),
+                rust_tests.contains(file, name),
                 "case {id} references missing or non-test Rust function {file}::{name}"
             );
         }

@@ -102,8 +102,8 @@
           "name": "test_load_workspace_context"
         },
         {
-          "file": "crates/hermes-agent/src/context_files.rs",
-          "name": "test_scan_context_injection"
+          "file": "crates/hermes-agent/src/context_files_tests.rs",
+          "name": "test_scan_context_injection_and_untrusted_label_sanitization"
         },
         {
           "file": "crates/hermes-cli/src/app/tests/session_runtime.rs",

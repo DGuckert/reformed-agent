@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 mod support;
-use support::{read_rust_source_with_includes, rust_test_exists};
+use support::RustTests;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -100,6 +100,7 @@ fn python_test_suite_manifest_covers_all_backlog_rows_and_references_real_tests(
             .collect::<Vec<_>>()
     );
 
+    let mut rust_tests = RustTests::default();
     for entry in manifest_entries {
         let path = entry["path"].as_str().expect("manifest path");
         // A deferred row cites no test; global_parity_governance checks its reason and count.
@@ -136,7 +137,7 @@ fn python_test_suite_manifest_covers_all_backlog_rows_and_references_real_tests(
             let file = test["file"].as_str().expect("rust test file");
             let name = test["name"].as_str().expect("rust test name");
             assert!(
-                rust_test_exists(file, name),
+                rust_tests.contains(file, name),
                 "{path} references missing or non-test Rust function {file}::{name}"
             );
         }
@@ -204,11 +205,12 @@ fn python_suite_skill_and_external_service_contracts_are_rust_owned() {
         credential_files.contains("credential_mount_rejects_traversal_absolute_and_symlink_escape")
     );
 
-    let teams = read_rust_source_with_includes("crates/hermes-tools/src/teams_pipeline.rs");
+    let file = "crates/hermes-tools/src/teams_pipeline.rs";
+    let teams = read_text(file);
     assert!(teams.contains("MicrosoftGraphTokenProvider"));
     assert!(teams.contains("TeamsMeetingPipeline"));
     assert!(teams.contains("ffmpeg_extract_audio"));
-    assert!(teams.contains("transcript_first_path_persists_state"));
+    assert!(RustTests::default().contains(file, "transcript_first_path_persists_state"));
 
     let telemetry = read_text("crates/hermes-telemetry/src/lib.rs");
     assert!(telemetry.contains("langfuse_trace_config_from_env"));
