@@ -406,7 +406,7 @@ pub fn resume_snapshot_message(item: &Value) -> Option<hermes_core::Message> {
             let tool_calls = item.get("tool_calls").and_then(|value| {
                 serde_json::from_value::<Vec<hermes_core::ToolCall>>(value.clone()).ok()
             });
-            match tool_calls {
+            match tool_calls.filter(|calls| !calls.is_empty()) {
                 Some(calls) => Some(hermes_core::Message::assistant_with_tool_calls(
                     (!content.is_empty()).then_some(content),
                     calls,

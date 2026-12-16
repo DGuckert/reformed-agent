@@ -149,7 +149,7 @@ fn resume_latest_prefers_current_workspace_and_does_not_jump_across_workspaces()
         "unusable",
         None,
         Some(&ws_a),
-        "[null, {}]",
+        r#"[null, {}, {"role":"Assistant","tool_calls":[]}]"#,
         1,
     );
 

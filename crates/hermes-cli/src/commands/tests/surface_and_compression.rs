@@ -555,7 +555,7 @@
             serde_json::json!({
                 "session_info": {"session_id": "unusable"},
                 "cwd": current_ws,
-                "messages": [null]
+                "messages": [null, {"role":"Assistant", "tool_calls":[]}]
             }).to_string(),
         ).unwrap();
 
