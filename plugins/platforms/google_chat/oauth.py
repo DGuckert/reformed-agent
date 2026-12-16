@@ -208,8 +208,7 @@ def load_user_credentials(email: Optional[str] = None) -> Optional[Any]:
         creds = Credentials.from_authorized_user_file(str(token_path))
     except Exception as exc:
         logger.warning(
-            "[google_chat_user_oauth] token at %s is corrupt: %s",
-            token_path, exc,
+            "[google_chat_user_oauth] could not load token: %s", type(exc).__name__,
         )
         return None
 
@@ -222,7 +221,7 @@ def load_user_credentials(email: Optional[str] = None) -> Optional[Any]:
         except Exception as exc:
             logger.warning(
                 "[google_chat_user_oauth] token refresh failed (user "
-                "should re-run /setup-files): %s", exc,
+                "should re-run /setup-files): %s", type(exc).__name__,
             )
             return None
         # Persist refreshed token so next start picks up the new access
@@ -260,7 +259,7 @@ def refresh_or_none(creds: Any, email: Optional[str] = None) -> Optional[Any]:
             return creds
         except Exception as exc:
             logger.warning(
-                "[google_chat_user_oauth] refresh failed: %s", exc,
+                "[google_chat_user_oauth] refresh failed: %s", type(exc).__name__,
             )
             return None
 
@@ -304,10 +303,9 @@ def _persist_credentials(creds: Any, token_path: Path) -> None:
             token_path,
             _normalize_authorized_user_payload(json.loads(creds.to_json())),
         )
-    except Exception:
+    except Exception as exc:
         logger.debug(
-            "[google_chat_user_oauth] failed to persist credentials at %s",
-            token_path, exc_info=True,
+            "[google_chat_user_oauth] failed to persist credentials: %s", type(exc).__name__,
         )
 
 

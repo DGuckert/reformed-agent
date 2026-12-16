@@ -818,10 +818,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 )
             authorized = await asyncio.to_thread(_list_emails)
             if authorized:
-                logger.info(
-                    "[GoogleChat] %d per-user OAuth tokens on disk: %s",
-                    len(authorized), ", ".join(authorized),
-                )
+                logger.info("[GoogleChat] %d per-user OAuth tokens on disk", len(authorized))
             elif user_creds is None:
                 logger.info(
                     "[GoogleChat] No user OAuth tokens at setup — file "
@@ -1992,13 +1989,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
     # often shows a blank box. Pattern lifted from PR #14965.
     _INVISIBLE_RE = re.compile(
         "["
-        "​"          # Zero-Width Space
-        "‌"          # Zero-Width Non-Joiner
-        "‍"          # Zero-Width Joiner (ZWJ)
-        "‎‏"    # LTR / RTL marks
-        "⁠"          # Word Joiner
-        "﻿"          # BOM / Zero-Width No-Break Space
-        "︀-️"   # Variation Selectors 1-16 (VS1–VS16)
+        "\u200b-\u200f"  # Zero-width space, non-joiner, joiner and LTR / RTL marks
+        "\u2060\ufeff"   # Word joiner and BOM
+        "\ufe00-\ufe0f"  # Variation Selectors 1-16 (VS1–VS16)
         "\U000e0100-\U000e01ef"  # Variation Selectors 17-256
         "]"
     )

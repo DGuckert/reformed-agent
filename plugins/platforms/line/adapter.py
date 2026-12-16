@@ -428,6 +428,16 @@ def _allowed_for_source(
 # LINE Reply / Push HTTP client
 # ---------------------------------------------------------------------------
 
+class _LineStatusError(RuntimeError):
+    def __init__(self, action: str, status: int) -> None:
+        super().__init__(f"LINE {action} HTTP {status}")
+
+
+def _send_error(exc: Exception) -> str:
+    # Only our own HTTP errors are guaranteed to omit the response body.
+    return str(exc) if isinstance(exc, _LineStatusError) else type(exc).__name__
+
+
 class _LineClient:
     """Thin async wrapper around the LINE Messaging API.
 
@@ -454,8 +464,7 @@ class _LineClient:
                 json={"replyToken": reply_token, "messages": messages},
             ) as resp:
                 if resp.status >= 400:
-                    body = await resp.text()
-                    raise RuntimeError(f"LINE reply {resp.status}: {body[:200]}")
+                    raise _LineStatusError("reply", resp.status)
 
     async def push(self, chat_id: str, messages: List[Dict[str, Any]]) -> None:
         import aiohttp
@@ -467,8 +476,7 @@ class _LineClient:
                 json={"to": chat_id, "messages": messages},
             ) as resp:
                 if resp.status >= 400:
-                    body = await resp.text()
-                    raise RuntimeError(f"LINE push {resp.status}: {body[:200]}")
+                    raise _LineStatusError("push", resp.status)
 
     async def loading(self, chat_id: str, seconds: int = 60) -> None:
         """Loading indicator (DM only). LINE rejects this for groups/rooms."""
@@ -1011,13 +1019,13 @@ class LineAdapter(BasePlatformAdapter):
                 self._cache.mark_delivered(request_id)
                 self._pending_buttons.pop(chat_id, None)
             except Exception as exc:
-                logger.warning("LINE: postback reply failed (%s); falling back to push", exc)
+                logger.warning("LINE: postback reply failed (%s); falling back to push", _send_error(exc))
                 try:
                     await self._client.push(chat_id, messages)
                     self._cache.mark_delivered(request_id)
                     self._pending_buttons.pop(chat_id, None)
                 except Exception as exc2:
-                    logger.error("LINE: postback push fallback failed: %s", exc2)
+                    logger.error("LINE: postback push fallback failed: %s", _send_error(exc2))
         elif entry.state is State.ERROR:
             text = str(entry.payload or self.interrupted_text)
             try:
@@ -1025,7 +1033,7 @@ class LineAdapter(BasePlatformAdapter):
                 self._cache.mark_delivered(request_id)
                 self._pending_buttons.pop(chat_id, None)
             except Exception as exc:
-                logger.warning("LINE: postback ERROR reply failed: %s", exc)
+                logger.warning("LINE: postback ERROR reply failed: %s", _send_error(exc))
         elif entry.state is State.DELIVERED:
             try:
                 await self._client.reply(reply_token, [_text_message(self.delivered_text)])
@@ -1108,15 +1116,15 @@ class LineAdapter(BasePlatformAdapter):
                 await self._client.reply(token, messages)
                 return SendResult(success=True, message_id=token)
             except Exception as exc:
-                logger.info("LINE: reply token rejected (%s); falling back to push", exc)
+                logger.info("LINE: reply token rejected (%s); falling back to push", _send_error(exc))
                 # fall through to push
 
         try:
             await self._client.push(chat_id, messages)
             return SendResult(success=True, message_id=None)
         except Exception as exc:
-            logger.error("LINE: push send failed: %s", exc)
-            return SendResult(success=False, error=str(exc))
+            logger.error("LINE: push send failed: %s", _send_error(exc))
+            return SendResult(success=False, error=_send_error(exc))
 
     def _consume_reply_token(self, chat_id: str) -> Tuple[str, bool]:
         """Consume a stashed reply token if present and unexpired.
@@ -1195,7 +1203,7 @@ class LineAdapter(BasePlatformAdapter):
                 await self._client.reply(token, [msg])
                 logger.info("LINE: sent slow-LLM postback button for chat %s (rid=%s)", chat_id, rid)
             except Exception as exc:
-                logger.warning("LINE: postback button send failed: %s", exc)
+                logger.warning("LINE: postback button send failed: %s", _send_error(exc))
                 self._pending_buttons.pop(chat_id, None)
 
         post_task = asyncio.create_task(_fire_postback())
@@ -1422,16 +1430,16 @@ class LineAdapter(BasePlatformAdapter):
             try:
                 await self._client.reply(token, first_batch)
             except Exception as exc:
-                logger.info("LINE: reply token rejected (%s); falling back to push", exc)
+                logger.info("LINE: reply token rejected (%s); falling back to push", _send_error(exc))
                 try:
                     await self._client.push(chat_id, first_batch)
                 except Exception as exc2:
-                    return SendResult(success=False, error=str(exc2))
+                    return SendResult(success=False, error=_send_error(exc2))
         else:
             try:
                 await self._client.push(chat_id, first_batch)
             except Exception as exc:
-                return SendResult(success=False, error=str(exc))
+                return SendResult(success=False, error=_send_error(exc))
 
         # Subsequent batches: always push (reply token is single-use).
         while rest:
@@ -1440,8 +1448,8 @@ class LineAdapter(BasePlatformAdapter):
             try:
                 await self._client.push(chat_id, batch)
             except Exception as exc:
-                logger.warning("LINE: push for follow-up batch failed: %s", exc)
-                return SendResult(success=False, error=str(exc))
+                logger.warning("LINE: push for follow-up batch failed: %s", _send_error(exc))
+                return SendResult(success=False, error=_send_error(exc))
 
         return SendResult(success=True, message_id=None)
 

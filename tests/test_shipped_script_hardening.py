@@ -45,6 +45,82 @@ def _load(relative: str, stubs: dict[str, dict[str, object]] | None = None) -> t
     return module
 
 
+class PluginAuthLogTests(unittest.TestCase):
+    def test_device_poll_retries_without_printing_provider_data(self) -> None:
+        auth = _load("plugins/platforms/photon/auth.py", {"httpx": {}})
+        auth.httpx.RequestError = ConnectionError
+        auth.httpx.post = mock.Mock(side_effect=[
+            ConnectionError("private detail"),
+            types.SimpleNamespace(status_code=503, text="private detail"),
+            types.SimpleNamespace(status_code=200, json=lambda: {"access_token": "ok"}),
+        ])
+        code = auth.DeviceCode("device", "user", "https://example.org", None, 30, 0)
+        with self.assertLogs(auth.logger) as logs:
+            self.assertEqual(auth.poll_for_token(code, interval=0), "ok")
+        output = "\n".join(logs.output)
+        self.assertNotIn("private detail", output)
+        self.assertIn("ConnectionError", output)
+        self.assertIn("503", output)
+
+    def test_device_errors_only_display_recognised_codes(self) -> None:
+        auth = _load("plugins/platforms/photon/auth.py", {"httpx": {}})
+        code = auth.DeviceCode("device", "user", "https://example.org", None, 30, 0)
+        for body, reason in (
+            ({"error": "access_denied"}, "access_denied"),
+            ({"message": "private detail"}, "HTTP 400"),
+            (["private detail"], "HTTP 400"),
+        ):
+            with self.subTest(body=body):
+                auth.httpx.post = mock.Mock(return_value=types.SimpleNamespace(
+                    status_code=400, text="private detail", json=mock.Mock(return_value=body),
+                ))
+                with self.assertRaisesRegex(RuntimeError, reason) as raised:
+                    auth.poll_for_token(code, interval=0)
+                self.assertNotIn("private detail", str(raised.exception))
+
+    def test_google_oauth_logs_omit_the_account_and_exception_message(self) -> None:
+        oauth = _load("plugins/platforms/google_chat/oauth.py")
+        creds = mock.Mock()
+        creds.to_json.side_effect = ValueError("private detail")
+        with self.assertLogs(oauth.logger, "DEBUG") as logs:
+            oauth._persist_credentials(creds, Path("person@example.org.json"))
+        output = "\n".join(logs.output)
+        self.assertIn("ValueError", output)
+        self.assertNotIn("private detail", output)
+        self.assertNotIn("person@example.org", output)
+
+
+class LineLogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_fallback_keeps_status_but_not_provider_data(self) -> None:
+        line = _load("plugins/platforms/line/adapter.py", {
+            "gateway.platforms.base": {
+                "BasePlatformAdapter": object, "MessageEvent": object,
+                "MessageType": mock.Mock(), "SendResult": types.SimpleNamespace,
+                "cache_image_from_bytes": mock.Mock(),
+            },
+            "gateway.config": {"Platform": mock.Mock()},
+            "gateway.session": {"SessionSource": object},
+        })
+        client = mock.AsyncMock()
+        client.reply.side_effect = line._LineStatusError("reply", 403)
+        adapter = types.SimpleNamespace(
+            _client=client, _consume_reply_token=lambda chat: ("example", True),
+        )
+        send = line.LineAdapter._send_text_chunks
+        with self.assertLogs(line.logger, "INFO") as logs:
+            result = await send(adapter, "chat", "hello", force_push=False)
+        self.assertTrue(result.success)
+        client.push.assert_awaited_once()
+        self.assertIn("HTTP 403", "\n".join(logs.output))
+
+        client.push.side_effect = ValueError("private detail")
+        with self.assertLogs(line.logger, "ERROR") as logs:
+            result = await send(adapter, "chat", "hello", force_push=True)
+        self.assertFalse(result.success)
+        self.assertEqual(result.error, "ValueError")
+        self.assertNotIn("private detail", "\n".join(logs.output))
+
+
 class DomainIntelTlsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.module = _load("optional-skills/research/domain-intel/scripts/domain_intel.py")

@@ -485,7 +485,4 @@ def register(ctx) -> None:
         return
 
     ctx.register_dashboard_auth_provider(provider)
-    logger.info(
-        "dashboard-auth-basic: registered password provider (username=%s)",
-        username,
-    )
+    logger.info("dashboard-auth-basic: registered password provider")

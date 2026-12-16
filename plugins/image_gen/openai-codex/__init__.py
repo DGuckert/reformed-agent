@@ -139,7 +139,7 @@ def _read_codex_access_token() -> Optional[str]:
             return token.strip()
         return None
     except Exception as exc:
-        logger.debug("Could not resolve Codex access token: %s", exc)
+        logger.debug("Could not resolve Codex access token: %s", type(exc).__name__)
         return None
 
 

@@ -102,7 +102,7 @@ def _load_auth() -> Dict[str, Any]:
         with path.open("r", encoding="utf-8") as fh:
             return json.load(fh) or {}
     except (OSError, json.JSONDecodeError) as e:
-        logger.warning("photon: could not read %s: %s", path, e)
+        logger.warning("photon: could not read credentials: %s", type(e).__name__)
         return {}
 
 
@@ -248,7 +248,7 @@ def _persist_runtime_env(spectrum_project_id: str, project_secret: str) -> None:
         save_env_value("PHOTON_PROJECT_ID", spectrum_project_id)
         save_env_value("PHOTON_PROJECT_SECRET", project_secret)
     except Exception as e:  # pragma: no cover - defensive
-        logger.warning("photon: could not write project creds to .env: %s", e)
+        logger.warning("photon: could not save project credentials: %s", type(e).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -288,28 +288,10 @@ def _basic(project_id: str, project_secret: str) -> Dict[str, str]:
     return {"Authorization": f"Basic {token}"}
 
 
-def _response_error_detail(resp: Any) -> str:
-    try:
-        data = resp.json()
-    except Exception:
-        data = None
-    if isinstance(data, dict):
-        for key in ("error", "message", "detail"):
-            val = data.get(key)
-            if val:
-                return str(val)
-        return json.dumps(data, sort_keys=True)[:500]
-    text = getattr(resp, "text", "") or ""
-    return text[:500] if text else "no response body"
-
-
 def _raise_for_status(resp: Any, action: str) -> None:
     status = getattr(resp, "status_code", 200)
-    if status < 400:
-        return
-    raise RuntimeError(
-        f"Photon {action} failed: HTTP {status}: {_response_error_detail(resp)}"
-    )
+    if status >= 400:
+        raise RuntimeError(f"Photon {action} failed: HTTP {status}")
 
 
 def request_device_code(
@@ -372,15 +354,15 @@ def poll_for_token(
                 timeout=30.0,
             )
         except httpx.RequestError as e:
-            logger.warning("photon: device-token poll failed: %s", e)
+            logger.warning("photon: device-token poll failed: %s", type(e).__name__)
             continue
-        if resp.status_code == 200:
-            body: Dict[str, Any] = {}
+        if resp.status_code in (200, 400):
             try:
-                decoded = resp.json() or {}
-                body = decoded if isinstance(decoded, dict) else {}
-            except (TypeError, ValueError, json.JSONDecodeError):
-                body = {}
+                decoded = resp.json()
+            except (TypeError, ValueError):
+                decoded = None
+            body = decoded if isinstance(decoded, dict) else {}
+        if resp.status_code == 200:
             candidates = _device_response_token_candidates(
                 body, headers=getattr(resp, "headers", {}),
             )
@@ -398,11 +380,6 @@ def poll_for_token(
                 _safe(on_pending)
             continue
         if resp.status_code == 400:
-            body = {}
-            try:
-                body = resp.json() or {}
-            except json.JSONDecodeError:
-                pass
             err = body.get("error") or body.get("message") or ""
             if err == "authorization_pending":
                 if on_pending:
@@ -415,11 +392,8 @@ def poll_for_token(
                 continue
             if err in ("expired_token", "access_denied"):
                 raise RuntimeError(f"Photon login failed: {err}")
-            raise RuntimeError(f"Photon device token error: {err or resp.text}")
-        logger.warning(
-            "photon: device-token unexpected status %s: %s",
-            resp.status_code, resp.text[:200],
-        )
+            raise RuntimeError("Photon device token error: HTTP 400")
+        logger.warning("photon: device-token unexpected status %s", resp.status_code)
     raise TimeoutError("Photon device login timed out")
 
 
@@ -677,7 +651,7 @@ def create_project(
     resp.raise_for_status()
     data = resp.json() or {}
     if data.get("error"):
-        raise RuntimeError(f"Photon create-project failed: {data['error']}")
+        raise RuntimeError("Photon create-project failed")
     if not data.get("id"):
         raise RuntimeError("Photon create-project did not return a project id")
     return data
@@ -719,7 +693,7 @@ def regenerate_project_secret(token: str, project_id: str) -> str:
     resp.raise_for_status()
     data = resp.json() or {}
     if data.get("error"):
-        raise RuntimeError(f"Photon regenerate-secret failed: {data['error']}")
+        raise RuntimeError("Photon regenerate-secret failed")
     secret = data.get("projectSecret")
     if not secret:
         raise RuntimeError("Photon regenerate-secret returned no projectSecret")
@@ -791,7 +765,7 @@ def create_user(
     _raise_for_status(resp, "create-user")
     data = resp.json() or {}
     if data.get("error"):
-        raise RuntimeError(f"Photon create-user failed: {data['error']}")
+        raise RuntimeError("Photon create-user failed")
     user = data.get("user") or data.get("data") or data
     if isinstance(user, dict):
         return user
@@ -985,7 +959,7 @@ def get_imessage_line(
         try:
             return add_line(token, project_id, platform="imessage")
         except Exception as e:
-            logger.warning("photon: could not auto-provision iMessage line: %s", e)
+            logger.warning("photon: could not auto-provision iMessage line: %s", type(e).__name__)
             return None
     return None
 
