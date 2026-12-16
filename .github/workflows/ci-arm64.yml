@@ -2,12 +2,14 @@ name: CI (Linux arm64)
 
 # Runs the whole workspace test suite natively on a 64-bit Arm Linux runner, as
 # ci.yml does on x86_64 Ubuntu and Windows. The parity, lint and coverage gates
-# stay in ci.yml: they do not depend on the CPU.
+# stay in ci.yml: they do not depend on the CPU. Draft pull requests skip it, as
+# ci-ready.yml's jobs do: it is not a required check, and arm64 jobs share the
+# account's concurrent-job limit with the required ones.
 on:
   push:
     branches: ["main", "master"]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -15,13 +17,16 @@ permissions:
 
 concurrency:
   group: ci-arm64-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
 
 jobs:
   test-linux-arm64:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
     steps:
       - name: Checkout
@@ -41,7 +46,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9.150
           fallback: none

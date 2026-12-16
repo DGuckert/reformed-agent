@@ -327,6 +327,9 @@ fn provider_env_var(provider: &str) -> Option<&'static str> {
         "deepinfra" => Some("DEEPINFRA_API_KEY"),
         "fireworks" => Some("FIREWORKS_API_KEY"),
         "upstage" => Some("UPSTAGE_API_KEY"),
+        "coreweave" => Some("COREWEAVE_API_KEY"),
+        "together" => Some("TOGETHER_API_KEY"),
+        "reka" => Some("REKA_API_KEY"),
         "deepseek" => Some("DEEPSEEK_API_KEY"),
         "huggingface" => Some("HF_TOKEN"),
         "gmi" => Some("GMI_API_KEY"),
@@ -589,6 +592,9 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
         ("DEEPINFRA_API_KEY", "deepinfra"),
         ("FIREWORKS_API_KEY", "fireworks"),
         ("UPSTAGE_API_KEY", "upstage"),
+        ("COREWEAVE_API_KEY", "coreweave"),
+        ("TOGETHER_API_KEY", "together"),
+        ("REKA_API_KEY", "reka"),
         ("DEEPSEEK_API_KEY", "deepseek"),
         ("HF_TOKEN", "huggingface"),
         ("KILOCODE_API_KEY", "kilocode"),
@@ -1352,7 +1358,7 @@ async fn weixin_qr_login_flow_with_timing(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "auth_providers_coverage_gen.rs"]
 mod coverage_gen_main_auth_providers;
 

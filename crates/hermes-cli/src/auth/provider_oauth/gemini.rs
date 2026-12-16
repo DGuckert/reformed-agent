@@ -810,6 +810,6 @@ pub async fn login_google_gemini_cli_oauth(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "gemini_coverage_gen.rs"]
 mod coverage_gen_auth_provider_oauth_gemini;
