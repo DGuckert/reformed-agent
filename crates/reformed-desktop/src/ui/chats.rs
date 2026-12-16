@@ -244,7 +244,7 @@ impl Chats {
         let raw_names: std::collections::HashSet<_> = groups.keys().copied().collect();
         for (name, mut ids) in groups.into_iter().filter(|(_, ids)| ids.len() > 1) {
             ids.sort_unstable();
-            let cap = ids.len() + raw_names.len();
+            let cap = ids.len().saturating_add(raw_names.len());
             let mut suffix = 0;
             for id in ids {
                 let (next, label) = (suffix + 1..=cap)

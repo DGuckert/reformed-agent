@@ -253,4 +253,56 @@ mod tests {
             Err((REFUSED, "recovery_reply_too_large".into()))
         );
     }
+
+    #[test]
+    fn bound_recovery_history_trims_pending_for_metadata_or_completed_reply_only() {
+        // Non-completed terminal receipt does not expect a saved reply (kills && -> ||).
+        let mut cancelled = json!({
+            "messages": [],
+            "submission": {"status": "terminal", "outcome": "cancelled"},
+        });
+        let cancelled_limit = crate::json_len(&cancelled) + 4;
+        assert_eq!(
+            bound_recovery_history(
+                &mut cancelled,
+                &[cancelled_limit + 10],
+                cancelled_limit,
+                "in-1"
+            ),
+            Ok(0)
+        );
+
+        // base_len > limit with expects_reply == false still trims unrelated pending (kills || -> &&).
+        let mut meta_heavy = json!({
+            "messages": [],
+            "pending": [
+                {"input_id": "other", "text": "x".repeat(48)},
+                {"input_id": "ours"},
+            ],
+        });
+        let full_len = crate::json_len(&meta_heavy);
+        assert_eq!(
+            bound_recovery_history(&mut meta_heavy, &[], full_len - 10, "ours"),
+            Ok(0)
+        );
+        assert_eq!(meta_heavy["pending"], json!([{"input_id": "ours"}]));
+
+        // base_len <= limit but base_len + newest_len > limit with expects_reply == true trims
+        // unrelated pending so the saved reply fits (kills > -> <).
+        let mut reply_crowded = json!({
+            "messages": [],
+            "submission": {"status": "terminal", "outcome": "completed"},
+            "pending": [
+                {"input_id": "other", "text": "y".repeat(48)},
+                {"input_id": "ours"},
+            ],
+        });
+        let crowded_base = crate::json_len(&reply_crowded);
+        let limit = crowded_base + 10;
+        assert_eq!(
+            bound_recovery_history(&mut reply_crowded, &[20], limit, "ours"),
+            Ok(1)
+        );
+        assert_eq!(reply_crowded["pending"], json!([{"input_id": "ours"}]));
+    }
 }
