@@ -47,6 +47,22 @@ jobs:
       - name: cargo audit (scheduled)
         if: github.event_name == 'schedule'
         run: cargo-audit audit --deny warnings
+      - name: Keep the 3 unmaintained D-Bus crates inside desktop accessibility
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          # cargo-audit ignores IDs across the lockfile. Check both boundaries.
+          check_tree() {
+            cargo tree --locked --workspace --all-features --target all --color never --prefix none "$@" |
+              awk '$1 ~ /^(zbus_names|zvariant|zvariant_derive)$/ {
+                print "::error::Unexpected dependency on " $1 ". Check .cargo/audit.toml."
+                failed = 1
+              } END { exit failed }'
+          }
+          check_tree --exclude reformed-desktop
+          check_tree --prune accesskit_unix
 
   # Licence, source and yanked-crate policy from deny.toml. The runner's stable
   # cargo reads the tree, so rust-toolchain.toml installs nothing here.
