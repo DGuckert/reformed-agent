@@ -629,7 +629,13 @@ Python executable for that environment if it differs from `python3`.
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
 ```
 
-Run it on Linux; it is not supported on Windows.
+On Windows (PowerShell 7, with Git Bash and Python 3 installed):
+
+```powershell
+cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
+```
+
+Set `$env:PARITY_PYTHON` if your Python 3 executable with pytest 9.2.0 is not on `PATH`.
 
 The Rust toolchain is pinned in [`rust-toolchain.toml`](./rust-toolchain.toml). See [docs/demo.md](./docs/demo.md) for the one-command demo/readiness path.
 
