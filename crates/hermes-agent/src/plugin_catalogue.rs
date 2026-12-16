@@ -85,6 +85,10 @@ static SCP: LazyLock<Regex> =
 /// subdomain of either. Only `scheme://host/...` and `git@host:...` name a host.
 pub fn git_host_allowed(url: &str) -> bool {
     let extra = std::env::var("HERMES_PLUGIN_GIT_EXTRA_HOSTS").unwrap_or_default();
+    git_host_allowed_with(url, &extra)
+}
+
+fn git_host_allowed_with(url: &str, extra: &str) -> bool {
     let mut hosts: Vec<String> = DEFAULT_GIT_HOSTS.iter().map(|s| s.to_string()).collect();
     for part in extra.split(',') {
         let p = part.trim();
@@ -398,7 +402,7 @@ pub enum PackageFormat {
     Other(Vec<String>),
 }
 
-/// Validates that `plugin.json` text is a JSON object with a non-empty `"name"`.
+/// Check the portable manifest before publishing a downloaded package.
 fn validate_portable_manifest_text(text: &str) -> Result<(), String> {
     let value: Value = serde_json::from_str(text)
         .map_err(|error| format!("plugin.json is not valid JSON: {error}"))?;
@@ -409,6 +413,31 @@ fn validate_portable_manifest_text(text: &str) -> Result<(), String> {
         .is_some_and(|name| !name.trim().is_empty());
     if !valid_name {
         return Err("plugin.json must be a JSON object with a non-empty \"name\"".into());
+    }
+    if value["$schema"] != "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json" {
+        return Err("plugin.json declares an unsupported or missing Agent Plugins schema".into());
+    }
+    for key in [
+        "version",
+        "description",
+        "homepage",
+        "repository",
+        "license",
+    ] {
+        if value.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(format!("plugin.json {key} must be a string"));
+        }
+    }
+    if value.get("keywords").is_some_and(|v| {
+        !v.as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string))
+    }) {
+        return Err("plugin.json keywords must be an array of strings".into());
+    }
+    for key in ["author", "extensions"] {
+        if value.get(key).is_some_and(|v| !v.is_object()) {
+            return Err(format!("plugin.json {key} must be an object"));
+        }
     }
     Ok(())
 }

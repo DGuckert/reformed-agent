@@ -547,7 +547,7 @@ impl StagedPlugin {
 /// refusal, to print.
 ///
 /// [`canonical_source`]: hermes_agent::plugin_provenance::canonical_source
-async fn stage_plugin(
+async fn clone_plugin(
     plugins_dir: &Path,
     source: &str,
     git_ref: Option<&str>,
@@ -586,11 +586,23 @@ async fn stage_plugin(
             return Ok(Err(e));
         }
     }
-    // A tree with a link anywhere cannot be verified, so it is never placed.
-    if let Err(error) = hermes_agent::plugin_provenance::fingerprint(&dir) {
-        return Ok(Err(format!("the fetched tree cannot be verified: {error}")));
-    }
     Ok(Ok(StagedPlugin { folder, dir }))
+}
+
+fn verify_staged_plugin(staged: StagedPlugin) -> Result<StagedPlugin, String> {
+    hermes_agent::plugin_provenance::fingerprint(&staged.dir)
+        .map_err(|error| format!("the fetched tree cannot be verified: {error}"))?;
+    Ok(staged)
+}
+
+async fn stage_plugin(
+    plugins_dir: &Path,
+    source: &str,
+    git_ref: Option<&str>,
+) -> Result<Result<StagedPlugin, String>, AgentError> {
+    Ok(clone_plugin(plugins_dir, source, git_ref)
+        .await?
+        .and_then(verify_staged_plugin))
 }
 
 /// The commit a staged clone has checked out.

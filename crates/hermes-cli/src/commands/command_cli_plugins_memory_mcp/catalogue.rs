@@ -378,7 +378,7 @@ async fn stage_plugin_catalogue_entry(
         Ok(source) => source,
         Err(why) => return Ok(Err(why)),
     };
-    let mut staged = match stage_plugin(plugins_dir, &source, Some(&entry.sha)).await? {
+    let mut staged = match clone_plugin(plugins_dir, &source, Some(&entry.sha)).await? {
         Ok(staged) => staged,
         Err(why) => return Ok(Err(why)),
     };
@@ -406,6 +406,12 @@ async fn stage_plugin_catalogue_entry(
             .map_err(|e| AgentError::Io(format!("Failed to move the plugin's folder: {e}")))?;
         staged.dir = moved;
     }
+    // Only the selected folder is installed. Reject links inside it before
+    // reading the manifest, even when the rest of the repository is discarded.
+    let staged = match verify_staged_plugin(staged) {
+        Ok(staged) => staged,
+        Err(why) => return Ok(Err(why)),
+    };
     Ok(match plugin_catalogue::package_format(&staged.dir) {
         plugin_catalogue::PackageFormat::Portable => Ok(staged),
         plugin_catalogue::PackageFormat::InvalidManifest(why) => {
@@ -457,6 +463,9 @@ async fn update_from_plugin_catalogue(
     let Some(recorded) = prior.entry.clone() else {
         return skip(prior.describe(dir_name, path));
     };
+    if recorded.git_ref.is_some() {
+        return skip("installed with an explicit Git ref".into());
+    }
     if let Some(removed) = catalogue.removed_match(&recorded.name, Some(&recorded.source)) {
         return skip(plugin_catalogue_removal(removed));
     }

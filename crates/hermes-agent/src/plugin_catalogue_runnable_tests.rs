@@ -124,6 +124,11 @@ fn compare_url_is_for_github_repositories_only() {
 
 #[test]
 fn git_hosts_are_the_default_list_and_its_subdomains() {
+    let git_host_allowed = |url| git_host_allowed_with(url, "");
+    assert!(git_host_allowed_with(
+        "https://git.example.test/o/r",
+        " , git.example.test "
+    ));
     assert_eq!(DEFAULT_GIT_HOSTS.len(), 9);
     assert!(git_host_allowed("https://github.com/o/r"));
     assert!(git_host_allowed("HTTPS://GitLab.com/o/r.git"));
@@ -187,6 +192,21 @@ fn package_format_tells_portable_python_and_other_trees_apart() {
         PackageFormat::InvalidManifest(msg) if msg.contains("non-empty \"name\"")
     ));
     std::fs::write(root.join("plugin.json"), "{\"name\": \"demo\"}\n").unwrap();
+    assert!(matches!(
+        package_format(root),
+        PackageFormat::InvalidManifest(_)
+    ));
+    let manifest = serde_json::json!({"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name":"demo"});
+    for key in ["version", "keywords", "author", "extensions"] {
+        let mut invalid = manifest.clone();
+        invalid[key] = serde_json::json!(42);
+        std::fs::write(root.join("plugin.json"), invalid.to_string()).unwrap();
+        assert!(matches!(
+            package_format(root),
+            PackageFormat::InvalidManifest(_)
+        ));
+    }
+    std::fs::write(root.join("plugin.json"), manifest.to_string()).unwrap();
     assert_eq!(package_format(root), PackageFormat::Portable);
 
     // A folder named plugin.json is not the manifest.

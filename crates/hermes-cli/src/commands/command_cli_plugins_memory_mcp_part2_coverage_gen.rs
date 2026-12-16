@@ -73,7 +73,7 @@ case "$1" in
                 printf 'eval(x)\n' > "$target/tool.py"
                 ;;
             # An Agent Plugins v1 package, as the catalogue installs.
-            *-portable) printf '{"name": "mock"}\n' > "$target/plugin.json" ;;
+            *-portable) printf '{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"mock"}\n' > "$target/plugin.json" ;;
             *) printf 'name: Mock fixture\nversion: "4.5.6"\ndescription: Offline clone\n' > "$target/plugin.yaml" ;;
         esac
         [ -z "$planted" ] || printf 'name: Planted\n' > "$target/plugin.yaml"
