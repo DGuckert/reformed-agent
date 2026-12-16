@@ -1,3 +1,5 @@
+use super::*;
+
 impl GraphSubscription {
     pub fn from_value(value: Value) -> TeamsPipelineResult<Self> {
         let record: Self = serde_json::from_value(value)?;

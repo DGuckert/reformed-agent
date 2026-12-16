@@ -1,3 +1,5 @@
+use super::*;
+
 impl MicrosoftGraphTokenProvider {
     pub fn from_env() -> TeamsPipelineResult<Self> {
         let config = MicrosoftGraphAuthConfig {
@@ -114,9 +116,9 @@ impl MicrosoftGraphTokenProvider {
 
 #[derive(Debug, Clone)]
 pub struct MicrosoftGraphClient {
-    client: Client,
-    token_provider: MicrosoftGraphTokenProvider,
-    base_url: String,
+    pub(super) client: Client,
+    pub(super) token_provider: MicrosoftGraphTokenProvider,
+    pub(super) base_url: String,
 }
 
 impl MicrosoftGraphClient {

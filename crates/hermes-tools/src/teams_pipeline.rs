@@ -22,6 +22,22 @@ use hermes_config::hermes_home;
 use hermes_core::time::checked_plus_secs;
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError, ToolHandler};
 
+mod graph_backend;
+mod store_records;
+mod subscriptions;
+
+pub use graph_backend::{
+    select_preferred_transcript, MicrosoftGraphClient, MicrosoftGraphTeamsBackend,
+};
+pub use store_records::{
+    MeetingArtifact, TeamsMeetingPipelineJob, TeamsMeetingRef, TeamsMeetingSummaryPayload,
+    TeamsPipelineStore,
+};
+pub use subscriptions::{
+    default_change_type_for_resource, expected_client_state, maintain_graph_subscriptions,
+    sync_graph_subscription_record,
+};
+
 pub const DEFAULT_TEAMS_PIPELINE_STORE_FILENAME: &str = "teams_pipeline_store.json";
 
 pub const TERMINAL_PIPELINE_STATES: &[&str] = &["completed", "failed", "retry_scheduled"];
@@ -238,8 +254,6 @@ pub struct GraphSubscription {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
 }
-
-include!("teams_pipeline/store_records.rs");
 
 #[cfg(test)]
 #[path = "teams_pipeline/record_tests.rs"]
@@ -1295,10 +1309,6 @@ struct CachedGraphToken {
     access_token: String,
     expires_at: Timestamp,
 }
-
-include!("teams_pipeline/graph_backend.rs");
-
-include!("teams_pipeline/subscriptions.rs");
 
 #[cfg(test)]
 mod tests;
