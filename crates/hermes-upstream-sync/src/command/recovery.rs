@@ -424,13 +424,16 @@ mod tests {
             || Ok(before_then_after.next().unwrap()),
             &mut record,
         );
-        let still_alive = stop_verified(
-            id,
-            &stamp,
-            Duration::ZERO,
-            || Ok(members.clone()),
-            &mut record,
-        );
+        let [still_alive, hidden_after_kill] = [members.clone(), vec![]].map(|last| {
+            let mut snapshots = [members.clone(), members.clone(), last].into_iter();
+            stop_verified(
+                id,
+                &stamp,
+                Duration::ZERO,
+                || Ok(snapshots.next().unwrap()),
+                &mut record,
+            )
+        });
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(hidden.unwrap_err().contains("missing from ps"));
@@ -452,6 +455,8 @@ mod tests {
         assert!(stale.unwrap().is_some());
         assert!(orphan.unwrap().is_some());
         assert!(still_alive.unwrap_err().contains("did not end"));
-        assert_eq!(calls, [Signal::TERM, Signal::TERM, Signal::KILL]);
+        assert!(hidden_after_kill.unwrap_err().contains("missing from ps"));
+        let (term, kill) = (Signal::TERM, Signal::KILL);
+        assert_eq!(calls, [term, term, kill, term, kill]);
     }
 }

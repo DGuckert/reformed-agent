@@ -289,7 +289,23 @@ fn recovery_ends_a_killed_worker_s_sync_and_runs_it_once_more() {
     assert_eq!(signal(&mut running, "KILL").0, None);
     assert!(alive(&running.grandchild), "the sync runs on after SIGKILL");
     assert_eq!(row(&db).0, "processing");
+    // A truncated process listing must leave both the sync and its row alone.
+    let pgid: u32 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT sync_pgid FROM queue_events", [], |r| r.get(0))
+        .unwrap();
+    let ps = dir.path().join("bin/ps");
+    fs::write(&ps, format!("#!/bin/sh\necho {pgid} {pgid}\n")).unwrap();
+    fs::set_permissions(&ps, fs::Permissions::from_mode(0o700)).unwrap();
+    let (refused, reason) = recover(dir.path());
+    fs::remove_file(ps).unwrap();
+    let unchanged = row(&db);
+    let still_running = alive(&running.grandchild);
     let (code, stderr) = recover(dir.path());
+    assert_eq!(refused, Some(1), "{reason}");
+    assert!(reason.contains("missing process start time"), "{reason}");
+    assert_eq!(unchanged, ("processing".to_string(), 1, String::new()));
+    assert!(still_running);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
         !alive(&running.grandchild),
