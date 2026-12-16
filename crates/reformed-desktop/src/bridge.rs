@@ -373,7 +373,7 @@ impl Bridge {
     }
 
     pub(crate) fn is_current_chat(&self, source: &SessionLifecycle) -> bool {
-        self.state.lock().unwrap().chat.lifecycle() == source
+        self.state.lock_or_recover().chat.lifecycle() == source
     }
 
     /// Commit a user-selected chat only while its originating view is still current.
@@ -384,7 +384,7 @@ impl Bridge {
         target: &crate::chat::SavedChat,
     ) -> Result<(), &'static str> {
         let effect = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock_or_recover();
             // Only showing the current reply or an explicit submission can
             // acknowledge its recovery record. The chat picker does neither.
             if state.record.is_some() {
