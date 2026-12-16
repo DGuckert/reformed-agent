@@ -196,8 +196,8 @@ pub fn format_lsp_diagnostics_section(path: &Path, diagnostics: &[Diagnostic]) -
         return block;
     }
     for diag in diagnostics.iter().take(10) {
-        let line = diag.range.start.line + 1;
-        let col = diag.range.start.character + 1;
+        let line = diag.range.start.line.saturating_add(1);
+        let col = diag.range.start.character.saturating_add(1);
         block.push_str(&format!(
             "  - {} ({line}:{col}): {}\n",
             diag.severity_label(),
@@ -261,6 +261,7 @@ pub async fn build_lsp_context_note_with_client(
     }
     let mut touched = BTreeSet::<PathBuf>::new();
     let mut sections = Vec::<String>::new();
+    let mut has_live = false;
     for result in results.iter().filter(|r| !r.is_error) {
         let Some(call) = tool_calls.iter().find(|tc| tc.id == result.tool_call_id) else {
             continue;
@@ -273,14 +274,20 @@ pub async fn build_lsp_context_note_with_client(
         };
         touched.insert(path.clone());
         if let Some(section) = live_section_for_call(call, &args, &path, cfg, client).await {
+            has_live = true;
             sections.push(section);
         }
+        if cfg.references_on_rename && call.function.name == "patch_file" {
+            if let Some(refs) = super::build_reference_section(code_index, &args, cfg) {
+                sections.push(refs);
+            }
+        }
+    }
+    if !has_live {
+        return build_lsp_context_note(tool_calls, results, code_index, cfg);
     }
     if !touched.is_empty() {
         code_index.refresh_paths(touched);
-    }
-    if sections.is_empty() {
-        return build_lsp_context_note(tool_calls, results, code_index, cfg);
     }
     let mut out = String::from("## LSP Context Injection\n");
     for section in sections {

@@ -49,6 +49,7 @@ pub enum Frame {
 enum HeaderOutcome {
     Length(usize),
     Malformed(String),
+    MalformedWithBody { reason: String, len: usize },
     Unrecoverable(String),
     Eof,
 }
@@ -78,11 +79,22 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         let len = match self.read_headers().await? {
             HeaderOutcome::Length(len) => len,
             HeaderOutcome::Malformed(reason) => return Ok(Frame::Malformed(reason)),
+            HeaderOutcome::MalformedWithBody { reason, len } => {
+                return self.drain_bytes(len, reason).await;
+            }
             HeaderOutcome::Unrecoverable(reason) => return Ok(Frame::Unrecoverable(reason)),
             HeaderOutcome::Eof => return Ok(Frame::Eof),
         };
         if len > self.limits.max_frame_bytes {
-            return self.drain_oversized(len).await;
+            return self
+                .drain_bytes(
+                    len,
+                    format!(
+                        "oversized frame ({len} bytes, max {})",
+                        self.limits.max_frame_bytes
+                    ),
+                )
+                .await;
         }
         let mut body = vec![0u8; len];
         match self.inner.read_exact(&mut body).await {
@@ -94,6 +106,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
 
     async fn read_headers(&mut self) -> io::Result<HeaderOutcome> {
         let mut content_length: Option<usize> = None;
+        let mut len_corrupt = false;
         let mut malformed: Option<String> = None;
         let mut header_lines = 0usize;
 
@@ -121,19 +134,28 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                     "too many header lines".to_string(),
                 ));
             }
-            parse_header_line(trimmed, &mut content_length, &mut malformed);
+            parse_header_line(
+                trimmed,
+                &mut content_length,
+                &mut len_corrupt,
+                &mut malformed,
+            );
         }
 
-        match (content_length, malformed) {
-            (Some(len), None) => Ok(HeaderOutcome::Length(len)),
-            (_, Some(reason)) => Ok(HeaderOutcome::Malformed(reason)),
-            (None, None) => Ok(HeaderOutcome::Malformed(
+        match (content_length, len_corrupt, malformed) {
+            (Some(len), false, None) => Ok(HeaderOutcome::Length(len)),
+            (_, true, Some(reason)) => Ok(HeaderOutcome::Unrecoverable(reason)),
+            (Some(len), false, Some(reason)) => {
+                Ok(HeaderOutcome::MalformedWithBody { reason, len })
+            }
+            (None, false, Some(reason)) => Ok(HeaderOutcome::Malformed(reason)),
+            (_, _, None) => Ok(HeaderOutcome::Malformed(
                 "missing Content-Length header".to_string(),
             )),
         }
     }
 
-    async fn drain_oversized(&mut self, len: usize) -> io::Result<Frame> {
+    async fn drain_bytes(&mut self, len: usize, reason: String) -> io::Result<Frame> {
         if len > self.limits.max_discard_bytes {
             return Ok(Frame::Unrecoverable(format!(
                 "oversized frame ({len} bytes); stream unrecoverable"
@@ -148,16 +170,14 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                 got => remaining -= got as u64,
             }
         }
-        Ok(Frame::Malformed(format!(
-            "oversized frame ({len} bytes, max {})",
-            self.limits.max_frame_bytes
-        )))
+        Ok(Frame::Malformed(reason))
     }
 }
 
 fn parse_header_line(
     trimmed: &str,
     content_length: &mut Option<usize>,
+    len_corrupt: &mut bool,
     malformed: &mut Option<String>,
 ) {
     let Some((name, value)) = trimmed.split_once(':') else {
@@ -170,11 +190,13 @@ fn parse_header_line(
     match value.trim().parse::<usize>() {
         Ok(parsed) => match *content_length {
             Some(prev) if prev != parsed => {
+                *len_corrupt = true;
                 malformed.get_or_insert_with(|| "conflicting Content-Length headers".to_string());
             }
             _ => *content_length = Some(parsed),
         },
         Err(_) => {
+            *len_corrupt = true;
             malformed.get_or_insert_with(|| format!("invalid Content-Length: {:?}", value.trim()));
         }
     }

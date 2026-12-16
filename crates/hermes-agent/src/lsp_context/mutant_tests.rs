@@ -15,7 +15,8 @@ use super::super::framing::{
     write_frame, write_frame_with_limit, Frame, FrameLimits, FrameReader, MAX_FRAME_BYTES,
 };
 use super::super::protocol::{
-    make_notification, make_response_ok, parse_hover, Diagnostic, Position, Range, METHOD_NOT_FOUND,
+    make_notification, make_response_ok, parse_diagnostics, parse_hover, parse_locations,
+    Diagnostic, Position, Range, METHOD_NOT_FOUND,
 };
 use super::super::tool::{build_lsp_context_note_with_client, format_lsp_diagnostics_section};
 use super::super::transport::{
@@ -123,15 +124,23 @@ fn uri_protocol_tool_and_argv_boundary_mutants() {
 
     // reply_for_server_request arms.
     assert_eq!(
-        reply_for_server_request(json!(1), "workspace/configuration")["result"],
-        json!([{}])
+        reply_for_server_request(
+            json!(1),
+            "workspace/configuration",
+            &json!({"items": [{}, {"section": "rust"}]})
+        )["result"],
+        json!([null, null])
     );
     assert_eq!(
-        reply_for_server_request(json!(2), "client/registerCapability")["result"],
+        reply_for_server_request(json!(1), "workspace/configuration", &json!({}))["result"],
+        json!([])
+    );
+    assert_eq!(
+        reply_for_server_request(json!(2), "client/registerCapability", &json!({}))["result"],
         Value::Null
     );
     assert_eq!(
-        reply_for_server_request(json!(3), "other/method")["error"]["code"],
+        reply_for_server_request(json!(3), "other/method", &json!({}))["error"]["code"],
         json!(METHOD_NOT_FOUND)
     );
 }
@@ -220,9 +229,33 @@ async fn transport_drop_stop_notify_and_child_stderr_mutants() {
     .expect("Drop must kill child promptly")
     .expect("stdout eof");
 
-    // validate_argv allows long flags containing 'c' (kills && -> || at transport.rs:87).
+    // validate_argv allows long flags containing 'c' (kills && -> || at transport/process.rs:78-79).
     assert!(LspCommandSpec::new(vec!["bash".into(), "--check".into()]).is_ok());
     assert!(LspCommandSpec::new(vec!["bash".into(), "-xc".into()]).is_err());
+
+    // saturating_add(1) prevents overflow on u32::MAX coordinates; targetRange & array diagnostics parse.
+    let max_pos = Position {
+        line: u32::MAX,
+        character: u32::MAX,
+    };
+    let max_diag = Diagnostic {
+        range: Range {
+            start: max_pos,
+            end: max_pos,
+        },
+        severity: Some(1),
+        code: None,
+        source: None,
+        message: "edge".into(),
+    };
+    let rendered = format_lsp_diagnostics_section(Path::new("x.rs"), &[max_diag]);
+    assert!(
+        rendered.contains(&format!("({}:{})", u32::MAX, u32::MAX)),
+        "{rendered}"
+    );
+    let link = json!({"targetUri": "file:///a.rs", "targetRange": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}});
+    assert_eq!(parse_locations(&link).len(), 1);
+    assert_eq!(parse_diagnostics(&json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "m"}])).len(), 1);
 
     // uri_to_path rejects query-only and fragment-only file URIs independently (kills || -> && at uri.rs:163).
     let policy = WorkspaceUriPolicy::new(dir.path()).unwrap();

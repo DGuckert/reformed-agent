@@ -264,7 +264,7 @@ fn diagnose_python(path: &Path) -> String {
     )
 }
 
-fn build_reference_section(
+pub(super) fn build_reference_section(
     code_index: &CodeIndex,
     args: &Value,
     cfg: &LspContextConfig,

@@ -56,8 +56,6 @@ async fn framing_round_trip_resync_and_truncation_cases() {
         b"Content-Type: application/json\r\nContent-Length: 7\r\nContent-Length: 7\r\n\r\n{\"b\":2}",
     );
     wire.extend(b"NoColonHeader\r\n\r\n");
-    wire.extend(b"Content-Length: nope\r\n\r\n");
-    wire.extend(b"Content-Length: 1\r\nContent-Length: 2\r\n\r\n");
     wire.extend(b"Content-Type: text/plain\r\n\r\n");
     wire.extend(encode_wire(br#"{"ok":true}"#).await);
     wire.extend(b"Content-Length: 10\r\n\r\n{\"cut\"");
@@ -75,12 +73,6 @@ async fn framing_round_trip_resync_and_truncation_cases() {
         matches!(reader.read_frame().await.unwrap(), Frame::Malformed(m) if m.contains("malformed header"))
     );
     assert!(
-        matches!(reader.read_frame().await.unwrap(), Frame::Malformed(m) if m.contains("invalid Content-Length"))
-    );
-    assert!(
-        matches!(reader.read_frame().await.unwrap(), Frame::Malformed(m) if m.contains("conflicting"))
-    );
-    assert!(
         matches!(reader.read_frame().await.unwrap(), Frame::Malformed(m) if m.contains("missing"))
     );
     assert_eq!(
@@ -89,6 +81,17 @@ async fn framing_round_trip_resync_and_truncation_cases() {
     );
     assert_eq!(reader.read_frame().await.unwrap(), Frame::Eof);
     assert_eq!(reader.read_frame().await.unwrap(), Frame::Eof);
+
+    let mut invalid_len = FrameReader::new(Cursor::new(b"Content-Length: nope\r\n\r\n".to_vec()));
+    assert!(
+        matches!(invalid_len.read_frame().await.unwrap(), Frame::Unrecoverable(m) if m.contains("invalid Content-Length"))
+    );
+    let mut conflict_len = FrameReader::new(Cursor::new(
+        b"Content-Length: 1\r\nContent-Length: 2\r\n\r\n".to_vec(),
+    ));
+    assert!(
+        matches!(conflict_len.read_frame().await.unwrap(), Frame::Unrecoverable(m) if m.contains("conflicting"))
+    );
 }
 
 #[tokio::test]
@@ -368,7 +371,18 @@ fn command_spec_validates_argv_and_rejects_shell_wrappers() {
         vec!["/bin/sh".into(), "-c".into(), "echo hi".into()],
         vec!["/bin/bash".into(), "-lc".into(), "echo hi".into()],
         vec!["cmd.exe".into(), "/C".into(), "echo hi".into()],
+        vec!["cmd".into(), "-c".into(), "echo hi".into()],
+        vec!["cmd".into(), "-k".into(), "echo hi".into()],
+        vec!["cmd.exe".into(), "/cecho".into()],
+        vec!["cmd.exe".into(), "/kcalc".into()],
         vec!["pwsh".into(), "-Command".into(), "echo hi".into()],
+        vec!["pwsh".into(), "/c".into(), "echo hi".into()],
+        vec!["pwsh".into(), "/enc".into(), "AAAA".into()],
+        vec!["powershell.exe".into(), "-co".into(), "echo hi".into()],
+        vec!["powershell".into(), "-e".into(), "AAAA".into()],
+        vec!["pwsh".into(), "-Command:echo".into()],
+        vec!["powershell".into(), "Get-Date".into()],
+        vec!["pwsh".into(), "-".into()],
     ] {
         assert!(LspCommandSpec::new(bad.clone()).is_err(), "reject {bad:?}");
     }

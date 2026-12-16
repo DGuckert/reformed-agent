@@ -106,6 +106,11 @@ impl LspClient {
         Ok(client)
     }
 
+    #[cfg(test)]
+    pub(super) fn transport_cached_diagnostics(&self, uri: &str) -> Option<Vec<Diagnostic>> {
+        self.transport.cached_diagnostics(uri)
+    }
+
     /// Workspace URI confinement policy enforced by this client.
     pub fn policy(&self) -> &WorkspaceUriPolicy {
         &self.policy
@@ -128,7 +133,7 @@ impl LspClient {
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "definition": { "linkSupport": true },
                     "references": {},
-                    "publishDiagnostics": {},
+                    "publishDiagnostics": { "versionSupport": true },
                     "diagnostic": {}
                 }
             }
@@ -143,7 +148,9 @@ impl LspClient {
             .is_some_and(|v| !v.is_null() && v != &Value::Bool(false));
         self.supports_pull_diagnostics
             .store(has_pull, Ordering::SeqCst);
-        self.transport.notify("initialized", json!({})).await
+        self.transport
+            .notify("initialized", json!({}), self.config.init_timeout)
+            .await
     }
 
     async fn sync_text(&self, path: &Path, uri: &str, text: String) -> Result<bool, LspError> {
@@ -152,19 +159,30 @@ impl LspClient {
             if doc.text == text {
                 return Ok(false);
             }
-            doc.version += 1;
-            let next_ver = doc.version;
+            let next_ver = doc.version + 1;
+            let prev_ver = self.transport.set_doc_version(uri, next_ver);
             self.transport.clear_diagnostics(uri);
             let params = json!({
                 "textDocument": { "uri": uri, "version": next_ver },
                 "contentChanges": [{ "text": &text }],
             });
-            self.transport
-                .notify("textDocument/didChange", params)
-                .await?;
+            if let Err(err) = self
+                .transport
+                .notify(
+                    "textDocument/didChange",
+                    params,
+                    self.config.request_timeout,
+                )
+                .await
+            {
+                self.transport.restore_doc_version(uri, prev_ver);
+                return Err(err);
+            }
+            doc.version = next_ver;
             doc.text = text;
             return Ok(true);
         }
+        let prev_ver = self.transport.set_doc_version(uri, 1);
         let params = json!({
             "textDocument": {
                 "uri": uri,
@@ -173,9 +191,14 @@ impl LspClient {
                 "text": &text,
             }
         });
-        self.transport
-            .notify("textDocument/didOpen", params)
-            .await?;
+        if let Err(err) = self
+            .transport
+            .notify("textDocument/didOpen", params, self.config.request_timeout)
+            .await
+        {
+            self.transport.restore_doc_version(uri, prev_ver);
+            return Err(err);
+        }
         docs.insert(uri.to_string(), SyncedDoc { version: 1, text });
         Ok(true)
     }
@@ -208,7 +231,7 @@ impl LspClient {
     /// Fetch diagnostics for a workspace-confined document (pull if advertised, else cached push).
     pub async fn diagnostics(&self, path_or_uri: &str) -> Result<Vec<Diagnostic>, LspError> {
         let (path, uri) = self.policy.resolve_target(path_or_uri)?;
-        let newly_synced = self.sync_from_disk(&path, &uri).await?;
+        let _ = self.sync_from_disk(&path, &uri).await?;
         if self.supports_pull_diagnostics.load(Ordering::SeqCst) {
             let res = self
                 .transport
@@ -223,12 +246,18 @@ impl LspClient {
         if let Some(cached) = self.transport.cached_diagnostics(&uri) {
             return Ok(cached);
         }
-        if newly_synced && !self.config.diagnostics_wait.is_zero() {
-            let notified = self.transport.diag_notify().notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.transport.cached_diagnostics(&uri).is_none() {
-                let _ = tokio::time::timeout(self.config.diagnostics_wait, notified).await;
+        if !self.config.diagnostics_wait.is_zero() {
+            let deadline = tokio::time::Instant::now() + self.config.diagnostics_wait;
+            loop {
+                let notified = self.transport.diag_notify().notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.transport.cached_diagnostics(&uri).is_some() || self.transport.is_dead() {
+                    break;
+                }
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    break;
+                }
             }
         }
         Ok(self.transport.cached_diagnostics(&uri).unwrap_or_default())
@@ -329,7 +358,10 @@ impl LspClient {
                 .request("shutdown", Value::Null, self.config.shutdown_timeout)
                 .await
                 .map(|_| ());
-            let _ = self.transport.notify("exit", Value::Null).await;
+            let _ = self
+                .transport
+                .notify("exit", Value::Null, self.config.shutdown_timeout)
+                .await;
             shutdown_res
         };
         self.transport.stop_reader();
