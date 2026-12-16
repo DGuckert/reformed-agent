@@ -129,7 +129,7 @@ fn cache_refresh_meter_is_opt_in_sorted_poison_safe_and_resettable() {
     assert_eq!(
         meter.record(
             "anthropic",
-            "claude-opus-4.7",
+            "sonnet",
             CacheRefreshSample {
                 cache_write_tokens: 500,
                 cache_read_tokens: 0,
@@ -188,7 +188,7 @@ fn cache_refresh_meter_is_opt_in_sorted_poison_safe_and_resettable() {
     let snap = meter.snapshot();
     assert_eq!(snap.len(), 2);
     assert_eq!(snap[0].key.provider, "anthropic");
-    assert_eq!(snap[0].key.model, "claude-opus-4.7");
+    assert_eq!(snap[0].key.model, "sonnet");
     assert_eq!(snap[0].stats.refreshes, 1);
     assert_eq!(snap[0].stats.cache_write_tokens, 500);
     assert_eq!(snap[0].stats.cache_read_tokens, 0);
