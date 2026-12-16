@@ -64,9 +64,7 @@ impl AgentLoop {
             .iter()
             .any(|m| m.role == MessageRole::Tool);
         let (assistant_msg, parsed_tool_calls) = self.record_assistant_message(state, &response);
-        if mode.is_streaming()
-            && self.maybe_retry_truncated_tool_calls(state, &response, &assistant_msg)
-        {
+        if mode.is_streaming() && self.maybe_retry_truncated_tool_calls(state, &response) {
             return None;
         }
         state.truncated_tool_call_retries = 0;
@@ -108,8 +106,18 @@ impl AgentLoop {
         state: &mut RunLoopState,
         response: &LlmResponse,
     ) -> (Message, Vec<ToolCall>) {
-        let (assistant_msg, parsed_tool_calls, parsed_textual) =
-            Self::coerce_textual_tool_calls(response.message.clone());
+        // A provider can keep partial text for display after dropping its
+        // unfinished calls. Never turn that text back into executable calls.
+        let mut message = response.message.clone();
+        let (assistant_msg, parsed_tool_calls, parsed_textual) = if matches!(
+            response.finish_reason.as_deref(),
+            Some("length" | "incomplete" | "content_filter" | "failed" | "cancelled")
+        ) {
+            message.tool_calls = None;
+            (message, Vec::new(), false)
+        } else {
+            Self::coerce_textual_tool_calls(message)
+        };
         if parsed_textual {
             self.emit_status(
                 "lifecycle",
@@ -212,10 +220,10 @@ impl AgentLoop {
         &self,
         state: &mut RunLoopState,
         response: &LlmResponse,
-        assistant_msg: &Message,
     ) -> bool {
         if response.finish_reason.as_deref() == Some("length")
-            && assistant_msg
+            && response
+                .message
                 .tool_calls
                 .as_ref()
                 .is_some_and(|c| !c.is_empty())

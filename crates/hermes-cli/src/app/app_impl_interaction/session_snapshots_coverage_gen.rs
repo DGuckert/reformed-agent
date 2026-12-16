@@ -85,7 +85,7 @@ fn snapshot_write_reports_a_directory_at_the_destination_path() {
     fs::write(path.join("keep"), b"untouched").unwrap();
 
     let message = io_message(
-        write_session_snapshot(dir.path(), "blocked", &snapshot_info("blocked"), None, &[])
+        write_session_snapshot(dir.path(), "blocked", &snapshot_info("blocked"), None, None, &[])
             .unwrap_err(),
     );
 
@@ -239,8 +239,4 @@ fn disk_guardrail_skips_space_check_when_sessions_dir_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing-sessions-dir");
     App::enforce_session_snapshot_guardrails(&missing, &missing.join("current.json")).unwrap();
-    assert!(!snapshot_cwd_matches(
-        &missing.to_string_lossy(),
-        dir.path()
-    ));
 }

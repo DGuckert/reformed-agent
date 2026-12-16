@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use super::{
-    resolve_latest_nonempty_session_file_in, resolve_resume_session_file_in,
-    should_resume_fallback_to_fresh,
+    parse_resume_payload_file, resolve_latest_nonempty_session_file_in,
+    resolve_resume_session_file_in, should_resume_fallback_to_fresh,
 };
 
 fn write_snapshot(
@@ -112,10 +112,25 @@ fn resume_latest_prefers_current_workspace_and_does_not_jump_across_workspaces()
     write_snapshot(&sessions, "sess-a", "sess-a", None, Some(&ws_a), msgs, 120);
     write_snapshot(&sessions, "sess-b", "sess-b", None, Some(&ws_b), msgs, 10);
 
+    // A trailing space names a different directory on Unix.
+    #[cfg(unix)]
+    {
+        let spaced = tmp.path().join("repo-a ");
+        fs::create_dir(&spaced).unwrap();
+        write_snapshot(&sessions, "spaced", "spaced", None, Some(&spaced), msgs, 5);
+        let (id, _) =
+            resolve_resume_session_file_in(&sessions, Some("latest"), Some(&spaced)).unwrap();
+        assert_eq!(id, "spaced");
+    }
+
     // Even though sess-b is newer, resuming from ws_a picks sess-a.
     let (id_a, _) =
         resolve_resume_session_file_in(&sessions, Some("latest"), Some(&ws_a)).expect("picks ws_a");
     assert_eq!(id_a, "sess-a");
+    let (id, path) =
+        resolve_resume_session_file_in(&sessions, Some("sess-b"), Some(&ws_a)).unwrap();
+    let payload = parse_resume_payload_file(id, path).unwrap();
+    assert_eq!(payload.cwd.as_deref(), ws_b.to_str());
 
     let (nonempty_a, _) =
         resolve_latest_nonempty_session_file_in(&sessions, Some(&ws_a)).expect("nonempty ws_a");
@@ -180,4 +195,23 @@ fn resume_latest_prefers_current_workspace_and_does_not_jump_across_workspaces()
     let (canon_id, _) = resolve_resume_session_file_in(&empty_dir, Some("latest"), Some(&ws_a))
         .expect("prefers canonical empty over non-canonical");
     assert_eq!(canon_id, "empty-canon");
+
+    let newest = empty_dir.join("newest.json");
+    fs::write(
+        &newest,
+        serde_json::json!({
+            "session_info":{"session_id":"newest", "cwd":ws_a},
+            "cwd":null, "messages":[{"role":"User","content":"newest"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let paths = std::iter::once(newest.as_path())
+        .chain(std::iter::once_with(|| panic!("read past the best match")));
+    assert_eq!(
+        hermes_cli::app::latest_interactive_snapshot(paths, Some(&ws_a), false),
+        Some(0)
+    );
+    let payload = parse_resume_payload_file("newest".into(), newest).unwrap();
+    assert_eq!(payload.cwd.as_deref(), ws_a.to_str());
 }

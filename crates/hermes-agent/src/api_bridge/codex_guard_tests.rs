@@ -197,11 +197,8 @@ fn parse_response_extracts_reasoning_summary_text() {
     }))
     .expect("edge parses");
     assert!(edge.message.reasoning_content.is_none());
-    let calls = edge
-        .message
-        .tool_calls
-        .expect("complete call with default args");
-    assert_eq!(calls[0].function.arguments, "{}");
+    assert!(edge.message.tool_calls.is_none());
+    assert_eq!(edge.finish_reason.as_deref(), Some("incomplete"));
 }
 
 #[tokio::test]
@@ -306,7 +303,7 @@ async fn streaming_codex_marks_early_eof_and_incomplete_and_failed_properly() {
 fn stream_tool_call_buffer_matches_key_or_call_id_and_handles_missing_ids() {
     use super::codex_guard::StreamToolCallBuffer;
     let mut buf = StreamToolCallBuffer::default();
-    buf.push_output_item_added(&json!({
+    buf.push_output_item(&json!({
         "item": {"type": "function_call", "id": "item_1", "call_id": "call_1", "name": "echo"}
     }));
     // Delta matching only by `item_id` (key) and delta matching only by `call_id` merge into slot 0.
@@ -333,7 +330,7 @@ fn stream_tool_call_buffer_matches_key_or_call_id_and_handles_missing_ids() {
     assert!(empty_calls.is_empty());
     assert_eq!(empty_finish, "incomplete");
 
-    // parse_function_call_item keeps non-null extra_content and drops null (kills delete ! at codex_guard.rs:171).
+    // Keep non-null call metadata and drop explicit nulls.
     let parsed_extra = CodexProvider::parse_response(&json!({
         "status": "completed",
         "output": [
@@ -346,7 +343,7 @@ fn stream_tool_call_buffer_matches_key_or_call_id_and_handles_missing_ids() {
     assert_eq!(extra_calls[0].extra_content, Some(json!({"sig": "ok"})));
     assert!(extra_calls[1].extra_content.is_none());
 
-    // apply_stream_fallbacks preserves existing parsed content when content_text is non-empty (kills && -> || at api_bridge.rs:503).
+    // Parsed content takes precedence over streamed fallback text.
     let with_content = CodexProvider::finalize_collected_stream(
         Some(json!({
             "status": "completed",
@@ -360,7 +357,7 @@ fn stream_tool_call_buffer_matches_key_or_call_id_and_handles_missing_ids() {
     );
     assert_eq!(with_content.message.content.as_deref(), Some("final"));
 
-    // incomplete_response whose parsed status was "completed" ("stop") is still overridden to the incomplete reason (kills == -> != at api_bridge.rs:532).
+    // An incomplete event overrides a contradictory completed status.
     let overridden = CodexProvider::finalize_collected_stream(
         None,
         Some(json!({

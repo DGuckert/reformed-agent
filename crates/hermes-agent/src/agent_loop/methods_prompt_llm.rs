@@ -1043,11 +1043,12 @@ impl AgentLoop {
                 .take()
                 .unwrap_or_else(|| self.attempt_runtime(route, active_model));
             // The reply is labelled, and so priced, as the model actually streamed.
-            let streamed_model = if target.primary_fallback {
+            let mut streamed_model = if target.primary_fallback {
                 self.config.model.as_str()
             } else {
                 active_model
-            };
+            }
+            .to_owned();
             let sent_at = tokio::time::Instant::now();
             let sent = target.provider.active_credential();
             self.begin_budget_request()?;
@@ -1102,7 +1103,7 @@ impl AgentLoop {
                     return Ok(StreamCollectOutcome::Interrupted(LlmResponse {
                         message,
                         usage: last_usage.clone(),
-                        model: streamed_model.to_string(),
+                        model: streamed_model,
                         finish_reason: Some("interrupted".to_string()),
                     }));
                 }
@@ -1256,6 +1257,15 @@ impl AgentLoop {
                 }
                 if let Some(ref fr) = chunk.finish_reason {
                     finish_reason = Some(fr.clone());
+                    if let Some(model) = chunk
+                        .delta
+                        .as_ref()
+                        .and_then(|delta| delta.extra.as_ref())
+                        .and_then(|extra| extra.get("response_model"))
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        model.clone_into(&mut streamed_model);
+                    }
                 }
 
                 if chunk.finish_reason.is_some() {
@@ -1328,13 +1338,13 @@ impl AgentLoop {
             );
             let cost = last_usage
                 .as_ref()
-                .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
+                .and_then(|usage| estimate_usage_cost_usd(usage, &streamed_model, &self.config))
                 .unwrap_or(0.0);
             self.charge_session_budget(cost)?;
             return Ok(StreamCollectOutcome::Complete(LlmResponse {
                 message,
                 usage: last_usage,
-                model: streamed_model.to_string(),
+                model: streamed_model,
                 finish_reason,
             }));
         }

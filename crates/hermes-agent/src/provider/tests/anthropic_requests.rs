@@ -273,6 +273,84 @@ fn test_anthropic_signed_thinking_replays_only_to_matching_issuer() {
     }
 }
 
+#[tokio::test]
+async fn anthropic_signed_thinking_follows_the_wire_model_override() {
+    use futures::StreamExt;
+    use wiremock::matchers::{body_partial_json, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let provider = AnthropicProvider::new("fixture")
+        .with_base_url(server.uri())
+        .with_model("default");
+    let from = serde_json::json!({"model":"claude-opus-4-6"});
+    let to = serde_json::json!({"model":"claude-sonnet-4-6"});
+    Mock::given(method("POST"))
+        .and(body_partial_json(&from))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "stop_reason":"tool_use",
+            "content":[{"type":"thinking","thinking":"private","signature":"sig"},
+                {"type":"tool_use","id":"t","name":"read_file","input":{}}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(&to))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "text/event-stream",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let model = Some("alias");
+    let reply = provider
+        .chat_completion(&[Message::user("hi")], &[], None, None, model, Some(&from))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.message.anthropic_content_blocks.as_ref().unwrap()[0]["_issuer_model"],
+        from["model"]
+    );
+    let mut stream =
+        provider.chat_completion_stream(&[reply.message], &[], None, None, model, Some(&to));
+    assert_eq!(
+        stream
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .finish_reason
+            .as_deref(),
+        Some("stop")
+    );
+    let requests = server.received_requests().await.unwrap();
+    let sent: Value = requests[1].body_json().unwrap();
+    let blocks = sent["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["type"], "tool_use");
+    assert_eq!(provider.request_model(None, None).unwrap(), "default");
+    assert_eq!(
+        provider
+            .request_model(model, Some(&serde_json::json!({})))
+            .unwrap(),
+        "alias"
+    );
+    for bad in [serde_json::json!(null), serde_json::json!(" ")] {
+        let body = serde_json::json!({"model":bad});
+        assert!(provider
+            .chat_completion(&[], &[], None, None, model, Some(&body))
+            .await
+            .is_err());
+        let mut stream = provider.chat_completion_stream(&[], &[], None, None, model, Some(&body));
+        assert!(stream.next().await.unwrap().is_err());
+        assert!(stream.next().await.is_none());
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
 #[test]
 fn test_anthropic_convert_messages_kimi_tool_replay_preserves_reasoning_content() {
     let messages = vec![Message {

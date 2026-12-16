@@ -111,6 +111,7 @@ impl App {
             old_has_session_objective,
         );
         self.session_id = Uuid::new_v4().to_string();
+        self.session_cwd = None;
         self.notify_memory_session_switch(&self.session_id, &old_session_id, false);
         self.messages.clear();
         self.ui_messages.clear();
@@ -447,7 +448,13 @@ impl App {
     /// Continue `session_id`: the agent and its sub-agent orchestrator are
     /// rebuilt for it, so they read and write that session's records.
     pub fn resume_session_id(&mut self, session_id: String) {
+        self.resume_session_in(session_id, None);
+    }
+
+    /// Restore the session's recorded workspace without changing the working directory.
+    pub fn resume_session_in(&mut self, session_id: String, cwd: Option<String>) {
         self.session_id = session_id;
+        self.session_cwd = cwd;
         if self.config.agent.max_session_cost_usd.is_some() {
             match SessionPersistence::new(&self.state_root).session_spend_usd(&self.session_id) {
                 Ok(spent) => self.session_cost_usd = spent,

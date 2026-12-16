@@ -302,6 +302,7 @@ struct ResumeSessionPayload {
     resolved_id: String,
     source_path: PathBuf,
     session_id: String,
+    cwd: Option<String>,
     model: Option<String>,
     personality: Option<String>,
     system_prompt: Option<String>,
@@ -338,7 +339,7 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
         .personality
         .clone()
         .filter(|name| !name.trim().is_empty());
-    app.resume_session_id(hermes_cli::app::resumed_session_id(&payload.session_id));
+    app.resume_session_in(hermes_cli::app::resumed_session_id(&payload.session_id), payload.cwd);
     app.messages = payload.messages;
     app.ui_messages.clear();
     app.input_history.clear();
@@ -516,6 +517,7 @@ fn parse_resume_payload_file(
         resolved_id,
         source_path,
         session_id,
+        cwd: hermes_cli::app::snapshot_cwd(&doc).map(str::to_owned),
         model,
         personality,
         system_prompt,
@@ -583,9 +585,7 @@ fn should_resume_fallback_to_fresh(requested: Option<&str>, err: &AgentError) ->
     }
 }
 
-fn collect_interactive_snapshot_candidates(
-    sessions_dir: &Path,
-) -> Result<Vec<(PathBuf, Option<SessionFileSummary>)>, AgentError> {
+fn collect_interactive_snapshot_candidates(sessions_dir: &Path) -> Result<Vec<PathBuf>, AgentError> {
     let mut entries: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
     let rd = std::fs::read_dir(sessions_dir).map_err(|e| {
         AgentError::Io(format!(
@@ -596,9 +596,7 @@ fn collect_interactive_snapshot_candidates(
     })?;
     for entry in rd.filter_map(|entry| entry.ok()) {
         let path = entry.path();
-        if !path.extension().map(|ext| ext == "json").unwrap_or(false)
-            || hermes_cli::app::is_non_interactive_snapshot_path(&path)
-        {
+        if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
         let modified = std::fs::metadata(&path)
@@ -606,27 +604,8 @@ fn collect_interactive_snapshot_candidates(
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         entries.push((path, modified));
     }
-    entries.sort_by_key(|c| std::cmp::Reverse(c.1));
-    Ok(entries
-        .into_iter()
-        .filter_map(|(path, _)| {
-            let summary = session_file_summary(&path);
-            if summary.as_ref().is_some_and(|s| s.background) {
-                return None;
-            }
-            Some((path, summary))
-        })
-        .collect())
-}
-
-fn snapshot_matches_workspace(summary: Option<&SessionFileSummary>, workspace: &Path) -> bool {
-    summary
-        .and_then(|s| s.cwd.as_deref())
-        .is_some_and(|cwd| hermes_cli::app::snapshot_cwd_matches(cwd, workspace))
-}
-
-fn snapshot_has_no_cwd(summary: Option<&SessionFileSummary>) -> bool {
-    summary.is_none_or(|s| s.cwd.is_none())
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(entries.into_iter().map(|(path, _)| path).collect())
 }
 
 fn stem_and_path(path: &Path) -> (String, PathBuf) {
@@ -637,55 +616,14 @@ fn stem_and_path(path: &Path) -> (String, PathBuf) {
     (resolved_id, path.to_path_buf())
 }
 
-fn pick_best_latest_candidate(
-    candidates: &[(PathBuf, Option<SessionFileSummary>)],
-    require_nonempty: bool,
-) -> Option<(String, PathBuf)> {
-    // 1) newest canonical non-empty snapshot
-    for (path, summary) in candidates {
-        if summary
-            .as_ref()
-            .is_some_and(|s| s.canonical && s.message_count > 0)
-        {
-            return Some(stem_and_path(path));
-        }
-    }
-    if require_nonempty {
-        return None;
-    }
-    // 2) newest canonical snapshot (may be startup empty snapshot)
-    for (path, summary) in candidates {
-        if summary.as_ref().is_some_and(|s| s.canonical) {
-            return Some(stem_and_path(path));
-        }
-    }
-    candidates.first().map(|(path, _)| stem_and_path(path))
-}
-
 fn select_latest_for_workspace(
-    candidates: &[(PathBuf, Option<SessionFileSummary>)],
+    candidates: &[PathBuf],
     workspace: Option<&Path>,
     require_nonempty: bool,
 ) -> Option<(String, PathBuf)> {
-    let Some(dir) = workspace else {
-        return pick_best_latest_candidate(candidates, require_nonempty);
-    };
-    let in_workspace: Vec<_> = candidates
-        .iter()
-        .filter(|(_, s)| snapshot_matches_workspace(s.as_ref(), dir))
-        .cloned()
-        .collect();
-    if let Some(found) = pick_best_latest_candidate(&in_workspace, require_nonempty) {
-        return Some(found);
-    }
-    // Preserve backward compatibility with legacy snapshots that predate `cwd`,
-    // without silently jumping into a session recorded in a different workspace.
-    let untagged: Vec<_> = candidates
-        .iter()
-        .filter(|(_, s)| snapshot_has_no_cwd(s.as_ref()))
-        .cloned()
-        .collect();
-    pick_best_latest_candidate(&untagged, require_nonempty)
+    let paths = candidates.iter().map(PathBuf::as_path);
+    hermes_cli::app::latest_interactive_snapshot(paths, workspace, require_nonempty)
+        .map(|index| stem_and_path(&candidates[index]))
 }
 
 fn resolve_latest_nonempty_session_file(
@@ -708,80 +646,7 @@ fn resolve_latest_nonempty_session_file_in(
     })
 }
 
-#[derive(Debug, Clone, Default)]
-struct SessionFileSummary {
-    message_count: usize,
-    canonical: bool,
-    session_id: Option<String>,
-    background: bool,
-    cwd: Option<String>,
-}
-
-fn snapshot_source_is_background(doc: &serde_json::Value) -> bool {
-    let info = doc.get("session_info");
-    [
-        doc.get("source"),
-        doc.get("platform"),
-        info.and_then(|v| v.get("source")),
-        info.and_then(|v| v.get("platform")),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|v| v.as_str())
-    .any(hermes_cli::app::is_background_session_source)
-}
-
-fn snapshot_cwd_from_doc(doc: &serde_json::Value) -> Option<String> {
-    doc.get("cwd")
-        .or_else(|| doc.get("session_info").and_then(|v| v.get("cwd")))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return None;
-    };
-    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return None;
-    };
-    let message_count = doc
-        .get("messages")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.len())
-        .unwrap_or(0);
-    let stem = path
-        .file_stem()
-        .and_then(|v| v.to_str())
-        .map(str::trim)
-        .unwrap_or_default();
-    let session_id = doc
-        .get("session_info")
-        .and_then(|v| v.get("session_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
-    let canonical = !stem.is_empty()
-        && session_id
-            .as_deref()
-            .is_some_and(|id| stem.eq_ignore_ascii_case(id));
-    let background = hermes_cli::app::is_non_interactive_snapshot_path(path)
-        || session_id
-            .as_deref()
-            .is_some_and(hermes_cli::app::is_background_session_id)
-        || snapshot_source_is_background(&doc);
-    let cwd = snapshot_cwd_from_doc(&doc);
-    Some(SessionFileSummary {
-        message_count,
-        canonical,
-        session_id,
-        background,
-        cwd,
-    })
-}
+use hermes_cli::app::{session_file_summary, SessionFileSummary};
 
 fn resume_session_id_match_score(
     query: &str,

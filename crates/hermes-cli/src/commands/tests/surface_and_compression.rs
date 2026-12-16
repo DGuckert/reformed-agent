@@ -568,6 +568,19 @@
         let picked_any =
             pick_workspace_resume_entry(&entries, None).expect("workspace=None selects newest");
         assert_eq!(picked_any.0, "other-ws-session");
+
+        handle_resume_command(&mut app, &["other-ws-session"]).unwrap();
+        assert_eq!(app.session_id, "other-ws-session");
+        let saved = app.persist_session_snapshot(None).unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(saved).unwrap()).unwrap();
+        assert_eq!(crate::app::snapshot_cwd(&stored), other_ws.to_str());
+        app.new_session();
+        app.messages.push(hermes_core::Message::user("new session"));
+        let fresh = app.persist_session_snapshot(None).unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fresh).unwrap()).unwrap();
+        assert_eq!(crate::app::snapshot_cwd(&stored), current_ws.to_str());
     }
 
     #[test]

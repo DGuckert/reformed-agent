@@ -32,6 +32,17 @@ async fn mount_truncated_stream_cases(server: &MockServer) {
     )
     .await;
     mount_sse(server, "/s-eof", STREAM_TOOL_PREFIX.to_string()).await;
+    let pending = json!({"item":{
+        "id":"one", "call_id":"c1", "name":"run_cmd", "type":"function_call",
+        "status":"in_progress", "arguments":"{}"
+    }});
+    let args = json!({"item_id":"one","arguments":"{}"});
+    mount_sse(
+        server,
+        "/s-pending",
+        format!("event: response.output_item.added\ndata: {pending}\n\nevent: response.function_call_arguments.done\ndata: {args}\n\nevent: response.completed\ndata: {{\"response\":{{\"status\":\"completed\"}}}}\n\n"),
+    )
+    .await;
     mount_sse(
         server,
         "/s-fail",
@@ -64,10 +75,14 @@ async fn mount_truncated_stream_cases(server: &MockServer) {
 }
 
 async fn mount_valid_stream_case(server: &MockServer) {
+    let done = json!({"item":{
+        "id":"fc_1", "call_id":"c1", "name":"run_cmd", "type":"function_call",
+        "status":"completed", "arguments":"{}"
+    }});
     Mock::given(method("POST"))
         .and(path("/s-ok/responses"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(
-            format!("{STREAM_TOOL_PREFIX}event: response.completed\ndata: {{\"response\":{{\"status\":\"completed\",\"output\":[{{\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"c1\",\"name\":\"run_cmd\",\"arguments\":\"{{\\\"cmd\\\":\\\"ok\\\"}}\"}}]}}}}\n\n"),
+            format!("{STREAM_TOOL_PREFIX}event: response.output_item.done\ndata: {done}\n\nevent: response.completed\ndata: {{\"response\":{{\"status\":\"completed\"}}}}\n\n"),
             "text/event-stream",
         ))
         .up_to_n_times(1)
@@ -108,6 +123,7 @@ async fn streaming_truncation_and_incomplete_completed_never_execute_tools() {
     for ep in [
         "/s-inc",
         "/s-eof",
+        "/s-pending",
         "/s-fail",
         "/s-cut",
         "/s-cut-status",
@@ -134,6 +150,149 @@ async fn streaming_truncation_and_incomplete_completed_never_execute_tools() {
         .expect("valid stream runs tool and completes");
     assert_eq!(exec_count.load(Ordering::SeqCst), 1);
     assert!(ok_res.finished_naturally);
+}
+
+#[test]
+fn malformed_call_rejects_the_whole_batch() {
+    let valid = json!({"type":"function_call", "call_id":"good", "name":"echo", "arguments":"{}"});
+    for bad in [
+        json!({"type":"function_call", "name":"echo", "arguments":"{}"}),
+        json!({"type":"function_call", "call_id":"  ", "name":"echo", "arguments":"{}"}),
+        json!({"type":"function_call", "call_id":"b", "arguments":"{}"}),
+        json!({"type":"function_call", "call_id":"b", "name":"echo", "arguments":"[]"}),
+        json!({"type":"function_call", "call_id":"b", "name":"echo", "arguments":"{}", "status":"failed"}),
+    ] {
+        let parsed = CodexProvider::parse_response(&json!({
+            "status": "completed", "output": [valid, bad]
+        }))
+        .unwrap();
+        assert_eq!(parsed.finish_reason.as_deref(), Some("incomplete"));
+        assert!(parsed.message.tool_calls.is_none());
+    }
+}
+
+#[tokio::test]
+async fn truncated_text_never_becomes_a_tool_call_in_either_loop() {
+    let server = MockServer::start().await;
+    let text =
+        r#"Partial reply. <tool_call name="echo"><argument name="text">hi</argument></tool_call>"#;
+    let delta = json!({"delta":text});
+    for (endpoint, reason) in [
+        ("cut", "max_output_tokens"),
+        ("filtered", "content_filter"),
+        ("other", "other"),
+    ] {
+        let response =
+            json!({"response":{"status":"incomplete","incomplete_details":{"reason":reason}}});
+        mount_sse(&server, &format!("/{endpoint}"), format!(
+            "event: response.output_text.delta\ndata: {delta}\n\nevent: response.incomplete\ndata: {response}\n\n"
+        )).await;
+        for streaming in [false, true] {
+            let provider = CodexProvider::openai_pro("fixture", "test")
+                .with_base_url(format!("{}/{endpoint}", server.uri()));
+            let mut registry = ToolRegistry::new();
+            registry.register(
+                "echo",
+                serde_json::from_value(
+                    json!({"name":"echo","description":"fixture","parameters":{"type":"object"}}),
+                )
+                .unwrap(),
+                Arc::new(|_| panic!("partial reply dispatched a tool")),
+            );
+            let config = AgentConfig {
+                max_turns: 2,
+                skip_memory: true,
+                skip_context_files: true,
+                ..Default::default()
+            };
+            let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(provider));
+            let input = vec![Message::user("test")];
+            let result = if streaming {
+                agent.run_stream(input, None, Some(Box::new(|_| {}))).await
+            } else {
+                agent.run(input, None).await
+            }
+            .unwrap();
+            assert!(result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some(text)));
+            assert!(result
+                .messages
+                .iter()
+                .all(|m| m.tool_calls.is_none() && m.role != MessageRole::Tool));
+        }
+    }
+}
+
+#[test]
+fn final_arguments_alone_cannot_finish_an_in_progress_item() {
+    let mut buffer = codex_guard::StreamToolCallBuffer::default();
+    let mut item = json!({
+        "type": "function_call", "id": "one", "call_id": "call",
+        "name": "echo", "status": "in_progress", "arguments": "{}"
+    });
+    for complete in [false, true] {
+        buffer.push_output_item(&json!({"item": item}));
+        buffer.finish_arguments(&json!({"item_id": "one", "arguments": "{\"x\":1}"}));
+        if complete {
+            item["status"] = json!("completed");
+            item["arguments"] = json!("{\"x\":2}");
+            buffer.push_output_item(&json!({"item": item}));
+        }
+        let (calls, reason) = buffer.finalize_completed(Some(&json!({"status":"completed"})));
+        if complete {
+            assert_eq!(reason, "stop");
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0].function.as_ref().unwrap().arguments.as_deref(),
+                Some("{\"x\":2}")
+            );
+        } else {
+            assert!(calls.is_empty());
+            assert_eq!(reason, "incomplete");
+        }
+    }
+}
+
+#[test]
+fn final_arguments_replace_deltas_without_duplicating_them() {
+    let mut buffer = codex_guard::StreamToolCallBuffer::default();
+    buffer.push_output_item(&json!({"item": {
+        "type": "function_call", "call_id":"a", "name":"echo", "arguments":"{"
+    }}));
+    buffer.finish_arguments(&json!({"call_id":"a", "arguments":"{\"value\":1}"}));
+    let (calls, reason) = buffer.finalize_completed(None);
+    assert_eq!(reason, "stop");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].function.as_ref().unwrap().arguments.as_deref(),
+        Some("{\"value\":1}")
+    );
+}
+
+#[test]
+fn collected_stream_keeps_reasoning_and_fails_closed_on_conflicting_terminals() {
+    let completed = json!({"status":"completed","output":[
+        {"type":"reasoning","summary":[{"type":"summary_text","text":"Check"}]}
+    ]});
+    let summary = CodexProvider::finalize_collected_stream(
+        Some(completed.clone()),
+        None,
+        String::new(),
+        "test",
+        true,
+    );
+    assert_eq!(summary.message.reasoning_content.as_deref(), Some("Check"));
+    let interrupted = CodexProvider::finalize_collected_stream(
+        Some(completed),
+        Some(json!({"status":"incomplete"})),
+        "part".into(),
+        "test",
+        true,
+    );
+    assert_eq!(interrupted.finish_reason.as_deref(), Some("length"));
+    assert_eq!(interrupted.message.content.as_deref(), Some("part"));
 }
 
 #[tokio::test]

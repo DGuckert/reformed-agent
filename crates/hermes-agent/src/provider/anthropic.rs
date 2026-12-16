@@ -498,6 +498,21 @@ impl AnthropicProvider {
             || lower.contains("moonshot.cn")
     }
 
+    // The body merge can override the model. Scope signed thinking to the wire value.
+    fn request_model<'a>(
+        &'a self,
+        model: Option<&'a str>,
+        extra_body: Option<&'a Value>,
+    ) -> Result<&'a str, AgentError> {
+        let Some(value) = extra_body.and_then(|body| body.get("model")) else {
+            return Ok(model.unwrap_or(&self.model));
+        };
+        value
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| AgentError::LlmApi("model must be a non-empty string".into()))
+    }
+
     /// Resolve Anthropic Messages `max_tokens` to a strictly positive value.
     ///
     /// `Some(0)` is treated as invalid and falls back to the model ceiling,
@@ -806,7 +821,7 @@ impl LlmProvider for AnthropicProvider {
     ) -> Result<LlmResponse, AgentError> {
         self.check_rate_limit().await;
 
-        let effective_model = model.unwrap_or(&self.model);
+        let effective_model = self.request_model(model, extra_body)?;
         let api_key = self.effective_api_key();
         let (system_text, anthropic_messages) = Self::convert_messages_for_issuer(
             messages,
@@ -888,7 +903,13 @@ impl LlmProvider for AnthropicProvider {
         async_stream::stream! {
             provider.check_rate_limit().await;
 
-            let effective_model = model.as_deref().unwrap_or(&provider.model);
+            let effective_model = match provider.request_model(model.as_deref(), extra_body.as_ref()) {
+                Ok(model) => model,
+                Err(err) => {
+                    yield Err(err);
+                    return;
+                }
+            };
             let api_key = provider.effective_api_key();
             let (system_text, anthropic_messages) = AnthropicProvider::convert_messages_for_issuer(
                 &messages,

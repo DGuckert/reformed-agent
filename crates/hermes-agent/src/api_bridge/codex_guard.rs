@@ -58,34 +58,25 @@ pub(super) fn extract_incomplete_reason(response: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Returns `true` when an output item carries a non-terminal status.
-pub(super) fn item_status_is_incomplete(item: &Value) -> bool {
-    item.get("status").and_then(Value::as_str).is_some_and(|s| {
-        matches!(
-            s.trim().to_ascii_lowercase().as_str(),
-            "queued" | "in_progress" | "incomplete"
-        )
+fn completed_call(item: &Value) -> Option<hermes_core::ToolCall> {
+    if item.get("status").is_some_and(|s| s != "completed") {
+        return None;
+    }
+    let id = item.get("call_id")?.as_str()?;
+    let name = item.get("name")?.as_str()?;
+    let arguments = item.get("arguments")?.as_str()?;
+    if id.trim().is_empty() || name.trim().is_empty() {
+        return None;
+    }
+    serde_json::from_str::<Value>(arguments).ok()?.as_object()?;
+    Some(hermes_core::ToolCall {
+        id: id.into(),
+        function: hermes_core::FunctionCall {
+            name: name.into(),
+            arguments: arguments.into(),
+        },
+        extra_content: item.get("extra_content").filter(|v| !v.is_null()).cloned(),
     })
-}
-
-/// Returns `true` only when a `function_call` item is complete and its
-/// arguments (when present) parse as valid JSON.
-pub(super) fn function_call_item_is_complete(item: &Value) -> bool {
-    if item_status_is_incomplete(item) {
-        return false;
-    }
-    let has_name = item
-        .get("name")
-        .and_then(Value::as_str)
-        .is_some_and(|name| !name.trim().is_empty());
-    if !has_name {
-        return false;
-    }
-    match item.get("arguments") {
-        None => true,
-        Some(Value::String(raw)) => serde_json::from_str::<Value>(raw).is_ok(),
-        Some(_) => false,
-    }
 }
 
 /// Extracts human-readable reasoning summary text from a Responses `reasoning` item.
@@ -130,7 +121,10 @@ pub(super) fn parse_output_items(json: &Value) -> ParsedOutputItems {
                     out.reasoning_parts.push(summary);
                 }
             }
-            "function_call" => parse_function_call_item(item, &mut out),
+            "function_call" => match completed_call(item) {
+                Some(call) => out.tool_calls.push(call),
+                None => out.has_incomplete_tool = true,
+            },
             _ => {}
         }
     }
@@ -146,34 +140,6 @@ fn append_message_text(item: &Value, content_text: &mut String) {
             content_text.push_str(text);
         }
     }
-}
-
-fn parse_function_call_item(item: &Value, out: &mut ParsedOutputItems) {
-    if !function_call_item_is_complete(item) {
-        out.has_incomplete_tool = true;
-        return;
-    }
-    let id = item
-        .get("call_id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let name = item
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let arguments = item
-        .get("arguments")
-        .and_then(Value::as_str)
-        .unwrap_or("{}")
-        .to_string();
-    let extra_content = item.get("extra_content").filter(|v| !v.is_null()).cloned();
-    out.tool_calls.push(hermes_core::ToolCall {
-        id,
-        function: hermes_core::FunctionCall { name, arguments },
-        extra_content,
-    });
 }
 
 /// Returns `true` when a Responses `status` string represents a non-terminal or
@@ -193,6 +159,7 @@ struct BufferedCall {
     call_id: Option<String>,
     name: Option<String>,
     arguments: String,
+    status: Option<Value>,
 }
 
 /// Buffers streaming Responses API `function_call` fragments until
@@ -212,7 +179,7 @@ impl StreamToolCallBuffer {
                     .iter()
                     .position(|c| c.key.as_deref() == Some(k) || c.call_id.as_deref() == Some(k))
             })
-            .or_else(|| (lookup.is_none() && !self.calls.is_empty()).then_some(0));
+            .or_else(|| (lookup.is_none() && self.calls.len() == 1).then_some(0));
         let idx = match found {
             Some(i) => i,
             None => {
@@ -230,7 +197,7 @@ impl StreamToolCallBuffer {
         slot
     }
 
-    pub(super) fn push_output_item_added(&mut self, json: &Value) {
+    pub(super) fn push_output_item(&mut self, json: &Value) {
         let Some(item) = json
             .get("item")
             .filter(|i| i.get("type").and_then(Value::as_str) == Some("function_call"))
@@ -241,12 +208,19 @@ impl StreamToolCallBuffer {
             item.get("id").and_then(Value::as_str),
             item.get("call_id").and_then(Value::as_str),
         );
-        if let Some(name) = item.get("name").and_then(Value::as_str) {
-            slot.name = Some(name.to_string());
-        }
-        if let Some(args) = item.get("arguments").and_then(Value::as_str) {
-            slot.arguments.push_str(args);
-        }
+        // Both added and done contain snapshots. A done item supersedes
+        // earlier deltas, including its completion status.
+        slot.status = item.get("status").cloned();
+        slot.name = item.get("name").and_then(Value::as_str).map(str::to_owned);
+        slot.arguments = item["arguments"].as_str().unwrap_or_default().to_owned();
+    }
+
+    pub(super) fn finish_arguments(&mut self, json: &Value) {
+        let slot = self.slot_mut(
+            json.get("item_id").and_then(Value::as_str),
+            json.get("call_id").and_then(Value::as_str),
+        );
+        slot.arguments = json["arguments"].as_str().unwrap_or_default().to_owned();
     }
 
     pub(super) fn push_arguments_delta(&mut self, json: &Value) {
@@ -281,7 +255,22 @@ impl StreamToolCallBuffer {
                 return finalize_from_output(resp, raw_status);
             }
         }
-        finalize_from_buffered(buffered)
+        let output: Vec<_> = buffered
+            .into_iter()
+            .map(|call| {
+                let mut item = serde_json::json!({
+                    "type": "function_call",
+                    "call_id": call.call_id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                });
+                if let Some(status) = call.status {
+                    item["status"] = status;
+                }
+                item
+            })
+            .collect();
+        finalize_from_output(&serde_json::json!({"output": output}), None)
     }
 }
 
@@ -310,30 +299,4 @@ fn finalize_from_output(
         })
         .collect();
     (deltas, finish)
-}
-
-fn finalize_from_buffered(
-    buffered: Vec<BufferedCall>,
-) -> (Vec<hermes_core::ToolCallDelta>, String) {
-    let mut deltas = Vec::with_capacity(buffered.len());
-    for (index, call) in buffered.into_iter().enumerate() {
-        let synthetic = serde_json::json!({
-            "type": "function_call",
-            "call_id": call.call_id,
-            "name": call.name,
-            "arguments": call.arguments,
-        });
-        if !function_call_item_is_complete(&synthetic) {
-            return (Vec::new(), "incomplete".to_string());
-        }
-        deltas.push(hermes_core::ToolCallDelta {
-            index: u32::try_from(index).unwrap_or(u32::MAX),
-            id: call.call_id,
-            function: Some(hermes_core::FunctionCallDelta {
-                name: call.name,
-                arguments: Some(call.arguments),
-            }),
-        });
-    }
-    (deltas, "stop".to_string())
 }

@@ -287,6 +287,7 @@ impl App {
             stem,
             &self.session_info(),
             None,
+            self.session_cwd.as_deref(),
             &self.messages,
         )?;
         if name_override.is_none() && !self.messages.is_empty() {
@@ -372,10 +373,110 @@ pub fn is_non_interactive_snapshot_path(path: &Path) -> bool {
         .is_some_and(is_background_session_id)
 }
 
+/// Keep spaces in path components, including at the end of a directory name.
+pub fn snapshot_cwd(doc: &Value) -> Option<&str> {
+    recorded_cwd(doc.get("cwd").and_then(Value::as_str), doc.get("session_info"))
+}
+
+fn recorded_cwd<'a>(cwd: Option<&'a str>, info: Option<&'a Value>) -> Option<&'a str> {
+    [cwd, info.and_then(|v| v.get("cwd")).and_then(Value::as_str)]
+        .into_iter()
+        .flatten()
+        .find(|cwd| !cwd.trim().is_empty())
+}
+
+/// Metadata for selecting saved sessions without allocating their transcripts.
+pub struct SessionFileSummary {
+    pub session_id: Option<String>,
+    pub canonical: bool,
+    background: bool,
+    cwd: Option<String>,
+    nonempty: bool,
+}
+
+pub fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        #[serde(default)]
+        session_info: Value,
+        source: Option<String>,
+        platform: Option<String>,
+        cwd: Option<String>,
+        messages: Vec<serde::de::IgnoredAny>,
+    }
+
+    let header: Header = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let info = &header.session_info;
+    let session_id = info
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let canonical = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .zip(session_id)
+        .is_some_and(|(stem, id)| stem.trim().eq_ignore_ascii_case(id));
+    let background = session_id.is_some_and(is_background_session_id)
+        || [
+            header.source.as_deref(),
+            header.platform.as_deref(),
+            info.get("source").and_then(Value::as_str),
+            info.get("platform").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        .any(is_background_session_source);
+    Some(SessionFileSummary {
+        session_id: session_id.map(str::to_owned),
+        canonical,
+        background,
+        cwd: recorded_cwd(header.cwd.as_deref(), Some(info)).map(str::to_owned),
+        nonempty: !header.messages.is_empty(),
+    })
+}
+
+/// Return the index in newest-first order. A matching workspace takes precedence
+/// over legacy snapshots without a workspace. Never select a different one.
+pub fn latest_interactive_snapshot<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    workspace: Option<&Path>,
+    require_nonempty: bool,
+) -> Option<usize> {
+    let mut best = None;
+    for (index, path) in paths.into_iter().enumerate() {
+        if is_non_interactive_snapshot_path(path) {
+            continue;
+        }
+        let Some(summary) = session_file_summary(path) else {
+            continue;
+        };
+        if summary.background {
+            continue;
+        }
+        let legacy = match (workspace, summary.cwd.as_deref()) {
+            (Some(dir), Some(cwd)) if !snapshot_cwd_matches(cwd, dir) => continue,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let populated = summary.canonical && summary.nonempty;
+        if populated && !legacy {
+            return Some(index);
+        }
+        if require_nonempty && !populated {
+            continue;
+        }
+        let rank = (legacy, !summary.canonical, !populated);
+        if best.is_none_or(|(previous, _)| rank < previous) {
+            best = Some((rank, index));
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
 /// Returns whether a snapshot's recorded `cwd` refers to `workspace`.
 pub fn snapshot_cwd_matches(recorded: &str, workspace: &Path) -> bool {
-    let recorded = recorded.trim();
-    if recorded.is_empty() {
+    if recorded.trim().is_empty() {
         return false;
     }
     let rec_path = Path::new(recorded);
@@ -412,6 +513,7 @@ fn write_session_snapshot(
     stem: &str,
     session_info: &SessionInfo,
     source: Option<&str>,
+    session_cwd: Option<&str>,
     messages: &[hermes_core::Message],
 ) -> Result<PathBuf, AgentError> {
     let sessions_dir = state_root.join("sessions");
@@ -439,7 +541,9 @@ fn write_session_snapshot(
     if let Some(source) = source {
         payload["source"] = Value::from(source);
     }
-    if let Ok(cwd) = std::env::current_dir() {
+    if let Some(cwd) = session_cwd {
+        payload["cwd"] = Value::from(cwd);
+    } else if let Ok(cwd) = std::env::current_dir() {
         payload["cwd"] = Value::from(cwd.to_string_lossy().into_owned());
     }
     let json = serde_json::to_string_pretty(&payload)
@@ -487,6 +591,7 @@ pub fn save_oneshot_session(
         &session_id,
         &session_info,
         Some("oneshot"),
+        None,
         messages,
     )?;
     Ok(path.exists())

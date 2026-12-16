@@ -434,7 +434,7 @@ impl CodexProvider {
     /// Parse a Responses API response.
     fn parse_response(json: &Value) -> Result<LlmResponse, AgentError> {
         let mut items = codex_guard::parse_output_items(json);
-        let usage = json.get("usage").map(responses_usage);
+        let usage = json.get("usage").and_then(responses_usage);
         let model = json
             .get("model")
             .and_then(Value::as_str)
@@ -514,16 +514,6 @@ impl CodexProvider {
         effective_model: &str,
         saw_completed: bool,
     ) -> LlmResponse {
-        if let Some(parsed) =
-            completed_response.and_then(|response| Self::parse_response(&response).ok())
-        {
-            if parsed.message.content.is_some()
-                || parsed.message.tool_calls.is_some()
-                || parsed.finish_reason.as_deref().is_some_and(|r| r != "stop")
-            {
-                return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
-            }
-        }
         if let Some((response, mut parsed)) = incomplete_response
             .as_ref()
             .and_then(|response| Self::parse_response(response).ok().map(|p| (response, p)))
@@ -534,6 +524,11 @@ impl CodexProvider {
                 parsed.finish_reason =
                     Some(codex_guard::map_responses_status("incomplete", reason));
             }
+            return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
+        }
+        if let Some(parsed) =
+            completed_response.and_then(|response| Self::parse_response(&response).ok())
+        {
             return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
         }
         let finish_reason = if saw_completed { "stop" } else { "incomplete" };
@@ -580,7 +575,10 @@ impl CodexProvider {
                     saw_completed = true;
                     completed_response = json.get("response").cloned();
                 }
-                "response.incomplete" => incomplete_response = json.get("response").cloned(),
+                "response.incomplete" => {
+                    incomplete_response = Some(json["response"].clone());
+                    break;
+                }
                 "response.failed" => {
                     return Err(AgentError::LlmApi(format!("response failed: {json}")));
                 }
@@ -769,15 +767,17 @@ impl LlmProvider for CodexProvider {
                             });
                         }
                     }
-                    "response.output_item.added" => {
-                        tool_buffer.push_output_item_added(&json);
+                    "response.output_item.added" | "response.output_item.done" => {
+                        tool_buffer.push_output_item(&json);
                     }
                     "response.function_call_arguments.delta" => {
                         tool_buffer.push_arguments_delta(&json);
                     }
+                    "response.function_call_arguments.done" => {
+                        tool_buffer.finish_arguments(&json);
+                    }
                     "response.completed" => {
                         let resp_obj = json.get("response");
-                        let usage = resp_obj.and_then(|r| r.get("usage")).map(responses_usage);
                         let (validated_calls, finish_reason) =
                             tool_buffer.finalize_completed(resp_obj);
                         if !validated_calls.is_empty() {
@@ -791,11 +791,7 @@ impl LlmProvider for CodexProvider {
                                 usage: None,
                             });
                         }
-                        yield Ok(StreamChunk {
-                            delta: None,
-                            finish_reason: Some(finish_reason),
-                            usage,
-                        });
+                        yield Ok(responses_terminal(resp_obj, finish_reason));
                         return;
                     }
                     "response.incomplete" => {
@@ -803,12 +799,7 @@ impl LlmProvider for CodexProvider {
                         let reason = resp_obj
                             .and_then(codex_guard::extract_incomplete_reason);
                         let mapped = codex_guard::map_responses_status("incomplete", reason);
-                        let usage = resp_obj.and_then(|r| r.get("usage")).map(responses_usage);
-                        yield Ok(StreamChunk {
-                            delta: None,
-                            finish_reason: Some(mapped),
-                            usage,
-                        });
+                        yield Ok(responses_terminal(resp_obj, mapped));
                         return;
                     }
                     "response.failed" => {
@@ -828,24 +819,50 @@ impl LlmProvider for CodexProvider {
     }
 }
 
+fn responses_terminal(response: Option<&Value>, reason: String) -> StreamChunk {
+    let response = response.unwrap_or(&Value::Null);
+    let delta = response
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(|model| StreamDelta {
+            content: None,
+            tool_calls: None,
+            extra: Some(serde_json::json!({"response_model": model})),
+        });
+    StreamChunk {
+        delta,
+        finish_reason: Some(reason),
+        usage: response.get("usage").and_then(responses_usage),
+    }
+}
+
 /// Usage from a Responses API `usage` object. Its `input_tokens` includes the
 /// `input_tokens_details` counts read from and written to the prompt cache.
-fn responses_usage(u: &Value) -> UsageStats {
-    let count = |pointer: &str| u.pointer(pointer).and_then(Value::as_u64).unwrap_or(0);
+fn responses_usage(u: &Value) -> Option<UsageStats> {
+    let count = |pointer: &str| u.pointer(pointer).and_then(Value::as_u64);
     let input = count("/input_tokens");
     let output = count("/output_tokens");
+    if input.is_none() && output.is_none() {
+        return None;
+    }
+    let (input, output) = (input.unwrap_or(0), output.unwrap_or(0));
     let total_tokens = input.saturating_add(output);
-    let cache_read_tokens = count("/input_tokens_details/cached_tokens").min(input);
-    let cache_write_tokens =
-        count("/input_tokens_details/cache_write_tokens").min(input - cache_read_tokens);
-    UsageStats {
+    let cache_read_tokens = count("/input_tokens_details/cached_tokens")
+        .unwrap_or(0)
+        .min(input);
+    let cache_write_tokens = count("/input_tokens_details/cache_write_tokens")
+        .unwrap_or(0)
+        .min(input - cache_read_tokens);
+    Some(UsageStats {
         prompt_tokens: input,
         completion_tokens: output,
         total_tokens,
         estimated_cost: None,
         cache_read_tokens,
         cache_write_tokens,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1129,6 +1146,25 @@ mod tests {
     }
 
     #[test]
+    fn responses_usage_distinguishes_measured_zero_from_absent_counts() {
+        for (usage, expected) in [
+            (serde_json::json!(null), None),
+            (
+                serde_json::json!({"input_tokens": -1, "output_tokens": "0"}),
+                None,
+            ),
+            (serde_json::json!({"input_tokens": 0}), Some(0)),
+            (serde_json::json!({"output_tokens": 3}), Some(3)),
+        ] {
+            let response = CodexProvider::parse_response(&serde_json::json!({
+                "status":"incomplete", "usage":usage
+            }))
+            .unwrap();
+            assert_eq!(response.usage.map(|usage| usage.total_tokens), expected);
+        }
+    }
+
+    #[test]
     fn responses_usage_counts_cached_prompt_tokens() {
         let json = serde_json::json!({
             "output": [],
@@ -1152,7 +1188,8 @@ mod tests {
         let clamped = |details: Value| {
             let usage = responses_usage(&serde_json::json!({
                 "input_tokens": 10, "output_tokens": 1, "input_tokens_details": details
-            }));
+            }))
+            .unwrap();
             (usage.cache_read_tokens, usage.cache_write_tokens)
         };
         assert_eq!(clamped(serde_json::json!({"cached_tokens": 99})), (10, 0));

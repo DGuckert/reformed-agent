@@ -120,6 +120,7 @@ impl App {
             messages: Vec::new(),
             ui_messages: Vec::new(),
             session_id,
+            session_cwd: None,
             running: true,
             current_model,
             last_usage: None,

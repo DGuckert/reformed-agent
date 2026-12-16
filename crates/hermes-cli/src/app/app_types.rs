@@ -244,6 +244,9 @@ pub struct App {
     /// Unique identifier for the current session.
     pub session_id: String,
 
+    /// Original workspace of a resumed session, even when opened elsewhere by ID.
+    session_cwd: Option<String>,
+
     /// Whether the application loop is still running.
     pub running: bool,
 
@@ -354,6 +357,7 @@ impl Clone for App {
             messages: self.messages.clone(),
             ui_messages: self.ui_messages.clone(),
             session_id: self.session_id.clone(),
+            session_cwd: self.session_cwd.clone(),
             running: self.running,
             current_model: self.current_model.clone(),
             last_usage: self.last_usage.clone(),

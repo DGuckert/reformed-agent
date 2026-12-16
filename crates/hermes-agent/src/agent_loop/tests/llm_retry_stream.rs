@@ -2350,6 +2350,56 @@
     }
 
     #[tokio::test]
+    async fn streamed_responses_report_the_serving_model_and_only_measured_usage() {
+        use crate::api_bridge::CodexProvider;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for (status, model, usage, expected) in [
+            (
+                "incomplete",
+                "served",
+                json!({"input_tokens": 7, "output_tokens": 2}),
+                Some(9),
+            ),
+            ("incomplete", "served", json!(null), None),
+            ("completed", "served", json!({"output_tokens": 0}), Some(0)),
+            ("completed", "  ", json!({}), None),
+        ] {
+            let server = MockServer::start().await;
+            let data = json!({"response": {"status": status, "model": model, "usage": usage}});
+            let body = format!(
+                    "event: response.output_text.delta\ndata: {{\"delta\":\"visible\"}}\n\nevent: response.{status}\ndata: {data}\n\n"
+                );
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let provider = CodexProvider::openai_pro("fixture", "dynamic").with_base_url(server.uri());
+            let config = AgentConfig {
+                model: "dynamic".into(),
+                ..AgentConfig::default()
+            };
+            let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), Arc::new(provider));
+            let mut ctx = ContextManager::default_budget();
+            ctx.add_message(Message::user("test"));
+            let out = agent
+                .collect_stream_llm_response(&ctx, &[], None, "dynamic", None, &|_| {})
+                .await
+                .unwrap();
+            let StreamCollectOutcome::Complete(reply) = out else {
+                panic!("expected a visible reply");
+            };
+            assert_eq!(reply.message.content.as_deref(), Some("visible"));
+            assert_eq!(
+                reply.model,
+                if model == "served" { model } else { "dynamic" }
+            );
+            assert_eq!(reply.usage.map(|usage| usage.total_tokens), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn a_stream_that_falls_back_from_its_route_is_labelled_with_the_model_streamed() {
         let provider = Arc::new(StreamRetryProvider::new(StreamRetryScenario::SlowStream));
         let cfg = AgentConfig {

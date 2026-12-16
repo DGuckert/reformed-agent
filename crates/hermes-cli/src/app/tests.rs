@@ -136,6 +136,7 @@ mod tests {
             messages: Vec::new(),
             ui_messages: Vec::new(),
             session_id,
+            session_cwd: None,
             running: true,
             current_model: "dynamic".to_string(),
             last_usage: None,
