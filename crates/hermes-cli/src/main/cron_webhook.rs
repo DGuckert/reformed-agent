@@ -1127,7 +1127,7 @@ fn resolve_cli_cron_owner(
     Ok(owner)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "cron_webhook_coverage_gen.rs"]
 mod coverage_gen;
 #[cfg(test)]

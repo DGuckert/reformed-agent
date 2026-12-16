@@ -46,6 +46,48 @@ pub(super) fn crash_with_a_prompt_waiting(home: &Path) -> String {
     session
 }
 
+#[test]
+fn a_restart_recovers_the_receipt_and_pending_turn_from_a_large_chat() {
+    let home = tempfile::tempdir().unwrap();
+    let id = crash_with_a_prompt_waiting(home.path());
+    SessionPersistence::new(home.path())
+        .persist_session(
+            &id,
+            &[
+                Message::user("\"".repeat(crate::MAX_MESSAGE_BYTES / 2)),
+                Message::assistant("latest stored reply"),
+            ],
+            None,
+            Some("desktop"),
+            None,
+            None,
+        )
+        .unwrap();
+    let (_model, api) = silent_model();
+    runtime().block_on(async {
+        let restarted = gateway(home.path(), &api);
+        let (conn, _events) = canonical(2);
+        let snapshot = restarted
+            .call(
+                &conn,
+                "session.resume",
+                json!({"session_id": id, "submission_id": "s-2"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot["message_count"], 2);
+        assert_eq!(snapshot["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["messages"][0]["content"], "latest stored reply");
+        assert_eq!(snapshot["submission"]["input_id"], "s-2");
+        assert!(snapshot["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["input_id"] == "s-2"));
+        assert!(crate::json_len(&snapshot) < crate::MAX_MESSAGE_BYTES);
+    });
+}
+
 /// A model that sends back the model each request names, then refuses the request.
 fn recording_model() -> (std::sync::mpsc::Receiver<String>, String) {
     use std::io::{BufRead, Read, Write};

@@ -102,7 +102,17 @@ fn interrupts(log: &Log) -> Vec<String> {
         .collect()
 }
 
-const INTERRUPT: &str = r#"session.interrupt {"session_id":"s-stop"}"#;
+fn expected_interrupt(log: &Log) -> String {
+    let lines = log.lines();
+    let submitted = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("prompt.submit "))
+        .unwrap();
+    let prompt: Value = serde_json::from_str(submitted).unwrap();
+    let id = prompt["submission_id"].as_str().unwrap();
+    let target = json!({"session_id": "s-stop", "submission_id": id});
+    format!("session.interrupt {target}")
+}
 
 #[test]
 fn the_bridge_sends_one_interrupt_for_its_streaming_turn_and_none_after_it_ends() {
@@ -148,7 +158,7 @@ fn the_bridge_sends_one_interrupt_for_its_streaming_turn_and_none_after_it_ends(
         let chat = bridge.chat_snapshot();
         chat.submit == SubmitState::Idle && chat.transcript.iter().any(|m| m.content == "Done")
     });
-    assert_eq!(interrupts(&fake.log), [INTERRUPT]);
+    assert_eq!(interrupts(&fake.log), [expected_interrupt(&fake.log)]);
 }
 
 #[test]
@@ -177,7 +187,7 @@ fn a_turn_that_ends_before_its_interrupts_answer_settles_once_and_the_next_turn_
     assert_eq!(chat.last_error, None);
     let stopped = |m: &&ChatMessage| m.role == Role::System && m.content == "Stopped";
     assert_eq!(chat.transcript.iter().filter(stopped).count(), 1);
-    assert_eq!(interrupts(&fake.log), [INTERRUPT]);
+    assert_eq!(interrupts(&fake.log), [expected_interrupt(&fake.log)]);
 }
 
 fn step_until(
@@ -237,5 +247,8 @@ fn a_refused_stop_leaves_the_reply_running_and_offers_stop_again() {
     assert_eq!(chat.last_error, None);
     window.get_by_label("Assistant: Partial");
     assert!(window.query_by_label(refused).is_none());
-    assert_eq!(interrupts(&fake.log), [INTERRUPT, INTERRUPT]);
+    assert_eq!(
+        interrupts(&fake.log),
+        vec![expected_interrupt(&fake.log); 2]
+    );
 }

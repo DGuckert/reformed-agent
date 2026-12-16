@@ -59,8 +59,8 @@ async fn an_unreadable_history_is_not_an_empty_or_unknown_turn() {
     assert!(rows(home.path()).is_empty());
 }
 
-fn record_unsaved(chat: &Chat, id: &str) {
-    let prompt = Queued {
+fn queued_prompt(chat: &Chat) -> Queued {
+    Queued {
         owner: 1,
         allow_workspace_instructions: false,
         text: "question".into(),
@@ -73,7 +73,11 @@ fn record_unsaved(chat: &Chat, id: &str) {
             "question".into(),
         ))),
         turn_config: Box::default(),
-    };
+    }
+}
+
+fn record_unsaved(chat: &Chat, id: &str) {
+    let prompt = queued_prompt(chat);
     let store = chat.admissions.get().unwrap();
     store
         .insert(id, &prompt, 1, Some(1), &prompt.turn_config)
@@ -114,4 +118,37 @@ async fn a_retained_reply_obeys_the_snapshot_input_and_omit_flag() {
     assert_eq!(restored["submission"]["unsaved_reply"], "retained");
     assert_eq!(restored["messages"], json!([]));
     assert_eq!(rows(home.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn a_running_resume_includes_streamed_text_only_when_messages_are_not_omitted() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = gateway(home.path(), CLOSED);
+    let (conn, _events) = canonical(1);
+    let id = create(&chat, &conn).await;
+    let session = chat.lock_sessions()[&id].clone();
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let prompt = queued_prompt(&chat);
+    assert!(session
+        .admit(
+            || slots.clone().try_acquire_owned().ok(),
+            prompt,
+            |_, _, _| Ok(()),
+        )
+        .is_ok());
+    session.publish(
+        json!({"type": "message.delta", "payload": {"text": "partial"}}),
+        None,
+    );
+    let resume = |omit| {
+        chat.call(
+            &conn,
+            "session.resume",
+            json!({"session_id": id, "submission_id": "ours", "omit_messages": omit}),
+        )
+    };
+    let omitted = resume(true).await.unwrap();
+    assert!(omitted["pending"][0].get("streamed_text").is_none());
+    let included = resume(false).await.unwrap();
+    assert_eq!(included["pending"][0]["streamed_text"], "partial");
 }

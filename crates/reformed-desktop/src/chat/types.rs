@@ -165,6 +165,7 @@ pub enum ChatEffect {
         run: u64,
         session_id: String,
         op_id: String,
+        request_id: String,
     },
 }
 

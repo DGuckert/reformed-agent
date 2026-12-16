@@ -309,10 +309,12 @@ fn a_match_before_the_visible_history_does_not_submit_another_prompt() {
         assert!(!rows.iter().any(|m| m.content.contains("wörld!")));
         assert!(h.query_by_label(passage).is_none());
         h.state_mut().state_mut().composer = "Keep this draft".into();
+        // Let the transcript scroll and composer layout settle before hit testing.
+        h.run();
         click(&mut h, "Show match");
-        until(&mut h, "saved passage", |h| {
-            h.query_by_label(passage).is_some()
-        });
+        until(&mut h, query, |h| h.query_by_label(passage).is_some());
+        h.run();
+        h.get_by_label("Hide match");
         if author.is_empty() {
             assert!(h.query_by_label("Hello wörld!").is_none());
         } else {

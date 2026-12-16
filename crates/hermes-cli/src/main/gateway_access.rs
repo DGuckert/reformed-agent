@@ -1359,7 +1359,7 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "gateway_access_coverage_gen.rs"]
 mod coverage_gen_main_gateway_access;
 

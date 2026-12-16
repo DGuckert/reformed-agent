@@ -6,6 +6,7 @@
 //! - Per-tool result size limits and global default
 //! - Dispatch with error catching that always returns JSON
 
+use hermes_core::sync::MutexExt;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -209,19 +210,19 @@ impl ToolRegistry {
 
     /// Override active tool policy engine (used by tests/runtime tuning).
     pub fn set_policy(&self, policy: ToolPolicyEngine) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_or_recover();
         inner.policy = policy;
     }
 
     /// Override active `BeforeToolCall` circuit breaker.
     pub fn set_circuit_breaker(&self, circuit_breaker: CircuitBreaker) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_or_recover();
         inner.circuit_breaker = circuit_breaker;
     }
 
     /// Return a handle to the active `BeforeToolCall` circuit breaker.
     pub fn circuit_breaker(&self) -> CircuitBreaker {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         inner.circuit_breaker.clone()
     }
 
@@ -237,32 +238,32 @@ impl ToolRegistry {
 
     /// Snapshot current policy counters.
     pub fn policy_counters(&self) -> ToolPolicyCounters {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         inner.policy_counters.clone()
     }
 
     /// Preview the current policy decision for a tool call without executing it.
     pub fn evaluate_policy_preview(&self, name: &str, params: &Value) -> ToolPolicyDecision {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         inner.policy.evaluate(name, params)
     }
 
     /// Enable or disable session-wide raw pass-through mode.
     pub fn set_raw_mode(&self, enabled: bool) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_or_recover();
         inner.rtk_raw_mode = enabled;
         inner.rtk_raw_once = false;
     }
 
     /// Enable one-shot raw pass-through for the next tool dispatch.
     pub fn set_raw_mode_once(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_or_recover();
         inner.rtk_raw_once = true;
     }
 
     /// Current raw-mode state.
     pub fn raw_mode_state(&self) -> RawModeState {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         RawModeState {
             enabled: inner.rtk_raw_mode,
             once_pending: inner.rtk_raw_once,
@@ -271,7 +272,7 @@ impl ToolRegistry {
 
     /// RTK dual-log directory.
     pub fn rtk_log_dir(&self) -> PathBuf {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         inner.rtk_filter.log_dir().to_path_buf()
     }
 
@@ -295,7 +296,7 @@ impl ToolRegistry {
         max_result_size_chars: Option<usize>,
     ) {
         let name = name.into();
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_or_recover();
         if inner.tools.contains_key(&name) {
             warn!("Tool '{}' already registered; overwriting", name);
         }
@@ -319,14 +320,14 @@ impl ToolRegistry {
     /// Let `handler`'s dispatch pass its result through: no raw-mode use,
     /// rewriting or filtering. Only the MCP gateway uses this.
     pub(crate) fn set_passthrough_handler(&self, handler: &Arc<dyn ToolHandler>) {
-        self.inner.lock().unwrap().passthrough_handler = Some(Arc::downgrade(handler));
+        self.inner.lock_or_recover().passthrough_handler = Some(Arc::downgrade(handler));
     }
 
     /// Deregister a tool by name.
     ///
     /// Returns `true` if the tool was present and removed.
     pub fn deregister(&self, name: &str) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_or_recover();
         let Some(removed) = inner.tools.remove(name) else {
             return false;
         };
@@ -348,7 +349,7 @@ impl ToolRegistry {
     ///
     /// This is used to build the tool list sent to the LLM.
     pub fn get_definitions(&self) -> Vec<ToolSchema> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         inner
             .tools
             .values()
@@ -381,6 +382,7 @@ impl ToolRegistry {
         params: Value,
         overrides: &ToolOverrides,
     ) -> ToolExecutionOutcome {
+        let name = hermes_core::tool_schema::canonical_tool_name(name);
         let (
             handler,
             max_chars,
@@ -391,7 +393,7 @@ impl ToolRegistry {
             rtk_filter,
             circuit_breaker,
         ) = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_or_recover();
             let decision = evaluate_dispatch_policy(&inner.policy, name, &params);
             let passthrough = passes_through(&inner, name);
             let raw_bypassed = passthrough || inner.rtk_raw_mode || inner.rtk_raw_once;
@@ -505,6 +507,7 @@ impl ToolRegistry {
 
     /// Typed-outcome variant of [`Self::dispatch_async`].
     pub async fn dispatch_async_outcome(&self, name: &str, params: Value) -> ToolExecutionOutcome {
+        let name = hermes_core::tool_schema::canonical_tool_name(name);
         let (
             handler,
             max_chars,
@@ -515,7 +518,7 @@ impl ToolRegistry {
             rtk_filter,
             circuit_breaker,
         ) = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_or_recover();
             let passthrough = passes_through(&inner, name);
             let raw_bypassed = passthrough || inner.rtk_raw_mode || inner.rtk_raw_once;
             if inner.rtk_raw_once && !passthrough {
@@ -617,7 +620,7 @@ impl ToolRegistry {
     /// Note: This returns a cloned `Arc<ToolEntry>` because we cannot return
     /// a reference to data behind a Mutex lock. Returns `None` if not found.
     pub fn get_tool(&self, name: &str) -> Option<ToolEntryInfo> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         inner.tools.get(name).map(|e| ToolEntryInfo {
             name: e.name.clone(),
             toolset: e.toolset.clone(),
@@ -631,7 +634,7 @@ impl ToolRegistry {
 
     /// List all registered tool entries.
     pub fn list_tools(&self) -> Vec<ToolEntryInfo> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         inner
             .tools
             .values()
@@ -649,7 +652,7 @@ impl ToolRegistry {
 
     /// List distinct toolset names.
     pub fn list_toolsets(&self) -> Vec<String> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         let mut sets: Vec<String> = inner.tools.values().map(|e| e.toolset.clone()).collect();
         // 'all' and '*' mean every toolset in selection, so an MCP server with
         // either name is listed only by its canonical 'mcp-<name>' toolset.
@@ -673,19 +676,19 @@ impl ToolRegistry {
         if alias.is_empty() || target.is_empty() {
             return;
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock_or_recover();
         inner.toolset_aliases.insert(alias, target);
     }
 
     /// Return the canonical target for a registered toolset alias.
     pub fn get_toolset_alias_target(&self, alias: &str) -> Option<String> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         inner.toolset_aliases.get(alias).cloned()
     }
 
     /// Check whether the registry owns this live toolset or alias.
     pub fn has_toolset(&self, toolset: &str) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         let resolved = resolve_toolset_alias_locked(&inner, toolset);
         inner.tools.values().any(|entry| entry.toolset == resolved)
             || inner.toolset_aliases.contains_key(toolset)
@@ -693,7 +696,7 @@ impl ToolRegistry {
 
     /// Return tool names belonging to a live registry-owned toolset or alias.
     pub fn tool_names_for_toolset(&self, toolset: &str, available_only: bool) -> Vec<String> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         let resolved = resolve_toolset_alias_locked(&inner, toolset);
         let mut names: Vec<String> = inner
             .tools
@@ -708,7 +711,7 @@ impl ToolRegistry {
 
     /// Check whether a tool is available (exists and check_fn passes).
     pub fn is_available(&self, name: &str) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock_or_recover();
         match inner.tools.get(name) {
             Some(e) => (e.check_fn)(),
             None => false,
@@ -750,7 +753,7 @@ impl ToolRegistry {
 
     fn record_policy_decision(&self, decision: &ToolPolicyDecision) {
         let counters_snapshot = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock_or_recover();
             if decision.allow {
                 inner.policy_counters.allow = inner.policy_counters.allow.saturating_add(1);
             } else {
@@ -1169,6 +1172,50 @@ mod tests {
         assert_eq!(parsed["policy"]["tool"], "echo");
         assert_eq!(parsed["policy"]["decision"], "deny");
         assert_eq!(parsed["policy"]["mode"], "enforce");
+    }
+
+    fn register_echo_as(registry: &ToolRegistry, name: &str) {
+        registry.register(
+            name,
+            "test",
+            EchoHandler.schema(),
+            Arc::new(EchoHandler),
+            Arc::new(|| true),
+            vec![],
+            false,
+            "Echo",
+            "🔊",
+            None,
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn v1_tool_names_dispatch_to_the_registered_tool_under_its_policy() {
+        let registry = ToolRegistry::new();
+        for name in ["process", "todo", "cronjob"] {
+            register_echo_as(&registry, name);
+        }
+        for alias in ["process_manage", "todo_list", "cronjob_manage"] {
+            let sync: Value = serde_json::from_str(&registry.dispatch(alias, json!({"k": alias})))
+                .expect("json output");
+            assert_eq!(sync["k"], alias);
+            let asynchronous: Value =
+                serde_json::from_str(&registry.dispatch_async(alias, json!({"k": alias})).await)
+                    .expect("json output");
+            assert_eq!(asynchronous["k"], alias);
+        }
+
+        // A rule written for the registered name holds for its v1.0 name.
+        registry
+            .set_policy(ToolPolicyEngine::new(ToolPolicyMode::Enforce).with_denylist(&["process"]));
+        for result in [
+            registry.dispatch("process_manage", json!({})),
+            registry.dispatch_async("process_manage", json!({})).await,
+        ] {
+            let parsed: Value = serde_json::from_str(&result).expect("json output");
+            assert_eq!(parsed["policy"]["tool"], "process");
+            assert_eq!(parsed["policy"]["decision"], "deny");
+        }
     }
 
     #[test]

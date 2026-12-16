@@ -203,6 +203,9 @@ mod tests {
             .open_chat(&SessionLifecycle::Disconnected, 0, &target)
             .is_err());
         assert!(state.open_chat(&source, 1, &target).is_err());
+        state.defaults.updating = true;
+        assert!(state.open_chat(&source, 0, &target).is_err());
+        state.defaults.updating = false;
         state.set_composer("keep");
         state.submit().unwrap();
         let submitting = state.snapshot();
