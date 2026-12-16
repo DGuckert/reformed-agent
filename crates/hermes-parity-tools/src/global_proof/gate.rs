@@ -294,6 +294,6 @@ pub(super) fn apply_ci_rules(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "gate_coverage_gen.rs"]
 mod coverage_gen;

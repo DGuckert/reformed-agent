@@ -1009,6 +1009,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "wecom_callback_coverage_gen.rs"]
 mod coverage_gen_platforms_wecom_callback;

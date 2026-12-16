@@ -812,6 +812,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "coverage_audit_coverage_gen.rs"]
 mod coverage_gen;

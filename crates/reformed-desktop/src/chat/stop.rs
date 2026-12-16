@@ -21,37 +21,34 @@ impl ChatState {
         else {
             return None;
         };
-        let effect = ChatEffect::StopTurn {
-            run: *run,
-            session_id: session_id.clone(),
-            op_id: op_id.clone(),
-        };
-        self.stopping = Some(op_id.clone());
+        let (run, session_id, op_id) = (*run, session_id.clone(), op_id.clone());
+        let request_id = self.alloc_id("stop");
+        self.stopping = Some(request_id.clone());
         self.last_error = None;
-        Some(effect)
+        Some(ChatEffect::StopTurn {
+            run,
+            session_id,
+            op_id,
+            request_id,
+        })
     }
 
-    /// Applies the gateway's answer to the stop for turn `op_id`. An accepted stop waits for
-    /// the turn's completion; a refused or failed one leaves the turn running and can be sent
-    /// again.
-    pub fn on_stop_result(&mut self, run: u64, op_id: &str, result: Result<(), String>) {
-        if run == 0 || run != self.active_run || self.stopping.as_deref() != Some(op_id) {
+    /// An accepted Stop waits for the turn's completion. A refusal allows a retry.
+    pub fn on_stop_result(&mut self, run: u64, request_id: &str, result: Result<(), String>) {
+        if run == 0 || run != self.active_run || self.stopping.as_deref() != Some(request_id) {
             return;
         }
         let Err(reason) = result else {
             return;
         };
         self.stopping = None;
-        let streaming = matches!(&self.submit, SubmitState::Streaming { op_id: current, .. }
-            if current == op_id);
-        if streaming {
+        if matches!(self.submit, SubmitState::Streaming { .. }) {
             let reason = reason.lines().next().unwrap_or_default();
             self.last_error = Some(format!("Could not stop the reply. {reason}"));
         }
     }
 
     pub(super) fn stop_pending(&self) -> bool {
-        matches!(&self.submit, SubmitState::Streaming { op_id, .. }
-            if self.stopping.as_deref() == Some(op_id.as_str()))
+        self.stopping.is_some() && matches!(self.submit, SubmitState::Streaming { .. })
     }
 }

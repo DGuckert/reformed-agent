@@ -546,6 +546,6 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     },
 ];
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "prompt_parts_coverage_gen.rs"]
 mod coverage_gen;

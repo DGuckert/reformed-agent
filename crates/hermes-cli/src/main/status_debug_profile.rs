@@ -1133,7 +1133,7 @@ where
     Ok(Some(display_path))
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, any(coverage, feature = "coverage-gen")))]
 async fn delete_profile_locked_with<F, Fut, G>(
     profiles_dir: &Path,
     requested: &str,
@@ -1170,7 +1170,7 @@ async fn confirm_profile_delete(prompt: String, yes: bool) -> Result<bool, Agent
     }
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, any(coverage, feature = "coverage-gen")))]
 async fn delete_profile_file_with<F, Fut>(
     profiles_dir: &Path,
     requested: &str,
@@ -1184,7 +1184,7 @@ where
     delete_profile_locked_with(profiles_dir, requested, resolved, confirm, |_| Ok(())).await
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, any(coverage, feature = "coverage-gen")))]
 async fn delete_profile_file(
     profiles_dir: &Path,
     requested: &str,
@@ -1915,6 +1915,6 @@ async fn run_profile(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "status_debug_profile_coverage_gen.rs"]
 mod coverage_gen_main_status_debug_profile;

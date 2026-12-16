@@ -469,3 +469,46 @@ async fn assignments_check_scope_and_refuse_conflicting_or_invalid_moves() {
         Some("Draft")
     );
 }
+
+#[test]
+fn catalogue_error_and_limit_constants_match_contract() {
+    assert_eq!(
+        invalid(),
+        (INVALID_PARAMS, "Invalid saved chat request.".into())
+    );
+    assert_eq!(
+        failed("io"),
+        (5000, "Could not access the saved chat list.".into())
+    );
+    assert!(cursor_timestamp_within_limit(&"0".repeat(100)));
+    assert!(!cursor_timestamp_within_limit(&"0".repeat(101)));
+    assert_eq!(SEARCH_BYTES, 16_777_216);
+}
+
+#[tokio::test]
+async fn catalogue_list_accepts_128_char_query_and_rejects_after_project_with_nonzero_offset() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    save(&store, "one", "hello");
+    let chat = gateway(home.path());
+    let conn = client(|_| {});
+    let exact_128 = "a".repeat(128);
+    let ok = catalogue(&chat, &conn, json!({"query": exact_128}), 0).await;
+    assert!(ok["sessions"].is_array());
+    let err = chat
+        .call(
+            &conn,
+            "session.list",
+            json!({
+                "limit": 10,
+                "offset": 1,
+                "catalogue": {
+                    "after_project": "Work",
+                    "before": ["2026-01-01T00:00:00Z", "one"]
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err, invalid());
+}
