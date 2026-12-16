@@ -231,7 +231,15 @@ fn estimate_usage_cost_usd(usage: &UsageStats, model: &str, config: &AgentConfig
     );
     let listed = match anthropic {
         Some(_) => None,
-        None => listed_pricing(model, config.provider.as_deref()),
+        None => {
+            // Bare serving models inherit the requested vendor, including
+            // provider:vendor/model routes. Keep a qualified reply intact.
+            let provider = config.provider.as_deref().or_else(|| {
+                config.model.rsplit([':', '/']).nth(1)
+                    .filter(|_| !model.contains([':', '/']))
+            });
+            listed_pricing(model, provider)
+        }
     };
     let base_input = anthropic.as_ref().and_then(|entry| entry.input_cost_per_million);
     let base_output = anthropic.as_ref().and_then(|entry| entry.output_cost_per_million);
@@ -313,6 +321,30 @@ mod non_anthropic_cache_pricing_tests {
         };
         let cost = estimate_usage_cost_usd(&usage, "openai:gpt-4o", &AgentConfig::default());
         assert!((cost.unwrap() - 0.1475).abs() < 1e-9, "{cost:?}");
+    }
+
+    #[test]
+    fn bare_serving_model_retains_the_requested_provider_for_pricing() {
+        let usage = UsageStats {
+            prompt_tokens: 1_000_000,
+            ..UsageStats::default()
+        };
+        for requested in [
+            "openai:gpt-4.1-nano",
+            "openai/gpt-4.1-nano",
+            "openrouter:openai/gpt-4.1-nano",
+        ] {
+            let config = AgentConfig {
+                provider: None,
+                model: requested.into(),
+                ..AgentConfig::default()
+            };
+            let cost = |model| estimate_usage_cost_usd(&usage, model, &config);
+            assert_eq!(cost("gpt-4.1-nano"), Some(0.1), "{requested}");
+            assert_eq!(cost("gpt-4.1"), Some(2.0));
+            assert_eq!(cost("google:gemini-2.5-pro"), Some(1.25));
+            assert_eq!(cost("custom:gpt-4.1-nano"), Some(2.5));
+        }
     }
 
     #[test]

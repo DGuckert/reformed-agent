@@ -764,17 +764,16 @@ fn load_session_from_path(
 
     let session_info = data.get("session_info");
     if resume_mode {
-        if let Some(restored_id) = session_info
+        let restored_id = session_info
             .and_then(|s| s.get("session_id"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            app.resume_session_in(
-                crate::app::resumed_session_id(restored_id),
-                crate::app::snapshot_cwd(&data).map(str::to_owned),
-            );
-        }
+            .unwrap_or(session_name);
+        app.resume_session_in(
+            crate::app::resumed_session_id(restored_id),
+            crate::app::snapshot_cwd(&data).map(str::to_owned),
+        );
     }
 
     let mut model_note = String::new();

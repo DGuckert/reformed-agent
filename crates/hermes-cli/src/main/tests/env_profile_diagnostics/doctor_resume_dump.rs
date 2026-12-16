@@ -422,6 +422,34 @@ fn load_resume_payload_follows_compression_tip_snapshot() {
         Some("post-compression reply")
     );
 
+    // Select the parent first, then follow its valid continuation.
+    std::fs::File::options()
+        .write(true)
+        .open(&payload.source_path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+    let automatic = load_resume_payload(&cli, Some("latest")).unwrap();
+    assert_eq!(automatic.session_id, "cont");
+
+    for metadata in [
+        serde_json::json!({"cwd": tmp.path()}),
+        serde_json::json!({"source": "cron"}),
+        serde_json::json!({"messages": []}),
+        serde_json::json!({"session_info": {"platform": "kanban", "session_id": "cont"}}),
+    ] {
+        let mut tip = serde_json::json!({
+            "session_info": {"session_id": "cont"},
+            "messages": [{"role": "user", "content": "post-compression reply"}],
+        });
+        tip.as_object_mut().unwrap().extend(metadata.as_object().unwrap().clone());
+        std::fs::write(&payload.source_path, tip.to_string()).unwrap();
+        let automatic = load_resume_payload(&cli, Some("latest")).unwrap();
+        assert_eq!(automatic.session_id, "root", "{metadata}");
+        let explicit = load_resume_payload(&cli, Some("root")).unwrap();
+        assert_eq!(explicit.session_id, "cont");
+    }
+
     std::fs::rename(&payload.source_path, sessions_dir.join("cont.json.backup"))
         .expect("move the continuation snapshot aside");
     let fallback = load_resume_payload(&cli, Some("root")).expect("load original snapshot");

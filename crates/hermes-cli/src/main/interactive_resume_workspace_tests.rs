@@ -35,6 +35,36 @@ fn write_snapshot(
 }
 
 #[test]
+fn resume_latest_prefers_usable_history_over_an_empty_startup_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let messages = r#"[{"role":"user","content":"hello"}]"#;
+    write_snapshot(dir, "startup", "startup", None, Some(dir), "[]", 1);
+    write_snapshot(dir, "legacy", "legacy", None, None, messages, 30);
+    let selected = || {
+        resolve_resume_session_file_in(dir, None, Some(dir))
+            .unwrap()
+            .0
+    };
+    assert_eq!(selected(), "legacy");
+    write_snapshot(dir, "current", "current", None, Some(dir), messages, 60);
+    assert_eq!(selected(), "current");
+}
+
+#[test]
+fn resume_latest_keeps_interactive_aliases_and_skips_background_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let messages = r#"[{"role":"user","content":"hello"}]"#;
+    write_snapshot(dir, "cron-untagged", "", None, None, messages, 1);
+    write_snapshot(dir, "cron-task", "id", Some("cron"), None, messages, 2);
+    write_snapshot(dir, "alias", "delegate-job", None, None, messages, 3);
+    write_snapshot(dir, "cron-notes", "interactive", None, None, messages, 4);
+    let (id, _) = resolve_resume_session_file_in(dir, None, Some(dir)).unwrap();
+    assert_eq!(id, "cron-notes");
+}
+
+#[test]
 fn resume_latest_skips_cron_delegated_kanban_and_background_sources() {
     let tmp = tempfile::tempdir().unwrap();
     let sessions = tmp.path().join("sessions");

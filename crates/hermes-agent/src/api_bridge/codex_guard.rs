@@ -123,12 +123,21 @@ pub(super) fn parse_output_items(json: &Value) -> ParsedOutputItems {
     let Some(output) = json.get("output").and_then(Value::as_array) else {
         return out;
     };
-    let mut ids = std::collections::HashSet::new();
+    let mut call_ids = std::collections::HashSet::new();
+    let mut item_ids = std::collections::HashSet::new();
     for item in output {
         match item.get("type").and_then(Value::as_str).unwrap_or("") {
             "message" => append_message_text(item, &mut out.content_text),
             "function_call" => match completed_call(item) {
-                Some(call) if ids.insert(&item["call_id"]) => out.tool_calls.push(call),
+                Some(call)
+                    if call_ids.insert(&item["call_id"])
+                        && item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_none_or(|id| item_ids.insert(id)) =>
+                {
+                    out.tool_calls.push(call);
+                }
                 _ => out.has_incomplete_tool = true,
             },
             _ => {}
@@ -161,6 +170,7 @@ pub(super) fn response_status_is_cut_off(status: Option<&str>) -> bool {
 
 #[derive(Default)]
 struct BufferedCall {
+    output_index: Option<u64>,
     key: Option<String>,
     call_id: Option<String>,
     name: Option<String>,
@@ -174,18 +184,29 @@ struct BufferedCall {
 #[derive(Default)]
 pub(super) struct StreamToolCallBuffer {
     calls: Vec<BufferedCall>,
+    identity_conflict: bool,
 }
 
 impl StreamToolCallBuffer {
-    fn slot_mut(&mut self, key: Option<&str>, call_id: Option<&str>) -> &mut BufferedCall {
-        let lookup = key.or(call_id);
-        let found = lookup
-            .and_then(|k| {
-                self.calls
-                    .iter()
-                    .position(|c| c.key.as_deref() == Some(k) || c.call_id.as_deref() == Some(k))
-            })
-            .or_else(|| (lookup.is_none() && self.calls.len() == 1).then_some(0));
+    fn slot_mut(&mut self, event: &Value, item: Option<&Value>) -> &mut BufferedCall {
+        let (source, id_field) = item.map_or((event, "item_id"), |item| (item, "id"));
+        let key = source.get(id_field).and_then(Value::as_str);
+        let call_id = source.get("call_id").and_then(Value::as_str);
+        // The call ID can repeat across different output items. Keep both
+        // items until the complete batch has passed duplicate validation.
+        let index = event.get("output_index").and_then(Value::as_u64);
+        let found = self.calls.iter().position(|slot| {
+            if let (Some(a), Some(b)) = (index, slot.output_index) {
+                return a == b;
+            }
+            if let (Some(a), Some(b)) = (key, slot.key.as_deref()) {
+                return a == b;
+            }
+            if let Some(id) = call_id {
+                return slot.call_id.as_deref() == Some(id);
+            }
+            key.is_none() && self.calls.len() == 1
+        });
         let idx = match found {
             Some(i) => i,
             None => {
@@ -194,6 +215,14 @@ impl StreamToolCallBuffer {
             }
         };
         let slot = &mut self.calls[idx];
+        // A later event may fill in a missing identity, but cannot change it.
+        let changed = |stored: &Option<String>, incoming: Option<&str>| {
+            stored.as_deref().zip(incoming).is_some_and(|(a, b)| a != b)
+        };
+        self.identity_conflict |= changed(&slot.key, key)
+            || changed(&slot.call_id, call_id)
+            || changed(&slot.name, source.get("name").and_then(Value::as_str));
+        slot.output_index = slot.output_index.or(index);
         if let Some(k) = key {
             slot.key.get_or_insert_with(|| k.to_string());
         }
@@ -210,10 +239,7 @@ impl StreamToolCallBuffer {
         else {
             return;
         };
-        let slot = self.slot_mut(
-            item.get("id").and_then(Value::as_str),
-            item.get("call_id").and_then(Value::as_str),
-        );
+        let slot = self.slot_mut(json, Some(item));
         // Both added and done contain snapshots. A done item supersedes
         // earlier deltas, including its completion status.
         slot.status = item.get("status").cloned();
@@ -222,18 +248,12 @@ impl StreamToolCallBuffer {
     }
 
     pub(super) fn finish_arguments(&mut self, json: &Value) {
-        let slot = self.slot_mut(
-            json.get("item_id").and_then(Value::as_str),
-            json.get("call_id").and_then(Value::as_str),
-        );
+        let slot = self.slot_mut(json, None);
         slot.arguments = json["arguments"].as_str().unwrap_or_default().to_owned();
     }
 
     pub(super) fn push_arguments_delta(&mut self, json: &Value) {
-        let slot = self.slot_mut(
-            json.get("item_id").and_then(Value::as_str),
-            json.get("call_id").and_then(Value::as_str),
-        );
+        let slot = self.slot_mut(json, None);
         if let Some(name) = json.get("name").and_then(Value::as_str) {
             slot.name = Some(name.to_string());
         }
@@ -248,7 +268,10 @@ impl StreamToolCallBuffer {
         &mut self,
         response: Option<&Value>,
     ) -> (Vec<hermes_core::ToolCallDelta>, String) {
-        let buffered = std::mem::take(&mut self.calls);
+        let Self {
+            calls: buffered,
+            identity_conflict,
+        } = std::mem::take(self);
         if let Some(resp) = response {
             let raw_status = resp.get("status").and_then(Value::as_str);
             if let Some(status) = raw_status.filter(|s| response_status_is_cut_off(Some(s))) {
@@ -261,11 +284,15 @@ impl StreamToolCallBuffer {
                 return finalize_from_output(resp, raw_status);
             }
         }
+        if identity_conflict {
+            return (Vec::new(), "incomplete".to_string());
+        }
         let output: Vec<_> = buffered
             .into_iter()
             .map(|call| {
                 let mut item = serde_json::json!({
                     "type": "function_call",
+                    "id": call.key,
                     "call_id": call.call_id,
                     "name": call.name,
                     "arguments": call.arguments,

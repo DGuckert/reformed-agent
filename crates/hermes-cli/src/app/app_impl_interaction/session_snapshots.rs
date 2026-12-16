@@ -474,6 +474,10 @@ pub struct SessionFileSummary {
 }
 
 pub fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
+    read_snapshot(path).map(|(summary, _)| summary)
+}
+
+fn read_snapshot(path: &Path) -> Option<(SessionFileSummary, Vec<u8>)> {
     #[derive(serde::Deserialize)]
     struct Header {
         #[serde(default)]
@@ -485,7 +489,8 @@ pub fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
         messages: bool,
     }
 
-    let header: Header = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let raw = std::fs::read(path).ok()?;
+    let header: Header = serde_json::from_slice(&raw).ok()?;
     let info = &header.session_info;
     let session_id = info
         .get("session_id")
@@ -497,7 +502,10 @@ pub fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
         .and_then(|stem| stem.to_str())
         .zip(session_id)
         .is_some_and(|(stem, id)| stem.trim().eq_ignore_ascii_case(id));
-    let background = session_id.is_some_and(is_background_session_id)
+    let background = session_id.map_or_else(
+        || is_non_interactive_snapshot_path(path),
+        is_background_session_id,
+    )
         || [
             header.source.as_deref(),
             header.platform.as_deref(),
@@ -507,17 +515,39 @@ pub fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
         .into_iter()
         .flatten()
         .any(is_background_session_source);
-    Some(SessionFileSummary {
+    let summary = SessionFileSummary {
         session_id: session_id.map(str::to_owned),
         canonical,
         background,
         cwd: recorded_cwd(header.cwd.as_deref(), Some(info)).map(str::to_owned),
         nonempty: header.messages,
-    })
+    };
+    Some((summary, raw))
 }
 
-/// Return the index in newest-first order. A matching workspace takes precedence
-/// over legacy snapshots without a workspace. Never select a different one.
+/// Return the exact bytes that passed automatic resume selection.
+pub fn read_interactive_snapshot(
+    path: &Path,
+    workspace: Option<&Path>,
+    require_nonempty: bool,
+) -> Option<(SessionFileSummary, Vec<u8>)> {
+    if is_oneshot_snapshot_path(path) {
+        return None;
+    }
+    let (summary, raw) = read_snapshot(path)?;
+    if summary.background || (require_nonempty && !(summary.canonical && summary.nonempty)) {
+        return None;
+    }
+    if let (Some(dir), Some(cwd)) = (workspace, summary.cwd.as_deref()) {
+        if !snapshot_cwd_matches(cwd, dir) {
+            return None;
+        }
+    }
+    Some((summary, raw))
+}
+
+/// Prefer populated canonical sessions. Within each group, prefer the
+/// current workspace over untagged history. Never switch workspaces.
 pub fn latest_interactive_snapshot<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
     workspace: Option<&Path>,
@@ -525,28 +555,15 @@ pub fn latest_interactive_snapshot<'a>(
 ) -> Option<usize> {
     let mut best = None;
     for (index, path) in paths.into_iter().enumerate() {
-        if is_non_interactive_snapshot_path(path) {
-            continue;
-        }
-        let Some(summary) = session_file_summary(path) else {
+        let Some((summary, _)) = read_interactive_snapshot(path, workspace, require_nonempty) else {
             continue;
         };
-        if summary.background {
-            continue;
-        }
-        let legacy = match (workspace, summary.cwd.as_deref()) {
-            (Some(dir), Some(cwd)) if !snapshot_cwd_matches(cwd, dir) => continue,
-            (Some(_), None) => true,
-            _ => false,
-        };
+        let legacy = workspace.is_some() && summary.cwd.is_none();
         let populated = summary.canonical && summary.nonempty;
         if populated && !legacy {
             return Some(index);
         }
-        if require_nonempty && !populated {
-            continue;
-        }
-        let rank = (legacy, !summary.canonical, !populated);
+        let rank = (!populated, legacy, !summary.canonical);
         if best.is_none_or(|(previous, _)| rank < previous) {
             best = Some((rank, index));
         }

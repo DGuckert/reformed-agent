@@ -69,7 +69,7 @@ fn follow_tip_returns_payload_when_no_parent() {
         session_start: None,
         messages: Vec::new(),
     };
-    let out = follow_resume_compression_tip(payload).unwrap();
+    let out = follow_resume_compression_tip(payload, false).unwrap();
     assert_eq!(out.session_id, "sid");
     assert_eq!(out.source_path, std::path::PathBuf::new());
 
@@ -84,7 +84,7 @@ fn follow_tip_returns_payload_when_no_parent() {
         session_start: None,
         messages: Vec::new(),
     };
-    let out = follow_resume_compression_tip(payload).unwrap();
+    let out = follow_resume_compression_tip(payload, false).unwrap();
     assert_eq!(out.session_id, "sid2");
     assert_eq!(out.resolved_id, "r2");
     assert_eq!(out.model.as_deref(), Some("m"));
@@ -106,7 +106,7 @@ fn follow_tip_with_unknown_session_keeps_payload() {
         session_start: None,
         messages: vec![hermes_core::Message::user("hello".to_string())],
     };
-    let out = follow_resume_compression_tip(payload).unwrap();
+    let out = follow_resume_compression_tip(payload, false).unwrap();
     assert_eq!(out.session_id, "abc");
     assert_eq!(out.resolved_id, "abc");
     assert_eq!(out.messages.len(), 1);

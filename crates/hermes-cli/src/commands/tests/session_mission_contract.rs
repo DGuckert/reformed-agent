@@ -254,6 +254,36 @@ async fn session_commands_restore_saved_messages_and_diagnose_invalid_snapshots(
 }
 
 #[tokio::test]
+async fn resume_binds_the_checkpoint_stem_when_its_id_is_missing() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::session_mission_contract::resume_binds_the_checkpoint_stem_when_its_id_is_missing",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let mut app = build_test_app_with_stream(&home).await;
+    let sessions = home.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    for (stem, info) in [
+        ("checkpoint", serde_json::json!({})),
+        ("blank", serde_json::json!({"session_id":"  "})),
+    ] {
+        let doc = serde_json::json!({
+            "session_info": info, "cwd": home,
+            "messages": [{"role":"user","content":stem}],
+        });
+        std::fs::write(sessions.join(format!("{stem}.json")), doc.to_string()).unwrap();
+        let out = command_output(&mut app, "/resume", &[stem]).await;
+        assert_eq!(app.session_id, stem, "{out}");
+        assert_eq!(app.agent.config.session_id.as_deref(), Some(stem));
+        assert_eq!(app.messages, [hermes_core::Message::user(stem)]);
+        let path = app.persist_session_snapshot(Some("verify")).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["cwd"], doc["cwd"]);
+    }
+}
+
+#[tokio::test]
 async fn bare_resume_can_recover_legacy_and_empty_canonical_snapshots() {
     if !crate::isolated_test_profile::enter(
         "commands::tests::session_mission_contract::bare_resume_can_recover_legacy_and_empty_canonical_snapshots",

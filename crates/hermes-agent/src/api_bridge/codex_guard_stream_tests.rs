@@ -153,6 +153,108 @@ async fn streaming_truncation_and_incomplete_completed_never_execute_tools() {
 }
 
 #[test]
+fn distinct_output_indices_cannot_hide_a_duplicate_call_id() {
+    let mut buffer = codex_guard::StreamToolCallBuffer::default();
+    for (index, name) in [(0, "first"), (1, "second")] {
+        buffer.push_output_item(&json!({"output_index":index, "item":{
+            "type":"function_call", "call_id":"same", "name":name,
+            "status":"completed", "arguments":"{}"
+        }}));
+    }
+    let (calls, reason) = buffer.finalize_completed(Some(&json!({"status":"completed"})));
+    assert!(calls.is_empty());
+    assert_eq!(reason, "incomplete");
+}
+
+#[test]
+fn output_index_joins_the_right_argument_events_without_item_ids() {
+    let mut buffer = codex_guard::StreamToolCallBuffer::default();
+    for (index, name) in [(2, "first"), (6, "second")] {
+        buffer.push_output_item(&json!({"output_index":index, "item":{
+            "type":"function_call", "call_id":name, "name":name
+        }}));
+    }
+    buffer.push_arguments_delta(&json!({"output_index":6, "delta":"{\"b\":2}"}));
+    buffer.finish_arguments(&json!({"output_index":2, "arguments":"{\"a\":1}"}));
+    let (calls, reason) = buffer.finalize_completed(None);
+    assert_eq!(reason, "stop");
+    assert_eq!(calls.len(), 2);
+    for (call, expected) in calls.iter().zip([r#"{"a":1}"#, r#"{"b":2}"#]) {
+        assert_eq!(
+            call.function.as_ref().unwrap().arguments.as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn conflicting_stream_identities_cannot_overwrite_a_buffered_call() {
+    for (index, item_id, call_id) in [
+        (Some(3), "two", "a"),
+        (Some(3), "one", "b"),
+        (None, "one", "b"),
+    ] {
+        let mut buffer = codex_guard::StreamToolCallBuffer::default();
+        for (id, call, name) in [("one", "a", "first"), (item_id, call_id, "second")] {
+            buffer.push_output_item(&json!({"output_index":index, "item":{
+                "type":"function_call", "id":id, "call_id":call, "name":name,
+                "status":"completed", "arguments":"{}"
+            }}));
+        }
+        let (calls, reason) = buffer.finalize_completed(None);
+        assert!(calls.is_empty(), "{index:?} {item_id} {call_id}");
+        assert_eq!(reason, "incomplete");
+
+        // A new response may supply the missing IDs when the item completes.
+        buffer.push_output_item(&json!({"output_index":3, "item":{
+            "type":"function_call", "status":"in_progress", "arguments":"{"
+        }}));
+        buffer.push_output_item(&json!({"output_index":3, "item":{
+            "type":"function_call", "id":"one", "call_id":"a", "name":"echo",
+            "status":"completed", "arguments":"{}"
+        }}));
+        let (calls, reason) = buffer.finalize_completed(None);
+        assert_eq!(reason, "stop");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id.as_deref(), Some("a"));
+    }
+}
+
+#[test]
+fn a_stream_item_id_cannot_recur_at_a_second_index() {
+    let mut buffer = codex_guard::StreamToolCallBuffer::default();
+    let mut output = Vec::new();
+    for (index, call_id) in [(0, "a"), (1, "b")] {
+        let item = json!({
+            "type":"function_call", "id":"one", "call_id":call_id, "name":"echo",
+            "status":"completed", "arguments":"{}"
+        });
+        buffer.push_output_item(&json!({"output_index":index, "item":item}));
+        output.push(item);
+    }
+    let (calls, reason) = buffer.finalize_completed(None);
+    assert!(calls.is_empty());
+    assert_eq!(reason, "incomplete");
+    let (calls, reason) = buffer.finalize_completed(Some(&json!({"output":output})));
+    assert!(calls.is_empty());
+    assert_eq!(reason, "incomplete");
+}
+
+#[test]
+fn a_stream_call_cannot_change_its_name() {
+    let mut buffer = codex_guard::StreamToolCallBuffer::default();
+    for name in ["first", "second"] {
+        buffer.push_output_item(&json!({"output_index":0, "item":{
+            "type":"function_call", "id":"one", "call_id":"a", "name":name,
+            "status":"completed", "arguments":"{}"
+        }}));
+    }
+    let (calls, reason) = buffer.finalize_completed(None);
+    assert!(calls.is_empty());
+    assert_eq!(reason, "incomplete");
+}
+
+#[test]
 fn malformed_call_rejects_the_whole_batch() {
     let valid = json!({"type":"function_call", "call_id":"good", "name":"echo", "arguments":"{}"});
     for bad in [
@@ -161,6 +263,7 @@ fn malformed_call_rejects_the_whole_batch() {
         json!({"type":"function_call", "call_id":"  ", "name":"echo", "arguments":"{}"}),
         json!({"type":"function_call", "call_id":"b", "arguments":"{}"}),
         json!({"type":"function_call", "call_id":"b", "name":"echo", "arguments":"[]"}),
+        json!({"type":"function_call", "call_id":"b", "name":"echo", "status":"completed", "arguments":"{bad}"}),
         json!({"type":"function_call", "call_id":"b", "name":"echo", "arguments":"{}", "status":"failed"}),
     ] {
         let response = json!({

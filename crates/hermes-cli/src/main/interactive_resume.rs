@@ -381,7 +381,8 @@ fn load_resume_payload(
             }
         };
     let mut payload = parse_resume_payload_file(resolved_id, source_path)?;
-    if is_latest_resume_request(requested) && payload.messages.is_empty() {
+    let automatic = is_latest_resume_request(requested);
+    if automatic && payload.messages.is_empty() {
         if let Some(fallback_payload) =
             resolve_latest_nonempty_session_file_with_legacy_fallback(&sessions_dir)
                 .ok()
@@ -396,12 +397,12 @@ fn load_resume_payload(
             payload = fallback_payload;
         }
     }
-    payload = follow_resume_compression_tip(payload)?;
-    Ok(payload)
+    follow_resume_compression_tip(payload, automatic)
 }
 
 fn follow_resume_compression_tip(
     payload: ResumeSessionPayload,
+    automatic: bool,
 ) -> Result<ResumeSessionPayload, AgentError> {
     let Some(source_sessions_dir) = payload.source_path.parent() else {
         return Ok(payload);
@@ -425,6 +426,17 @@ fn follow_resume_compression_tip(
         return Ok(payload);
     }
     match resolve_resume_session_file(source_sessions_dir, Some(&tip)) {
+        Ok((resolved_id, source_path)) if automatic => {
+            let workspace = std::env::current_dir().ok();
+            let Some((_, raw)) = hermes_cli::app::read_interactive_snapshot(
+                &source_path,
+                workspace.as_deref(),
+                !payload.messages.is_empty(),
+            ) else {
+                return Ok(payload);
+            };
+            parse_resume_payload(resolved_id, source_path, &raw)
+        }
         Ok((resolved_id, source_path)) => parse_resume_payload_file(resolved_id, source_path),
         Err(err) => {
             tracing::debug!(
@@ -449,7 +461,15 @@ fn parse_resume_payload_file(
             e
         ))
     })?;
-    let doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+    parse_resume_payload(resolved_id, source_path, raw.as_bytes())
+}
+
+fn parse_resume_payload(
+    resolved_id: String,
+    source_path: PathBuf,
+    raw: &[u8],
+) -> Result<ResumeSessionPayload, AgentError> {
+    let doc: serde_json::Value = serde_json::from_slice(raw).map_err(|e| {
         AgentError::Config(format!(
             "Failed to parse session file {}: {}",
             source_path.display(),
@@ -461,8 +481,9 @@ fn parse_resume_payload_file(
     let session_id = info
         .and_then(|v| v.get("session_id"))
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.to_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .unwrap_or_else(|| resolved_id.clone());
     let model = info
         .and_then(|v| v.get("model"))
