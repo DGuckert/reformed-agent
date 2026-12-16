@@ -9,7 +9,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use crate::context_engine::{count_content_tokens, is_image_content_block};
+use crate::media_input::is_audio_content_block;
 use crate::usage_pricing::format_token_count_compact;
 
 // ---------------------------------------------------------------------------
@@ -480,7 +483,13 @@ pub fn estimate_tokens_rough(text: &str) -> u64 {
 
 /// Rough token estimate for a serialized message list.
 pub fn estimate_messages_tokens_rough(messages: &[serde_json::Value]) -> u64 {
-    messages.iter().map(estimate_message_tokens_rough).sum()
+    messages
+        .iter()
+        .map(|message| {
+            let (envelope, tokens) = message_parts(message, |_| true);
+            estimate_tokens_rough(&envelope) + tokens
+        })
+        .sum()
 }
 
 /// Rough token estimate for a full request (messages + system + tools).
@@ -489,12 +498,22 @@ pub fn estimate_request_tokens_rough(
     system_prompt: &str,
     tools: Option<&[serde_json::Value]>,
 ) -> u64 {
-    let mut total_chars = system_prompt.len();
-    total_chars += messages.iter().map(|m| m.to_string().len()).sum::<usize>();
-    if let Some(tools) = tools {
-        total_chars += tools.iter().map(|t| t.to_string().len()).sum::<usize>();
+    let mut bytes = system_prompt.len();
+    let mut block_tokens = 0;
+    for message in messages {
+        // Retain byte accounting for ordinary text requests and tool definitions.
+        let (envelope, tokens) = message_parts(message, |parts| {
+            parts
+                .iter()
+                .any(|p| is_image_content_block(p) || is_audio_content_block(p))
+        });
+        bytes += envelope.len();
+        block_tokens += tokens;
     }
-    (total_chars as u64).div_ceil(4)
+    if let Some(tools) = tools {
+        bytes += tools.iter().map(|t| t.to_string().len()).sum::<usize>();
+    }
+    (bytes as u64).div_ceil(4) + block_tokens
 }
 
 /// Build a user-facing warning when a model switch will likely require
@@ -544,45 +563,29 @@ pub fn build_model_switch_preflight_warning(
     ))
 }
 
-fn estimate_message_tokens_rough(message: &serde_json::Value) -> u64 {
-    let Some(parts) = message.get("content").and_then(serde_json::Value::as_array) else {
-        return estimate_tokens_rough(&message.to_string());
+// Serialise other fields normally, but never clone or serialise encoded media.
+fn message_parts(message: &Value, split: impl FnOnce(&[Value]) -> bool) -> (String, u64) {
+    let (Some(fields), Some(content @ Value::Array(parts))) =
+        (message.as_object(), message.get("content"))
+    else {
+        return (message.to_string(), 0);
     };
-
-    let mut envelope = message.clone();
-    if let Some(obj) = envelope.as_object_mut() {
-        obj.insert(
-            "content".to_string(),
-            serde_json::Value::String(String::new()),
-        );
+    if !split(parts) {
+        return (message.to_string(), 0);
     }
-
-    estimate_tokens_rough(&envelope.to_string()) + estimate_content_tokens_rough(parts)
-}
-
-fn estimate_content_tokens_rough(parts: &[serde_json::Value]) -> u64 {
-    parts
-        .iter()
-        .map(|part| {
-            if is_image_content_block(part) {
-                return IMAGE_TOKEN_ESTIMATE;
-            }
-            if let Some(text) = part.as_str() {
-                return estimate_tokens_rough(text);
-            }
-            if let Some(text) = part.get("text").and_then(|value| value.as_str()) {
-                return estimate_tokens_rough(text);
-            }
-            estimate_tokens_rough(&part.to_string())
-        })
-        .sum()
-}
-
-fn is_image_content_block(part: &serde_json::Value) -> bool {
-    matches!(
-        part.get("type").and_then(|value| value.as_str()),
-        Some("image") | Some("image_url") | Some("input_image")
-    ) || part.get("image_url").is_some()
+    let mut envelope = serde_json::Map::new();
+    for (key, value) in fields {
+        let field = if key == "content" {
+            Value::from("")
+        } else {
+            value.clone()
+        };
+        envelope.insert(key.clone(), field);
+    }
+    (
+        Value::Object(envelope).to_string(),
+        count_content_tokens(content),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -853,6 +856,53 @@ mod tests {
     }
 
     #[test]
+    fn media_estimates_ignore_encoded_payloads_and_keep_message_metadata() {
+        use serde_json::json;
+        let envelope = json!({"role":"user", "name":"fixture", "content":""});
+        let expected =
+            estimate_tokens_rough(&envelope.to_string()) + IMAGE_TOKEN_ESTIMATE + 125 + 1;
+        for data in ["YQ==".to_owned(), "AAAA".repeat(16_384)] {
+            let messages = [json!({"role":"user","name":"fixture","content":[
+                {"type":"input_audio", "input_audio":{"data":data, "duration_secs":12.5}},
+                {"type":"image_url","image_url":{"url":"data:fixture"}},
+                {"text":"note"}
+            ]})];
+            assert_eq!(estimate_messages_tokens_rough(&messages), expected);
+        }
+    }
+
+    #[test]
+    fn request_usage_counts_media_with_prompt_and_tool_bytes() {
+        use serde_json::json;
+        let messages = [json!({"role":"user","content":[
+            {"type":"audio", "duration_secs":3.5, "data":"AAAA".repeat(16_384)},
+            {"type":"input_audio","input_audio":{"data":"YQ=="}}
+        ]})];
+        let tools = [json!({"name": "search"})];
+        let overhead = json!({"role":"user","content":""}).to_string().len()
+            + "note".len()
+            + tools[0].to_string().len();
+        assert_eq!(
+            estimate_request_tokens_rough(&messages, "note", Some(&tools)),
+            (overhead as u64).div_ceil(4) + 35 + 100
+        );
+    }
+
+    #[test]
+    fn text_requests_keep_combined_byte_rounding() {
+        use serde_json::json;
+        let messages = [
+            json!({"role":"user", "content":["éééé", {"text":"unit"}]}),
+            json!("end"),
+        ];
+        let bytes = messages.iter().map(|m| m.to_string().len()).sum::<usize>();
+        assert_eq!(
+            estimate_request_tokens_rough(&messages, "a", None),
+            (bytes as u64 + 1).div_ceil(4)
+        );
+    }
+
+    #[test]
     fn estimates_text_and_unknown_blocks_in_mixed_content() {
         let message = serde_json::json!({
             "role": "user",
@@ -891,6 +941,7 @@ mod tests {
             ]
         })];
         let estimate = estimate_messages_tokens_rough(&messages);
+        assert_eq!(estimate_request_tokens_rough(&messages, "", None), estimate);
         assert!(estimate >= IMAGE_TOKEN_ESTIMATE);
         assert!(
             estimate < 5_000,
