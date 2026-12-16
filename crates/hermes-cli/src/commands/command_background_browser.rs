@@ -752,11 +752,15 @@ fn load_session_from_path(
         return Ok(CommandResult::Handled);
     };
 
-    app.messages.clear();
     app.ui_messages.clear();
-    for msg in messages {
-        app.messages.push(message_from_snapshot_entry(msg));
-    }
+    app.messages = if resume_mode {
+        messages
+            .iter()
+            .filter_map(crate::app::resume_snapshot_message)
+            .collect()
+    } else {
+        messages.iter().map(message_from_snapshot_entry).collect()
+    };
 
     let session_info = data.get("session_info");
     if resume_mode {

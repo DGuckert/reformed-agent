@@ -94,10 +94,21 @@ pub(super) fn extract_reasoning_summary(item: &Value) -> Option<String> {
     }
 }
 
+/// Both live and collected Responses can carry a summary only in the final output.
+pub(super) fn reasoning_summary(response: &Value) -> Option<String> {
+    let parts: Vec<_> = response
+        .get("output")?
+        .as_array()?
+        .iter()
+        .filter(|item| item["type"] == "reasoning")
+        .filter_map(extract_reasoning_summary)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// Parsed items from a Responses API `output` array.
 pub(super) struct ParsedOutputItems {
     pub content_text: String,
-    pub reasoning_parts: Vec<String>,
     pub tool_calls: Vec<hermes_core::ToolCall>,
     pub has_incomplete_tool: bool,
 }
@@ -106,24 +117,19 @@ pub(super) struct ParsedOutputItems {
 pub(super) fn parse_output_items(json: &Value) -> ParsedOutputItems {
     let mut out = ParsedOutputItems {
         content_text: String::new(),
-        reasoning_parts: Vec::new(),
         tool_calls: Vec::new(),
         has_incomplete_tool: false,
     };
     let Some(output) = json.get("output").and_then(Value::as_array) else {
         return out;
     };
+    let mut ids = std::collections::HashSet::new();
     for item in output {
         match item.get("type").and_then(Value::as_str).unwrap_or("") {
             "message" => append_message_text(item, &mut out.content_text),
-            "reasoning" => {
-                if let Some(summary) = extract_reasoning_summary(item) {
-                    out.reasoning_parts.push(summary);
-                }
-            }
             "function_call" => match completed_call(item) {
-                Some(call) => out.tool_calls.push(call),
-                None => out.has_incomplete_tool = true,
+                Some(call) if ids.insert(&item["call_id"]) => out.tool_calls.push(call),
+                _ => out.has_incomplete_tool = true,
             },
             _ => {}
         }

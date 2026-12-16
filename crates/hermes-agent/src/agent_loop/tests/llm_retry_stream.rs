@@ -2367,7 +2367,14 @@
             ("completed", "  ", json!({}), None),
         ] {
             let server = MockServer::start().await;
-            let data = json!({"response": {"status": status, "model": model, "usage": usage}});
+            let data = json!({"response": {
+                "status": status, "model": model, "usage": usage,
+                "output": [
+                    {"type":"reasoning","summary":[{"text":"Checked"}]},
+                    {"type":"message","summary":[{"text":"Ignore"}]},
+                    {"type":"reasoning","summary":[{"text":"Done"}]}
+                ]
+            }});
             let body = format!(
                     "event: response.output_text.delta\ndata: {{\"delta\":\"visible\"}}\n\nevent: response.{status}\ndata: {data}\n\n"
                 );
@@ -2391,6 +2398,7 @@
                 panic!("expected a visible reply");
             };
             assert_eq!(reply.message.content.as_deref(), Some("visible"));
+            assert_eq!(reply.message.reasoning_content.as_deref(), Some("Checked\nDone"));
             assert_eq!(
                 reply.model,
                 if model == "served" { model } else { "dynamic" }

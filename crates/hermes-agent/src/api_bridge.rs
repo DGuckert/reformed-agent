@@ -452,8 +452,7 @@ impl CodexProvider {
         } else {
             raw_status.map(|s| codex_guard::map_responses_status(s, incomplete_reason))
         };
-        let reasoning_content =
-            (!items.reasoning_parts.is_empty()).then(|| items.reasoning_parts.join("\n"));
+        let reasoning_content = codex_guard::reasoning_summary(json);
         let message = Message {
             role: MessageRole::Assistant,
             content: (!items.content_text.is_empty()).then_some(items.content_text),
@@ -821,16 +820,23 @@ impl LlmProvider for CodexProvider {
 
 fn responses_terminal(response: Option<&Value>, reason: String) -> StreamChunk {
     let response = response.unwrap_or(&Value::Null);
-    let delta = response
+    let mut extra = serde_json::Map::new();
+    if let Some(model) = response
         .get("model")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|model| !model.is_empty())
-        .map(|model| StreamDelta {
-            content: None,
-            tool_calls: None,
-            extra: Some(serde_json::json!({"response_model": model})),
-        });
+    {
+        extra.insert("response_model".into(), model.into());
+    }
+    if let Some(summary) = codex_guard::reasoning_summary(response) {
+        extra.insert("thinking".into(), summary.into());
+    }
+    let delta = (!extra.is_empty()).then_some(StreamDelta {
+        content: None,
+        tool_calls: None,
+        extra: Some(Value::Object(extra)),
+    });
     StreamChunk {
         delta,
         finish_reason: Some(reason),

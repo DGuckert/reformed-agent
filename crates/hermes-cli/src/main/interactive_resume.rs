@@ -511,7 +511,10 @@ fn parse_resume_payload_file(
             ))
         })?;
 
-    let messages = parse_resume_messages(messages_value);
+    let messages = messages_value
+        .iter()
+        .filter_map(hermes_cli::app::resume_snapshot_message)
+        .collect();
 
     Ok(ResumeSessionPayload {
         resolved_id,
@@ -788,66 +791,6 @@ fn resolve_resume_session_file_in(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| req.to_string());
     Ok((resolved_id, path))
-}
-
-fn parse_resume_messages(items: &[serde_json::Value]) -> Vec<hermes_core::Message> {
-    let mut messages = Vec::new();
-    for item in items {
-        let role = item
-            .get("role")
-            .and_then(|v| v.as_str())
-            .unwrap_or("user")
-            .trim()
-            .to_ascii_lowercase();
-        let content = item
-            .get("content")
-            .or_else(|| item.get("text"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        let message = match role.as_str() {
-            "system" => (!content.is_empty()).then(|| hermes_core::Message::system(content)),
-            "assistant" => {
-                let tool_calls = item.get("tool_calls").and_then(|value| {
-                    serde_json::from_value::<Vec<hermes_core::ToolCall>>(value.clone()).ok()
-                });
-                match tool_calls {
-                    Some(calls) => Some(hermes_core::Message::assistant_with_tool_calls(
-                        (!content.is_empty()).then_some(content),
-                        calls,
-                    )),
-                    None => (!content.is_empty()).then(|| hermes_core::Message::assistant(content)),
-                }
-            }
-            "tool" => {
-                let supplied_id = item.get("tool_call_id").and_then(|v| v.as_str());
-                let has_text = item
-                    .get("content")
-                    .is_some_and(serde_json::Value::is_string);
-                (!content.is_empty() || (has_text && supplied_id.is_some_and(|id| !id.is_empty())))
-                    .then(|| {
-                        hermes_core::Message::tool_result(
-                            supplied_id.unwrap_or("tool_call"),
-                            content,
-                        )
-                    })
-            }
-            _ => (!content.is_empty()).then(|| hermes_core::Message::user(content)),
-        };
-        if let Some(mut message) = message {
-            message.name = item
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            message.reasoning_content = item
-                .get("reasoning_content")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            messages.push(message);
-        }
-    }
-    messages
 }
 
 fn extract_session_objective(messages: &[hermes_core::Message]) -> Option<String> {

@@ -550,6 +550,14 @@
         write_snap("delegate-01", None, Some(&current_ws), 20);
         write_snap("kanban-01", None, Some(&current_ws), 10);
         write_snap("bg-tagged", Some("cron"), Some(&current_ws), 5);
+        std::fs::write(
+            sessions.join("unusable.json"),
+            serde_json::json!({
+                "session_info": {"session_id": "unusable"},
+                "cwd": current_ws,
+                "messages": [null]
+            }).to_string(),
+        ).unwrap();
 
         handle_slash_command(&mut app, "/resume", &[])
             .await

@@ -385,6 +385,85 @@ fn recorded_cwd<'a>(cwd: Option<&'a str>, info: Option<&'a Value>) -> Option<&'a
         .find(|cwd| !cwd.trim().is_empty())
 }
 
+/// Read one saved message using the same rules for selection and both resume commands.
+pub fn resume_snapshot_message(item: &Value) -> Option<hermes_core::Message> {
+    let role = item
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("user")
+        .trim()
+        .to_ascii_lowercase();
+    let content = item
+        .get("content")
+        .or_else(|| item.get("text"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut message = match role.as_str() {
+        "system" => (!content.is_empty()).then(|| hermes_core::Message::system(content)),
+        "assistant" => {
+            let tool_calls = item.get("tool_calls").and_then(|value| {
+                serde_json::from_value::<Vec<hermes_core::ToolCall>>(value.clone()).ok()
+            });
+            match tool_calls {
+                Some(calls) => Some(hermes_core::Message::assistant_with_tool_calls(
+                    (!content.is_empty()).then_some(content),
+                    calls,
+                )),
+                None => (!content.is_empty()).then(|| hermes_core::Message::assistant(content)),
+            }
+        }
+        "tool" => {
+            let supplied_id = item.get("tool_call_id").and_then(|v| v.as_str());
+            let has_text = item
+                .get("content")
+                .is_some_and(serde_json::Value::is_string);
+            (!content.is_empty() || (has_text && supplied_id.is_some_and(|id| !id.is_empty())))
+                .then(|| {
+                    hermes_core::Message::tool_result(supplied_id.unwrap_or("tool_call"), content)
+                })
+        }
+        _ => (!content.is_empty()).then(|| hermes_core::Message::user(content)),
+    }?;
+    message.name = item.get("name").and_then(Value::as_str).map(str::to_owned);
+    message.reasoning_content = item
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some(message)
+}
+
+// Validate only as far as the first usable message. A startup snapshot may
+// contain an empty array, but an array of unusable records is not a session.
+fn snapshot_has_messages<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    struct Messages;
+    impl<'de> serde::de::Visitor<'de> for Messages {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of session messages")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            let mut empty = true;
+            while let Some(item) = seq.next_element::<Value>()? {
+                empty = false;
+                if resume_snapshot_message(&item).is_some() {
+                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                    return Ok(true);
+                }
+            }
+            if empty {
+                Ok(false)
+            } else {
+                Err(serde::de::Error::custom("no usable messages"))
+            }
+        }
+    }
+    de.deserialize_seq(Messages)
+}
+
 /// Metadata for selecting saved sessions without allocating their transcripts.
 pub struct SessionFileSummary {
     pub session_id: Option<String>,
@@ -402,7 +481,8 @@ pub fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
         source: Option<String>,
         platform: Option<String>,
         cwd: Option<String>,
-        messages: Vec<serde::de::IgnoredAny>,
+        #[serde(deserialize_with = "snapshot_has_messages")]
+        messages: bool,
     }
 
     let header: Header = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
@@ -432,7 +512,7 @@ pub fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
         canonical,
         background,
         cwd: recorded_cwd(header.cwd.as_deref(), Some(info)).map(str::to_owned),
-        nonempty: !header.messages.is_empty(),
+        nonempty: header.messages,
     })
 }
 

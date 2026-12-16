@@ -156,18 +156,23 @@ async fn streaming_truncation_and_incomplete_completed_never_execute_tools() {
 fn malformed_call_rejects_the_whole_batch() {
     let valid = json!({"type":"function_call", "call_id":"good", "name":"echo", "arguments":"{}"});
     for bad in [
+        json!({"type":"function_call", "call_id":"good", "name":"other", "arguments":"{}"}),
         json!({"type":"function_call", "name":"echo", "arguments":"{}"}),
         json!({"type":"function_call", "call_id":"  ", "name":"echo", "arguments":"{}"}),
         json!({"type":"function_call", "call_id":"b", "arguments":"{}"}),
         json!({"type":"function_call", "call_id":"b", "name":"echo", "arguments":"[]"}),
         json!({"type":"function_call", "call_id":"b", "name":"echo", "arguments":"{}", "status":"failed"}),
     ] {
-        let parsed = CodexProvider::parse_response(&json!({
+        let response = json!({
             "status": "completed", "output": [valid, bad]
-        }))
-        .unwrap();
+        });
+        let parsed = CodexProvider::parse_response(&response).unwrap();
         assert_eq!(parsed.finish_reason.as_deref(), Some("incomplete"));
         assert!(parsed.message.tool_calls.is_none());
+        let (calls, finish) =
+            codex_guard::StreamToolCallBuffer::default().finalize_completed(Some(&response));
+        assert!(calls.is_empty());
+        assert_eq!(finish, "incomplete");
     }
 }
 
@@ -284,6 +289,10 @@ fn collected_stream_keeps_reasoning_and_fails_closed_on_conflicting_terminals() 
         true,
     );
     assert_eq!(summary.message.reasoning_content.as_deref(), Some("Check"));
+    let live = responses_terminal(Some(&completed), "stop".into());
+    let extra = live.delta.unwrap().extra.unwrap();
+    assert_eq!(extra["thinking"], "Check");
+    assert!(extra.get("response_model").is_none());
     let interrupted = CodexProvider::finalize_collected_stream(
         Some(completed),
         Some(json!({"status":"incomplete"})),

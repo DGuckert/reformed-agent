@@ -98,6 +98,38 @@ fn resume_latest_skips_cron_delegated_kanban_and_background_sources() {
 }
 
 #[test]
+fn resume_skips_unusable_messages_and_keeps_tool_only_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for (id, body) in [("bad", "[null, {}]"), ("object", "{}")] {
+        write_snapshot(dir, id, id, None, None, body, 5);
+        assert!(hermes_cli::app::session_file_summary(&dir.join(format!("{id}.json"))).is_none());
+    }
+    write_snapshot(
+        dir,
+        "useful",
+        "useful",
+        None,
+        None,
+        r#"[
+        null,
+        {"role":"Assistant","tool_calls":[{"id":"call","name":"test","arguments":"{}"}]},
+        {"role":"Tool","tool_call_id":"call","content":""}
+    ]"#,
+        40,
+    );
+    let (id, file) = resolve_latest_nonempty_session_file_in(dir, None).unwrap();
+    assert_eq!(id, "useful");
+    let payload = parse_resume_payload_file(id, file).unwrap();
+    assert_eq!(payload.messages.len(), 2);
+    assert_eq!(
+        payload.messages[0].tool_calls.as_ref().unwrap()[0].id,
+        "call"
+    );
+    assert_eq!(payload.messages[1].tool_call_id.as_deref(), Some("call"));
+}
+
+#[test]
 fn resume_latest_prefers_current_workspace_and_does_not_jump_across_workspaces() {
     let tmp = tempfile::tempdir().unwrap();
     let sessions = tmp.path().join("sessions");
@@ -111,6 +143,15 @@ fn resume_latest_prefers_current_workspace_and_does_not_jump_across_workspaces()
 
     write_snapshot(&sessions, "sess-a", "sess-a", None, Some(&ws_a), msgs, 120);
     write_snapshot(&sessions, "sess-b", "sess-b", None, Some(&ws_b), msgs, 10);
+    write_snapshot(
+        &sessions,
+        "unusable",
+        "unusable",
+        None,
+        Some(&ws_a),
+        "[null, {}]",
+        1,
+    );
 
     // A trailing space names a different directory on Unix.
     #[cfg(unix)]
