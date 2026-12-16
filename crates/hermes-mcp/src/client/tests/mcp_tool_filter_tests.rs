@@ -87,7 +87,8 @@ fn filters_match_sanitised_names_and_trim_entries() {
 
 #[tokio::test]
 async fn hidden_tools_still_support_keepalive() {
-    let transport = FakeTransport::new(
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let transport = FakeTransport::new_with_sent(
         vec![
             init_response(),
             response(2, three_tools()),
@@ -95,6 +96,7 @@ async fn hidden_tools_still_support_keepalive() {
             response(4, three_tools()),
         ],
         Arc::new(AtomicBool::new(false)),
+        sent.clone(),
     );
     let mut client =
         McpClient::new(McpServerConfig::stdio("demo", vec![]).with_allowed_tools(vec![]));
@@ -105,6 +107,10 @@ async fn hidden_tools_still_support_keepalive() {
     assert!(client.cached_tools().is_empty());
     client.keepalive_probe().await.unwrap();
     assert!(client.cached_tools().is_empty());
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 5);
+    assert_eq!(sent[3]["method"], "ping");
+    assert_eq!(sent[4]["method"], "tools/list");
 }
 
 #[tokio::test]

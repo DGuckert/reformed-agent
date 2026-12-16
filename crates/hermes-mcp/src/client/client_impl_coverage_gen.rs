@@ -421,28 +421,43 @@ async fn legacy_tool_call_timeout_reports_timeout_without_retrying() {
     );
 }
 
+fn echo_tool_list(id: u64) -> Value {
+    reply(
+        id,
+        json!({"tools": [{"name": "local_echo", "inputSchema": {"type": "object"}}]}),
+    )
+}
+
 #[tokio::test]
 async fn keepalive_returns_ping_errors_when_no_fallback_is_applicable() {
     let (mut client, log) = scripted([
-        error_reply(1, -32601, "ping unsupported"),
+        echo_tool_list(1),
         error_reply(2, -32602, "bad ping arguments"),
+        reply(3, json!({"tools": []})),
+        error_reply(4, -32601, "ping unsupported"),
     ]);
 
-    assert!(matches!(
-        client.keepalive_probe().await,
-        Err(McpError::MethodNotFound(message)) if message == "ping unsupported"
-    ));
-    assert!(!client.ping_unsupported);
-
-    seed_caches(&mut client);
+    assert_eq!(client.list_tools().await.unwrap().len(), 1);
     assert!(matches!(
         client.keepalive_probe().await,
         Err(McpError::InvalidParams(message)) if message == "bad ping arguments"
     ));
     assert!(!client.ping_unsupported);
+
+    assert!(client.list_tools().await.unwrap().is_empty());
+    assert!(matches!(
+        client.keepalive_probe().await,
+        Err(McpError::MethodNotFound(message)) if message == "ping unsupported"
+    ));
+    assert!(!client.ping_unsupported);
     assert_eq!(
         log.lock().unwrap().sent,
-        [request(1, "ping", json!({})), request(2, "ping", json!({}))]
+        [
+            request(1, "tools/list", json!({})),
+            request(2, "ping", json!({})),
+            request(3, "tools/list", json!({})),
+            request(4, "ping", json!({}))
+        ]
     );
 }
 
@@ -460,23 +475,28 @@ async fn keepalive_distinguishes_ping_timeout_from_tools_list_timeout() {
     assert_eq!(log.lock().unwrap().sent, [request(1, "ping", json!({}))]);
 
     let (mut client, log) = attached(ScriptedTransport {
-        replies: VecDeque::from([error_reply(1, -32601, "ping unsupported")]),
+        replies: VecDeque::from([
+            echo_tool_list(1),
+            error_reply(2, -32601, "ping unsupported"),
+        ]),
         wait_for_reply: true,
         ..ScriptedTransport::default()
     });
-    seed_caches(&mut client);
+    let discovered = client.list_tools().await.unwrap();
+    assert_eq!(discovered.len(), 1);
     assert!(matches!(
         client.keepalive_probe().await,
         Err(McpError::ConnectionError(message))
             if message == format!("MCP keepalive tools/list timed out after {MCP_KEEPALIVE_PROBE_TIMEOUT_SECS}s")
     ));
     assert!(client.ping_unsupported);
-    assert_eq!(client.cached_tools().len(), 1);
+    assert_eq!(client.cached_tools(), discovered);
     assert_eq!(
         log.lock().unwrap().sent,
         [
-            request(1, "ping", json!({})),
-            request(2, "tools/list", json!({}))
+            request(1, "tools/list", json!({})),
+            request(2, "ping", json!({})),
+            request(3, "tools/list", json!({}))
         ]
     );
 }

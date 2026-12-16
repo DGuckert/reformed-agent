@@ -688,6 +688,8 @@ mod tests {
         let standalone = session_mcp_server_configs(servers, None);
         assert!(!standalone[0].1.allows_tool("read"));
         assert!(standalone[1].1.allows_tool("read"));
+        assert!(standalone[3].1.allows_tool("read_doc"));
+        assert!(standalone[3].1.allows_tool("exec_sql"));
         let yaml = serde_yaml::to_value(servers).unwrap();
         assert_eq!(yaml[0]["allowed_tools"].as_sequence().unwrap().len(), 0);
         assert!(yaml[1].get("allowed_tools").is_none());
