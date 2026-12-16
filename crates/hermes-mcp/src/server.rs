@@ -394,23 +394,31 @@ impl McpServer {
         }))
     }
 
+    fn response_id(message: &Value) -> Option<&Value> {
+        match message.get("id") {
+            Some(id) if id.is_string() || id.is_number() => Some(id),
+            None if message["jsonrpc"] == "2.0" && message["method"].is_string() => None,
+            _ => Some(&Value::Null),
+        }
+    }
+
     /// Handle one JSON-RPC message and build its response, or `None` for a
     /// notification, which gets no reply.
     async fn answer(&self, message: Value) -> Option<Value> {
-        let id = message.get("id");
+        let id = Self::response_id(&message)?;
         let method = message.get("method").and_then(Value::as_str);
-        if message["jsonrpc"] != "2.0"
-            || id.is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
-            || method.is_none()
-        {
+        if message["jsonrpc"] != "2.0" || id.is_null() || method.is_none() {
             return Some(serde_json::json!({
                 "jsonrpc": "2.0",
                 "error": {"code": -32600, "message": "Invalid Request"},
-                "id": Value::Null,
+                "id": id,
             }));
-        };
-        // An id-less message is a notification, never a tool request.
-        let id = id?;
+        }
+        if message.get("params").is_some_and(|p| !p.is_object()) {
+            return Some(serde_json::json!({
+                "jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params"}
+            }));
+        }
         let params = message
             .get("params")
             .cloned()
@@ -436,20 +444,37 @@ impl McpServer {
         })
     }
 
+    fn omitted_reply(id: &Value) -> Value {
+        serde_json::json!({
+            "jsonrpc":"2.0","id":id,
+            "error":{"code":-32000,"message":"Request processed. Reply too large. Do not retry."}
+        })
+    }
+
     async fn answer_batch(&self, batch: Vec<Value>, limit: usize) -> Option<Value> {
+        // Reserve one correlated error per request before any tool can run.
+        let mut reserved = 1;
+        for id in batch.iter().filter_map(Self::response_id) {
+            reserved += Self::omitted_reply(id).to_string().len() + 1;
+            if reserved > limit {
+                return Some(serde_json::json!({
+                    "jsonrpc":"2.0","id":null,
+                    "error":{"code":-32000,"message":"Batch too large. No requests processed."}
+                }));
+            }
+        }
         let mut replies = Vec::new();
-        let mut bytes = 2; // Array brackets.
         for message in batch {
             if let Some(reply) = self.answer(message).await {
-                bytes += reply.to_string().len() + usize::from(!replies.is_empty());
-                if bytes > limit {
-                    return Some(serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "error": {"code": -32000, "message": "Batch response exceeds message limit"},
-                        "id": Value::Null,
-                    }));
+                let omitted = Self::omitted_reply(&reply["id"]);
+                let available = limit - reserved + omitted.to_string().len();
+                let size = reply.to_string().len();
+                if size > available {
+                    replies.push(omitted);
+                } else {
+                    reserved = limit - (available - size);
+                    replies.push(reply);
                 }
-                replies.push(reply);
             }
         }
         (!replies.is_empty()).then_some(Value::Array(replies))
@@ -1348,14 +1373,27 @@ mod tests {
             {"jsonrpc":"2.0","result":{},"id":1},
             {"jsonrpc":"2.0","result":{},"id":2},
         ]);
-        let limit = expected.to_string().len();
+        let limit = json!([
+            McpServer::omitted_reply(&json!(1)),
+            McpServer::omitted_reply(&json!(2)),
+        ])
+        .to_string()
+        .len();
         assert_eq!(
             server.answer_batch(requests.clone(), limit).await,
-            Some(expected)
+            Some(expected.clone())
         );
         let error = server.answer_batch(requests, limit - 1).await.unwrap();
         assert_eq!(error["error"]["code"], -32000);
         assert_eq!(error.get("id"), Some(&Value::Null));
+        let requests = vec![
+            json!({"jsonrpc":"2.0","method":"initialize","id":1}),
+            json!({"jsonrpc":"2.0","method":"ping","id":2}),
+        ];
+        let replies = server.answer_batch(requests, limit).await.unwrap();
+        assert_eq!(replies[0], McpServer::omitted_reply(&json!(1)));
+        assert_eq!(replies[1], expected[1]);
+        assert!(replies.to_string().len() <= limit);
     }
 
     #[tokio::test]
@@ -1367,17 +1405,25 @@ mod tests {
             {"jsonrpc":"2.0","method":"ping","id":[]},
             {"jsonrpc":"2.0","method":"ping","id":{}},
             {"jsonrpc":"2.0","method":"ping","id":null},
-            {"jsonrpc":"2.0","method":"ping","id":1.5},
             {"jsonrpc":"2.0","method":"ping","id":true},
             {"jsonrpc":"2.0","method":"tools/call"},
+            {"jsonrpc":"2.0","method":"initialize","id":3,"params":5},
+            {"jsonrpc":"2.0","method":"ping","id":1.5},
         ]);
         let replies = run_stdio_requests(&server, &[requests]).await;
         let batch = replies[0].as_array().unwrap();
-        assert_eq!(batch.len(), 7);
-        for reply in batch {
+        assert_eq!(batch.len(), 8);
+        for reply in &batch[..6] {
             assert_eq!(reply["error"]["code"], -32600);
+        }
+        assert_eq!(batch[0]["id"], 1);
+        assert_eq!(batch[1]["id"], 2);
+        for reply in &batch[2..6] {
             assert_eq!(reply.get("id"), Some(&Value::Null));
         }
+        assert_eq!(batch[6]["error"]["code"], -32602);
+        assert_eq!(batch[6]["id"], 3);
+        assert_eq!(batch[7], json!({"jsonrpc":"2.0","id":1.5,"result":{}}));
     }
 
     #[tokio::test]
