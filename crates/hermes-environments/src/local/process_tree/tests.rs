@@ -316,10 +316,10 @@ fn proc_stats_fails_closed_on_a_stat_it_cannot_parse() {
 /// A remembered session with no process left in it is forgotten, and
 /// the tree reads as ended.
 #[test]
-fn signal_sessions_forgets_a_session_with_no_live_member() {
+fn a_rescan_forgets_a_session_with_no_live_member() {
     let tree = tree_of(libc::pid_t::MAX);
     track(&tree, libc::pid_t::MAX);
-    tree.signal_sessions(0);
+    tree.remember_sessions();
     assert!(tracked(&tree).is_empty());
     assert!(tree.sessions_ended());
 }

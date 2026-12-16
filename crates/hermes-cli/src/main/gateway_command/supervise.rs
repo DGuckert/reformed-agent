@@ -4,6 +4,9 @@
 /// The supervising gateway's children run this binary's `gateway run`.
 const SUPERVISED_CHILD_ARGS: [&str; 2] = ["gateway", "run"];
 
+static SUPERVISOR_LAUNCH_TOKEN: std::sync::LazyLock<Option<String>> =
+    std::sync::LazyLock::new(hermes_gateway::multiplex::supervisor_token);
+
 /// Starts the supervisor when the gateway for `home` should be one: `home` is the default
 /// profile's, its `config.yaml` (`config`) sets `gateway.multiplex_profiles`, and this process is
 /// not itself a supervised child. With the setting off it does nothing, so the gateway runs
@@ -21,13 +24,13 @@ fn profile_supervisor_for(
     {
         return Ok(None);
     }
-    use hermes_gateway::multiplex::{plan_migration, profiles_to_serve, Supervisor};
+    use hermes_gateway::multiplex::{profiles_to_serve, supervisor_holds, Supervisor};
     let set = profiles_to_serve(root)?;
-    let colliding = plan_migration(root, &[], None)?.colliding;
+    let holds = supervisor_holds(&set, config, |home| gateway_lock_holder(home).is_some());
     let (mut children, mut held) = (Vec::new(), Vec::new());
     for (name, home) in set.served.into_iter().skip(1).chain(set.parked) {
-        if colliding.contains(&name) {
-            held.push((name, CREDENTIAL_CLASH.to_string()));
+        if let Some(reason) = holds.get(&name) {
+            held.push((name, reason.to_string()));
         } else {
             if let Some(warning) = loose_env_warning(&name, &home) {
                 println!("Warning: {warning}");
@@ -48,9 +51,6 @@ fn profile_supervisor_for(
     }
     Ok(Some(Supervisor::start(config, children, held)))
 }
-
-const CREDENTIAL_CLASH: &str = "it holds a bot credential an earlier profile holds; see \
-     `reformed gateway migrate --multiplex --dry-run`";
 
 /// A warning when `home`'s `.env` can be read by other users. Every child runs as the same user,
 /// so a cleared environment keeps one profile's secrets out of another's process, not off disk.
@@ -137,11 +137,30 @@ fn supervised_profile_action(
     use hermes_gateway::multiplex::{park, request_restart, unpark, ChildState};
     let action = action.filter(|a| matches!(*a, "stop" | "start" | "restart" | "status"))?;
     let (name, status) = supervising_gateway(home, live)?;
+    let state = &status.children[&name];
+    match state {
+        ChildState::Held { .. } if gateway_lock_holder(home).is_none() => {
+            let message = format!("Gateway {action}: '{name}' is {}.", state.describe());
+            return Some(if action == "status" {
+                writeln!(out, "{message}")
+            } else {
+                Err(std::io::Error::other(message))
+            });
+        }
+        ChildState::Elsewhere { .. } | ChildState::Held { .. } => {
+            // Stop the independent gateway through its normal command. Park first
+            // so the supervisor won't take over as soon as its lock is released.
+            if action == "stop" {
+                return park(home).err().map(Err);
+            }
+            return None;
+        }
+        _ => {}
+    }
     let host = format!(
         "the default profile's gateway (PID {})",
         status.supervisor_pid
     );
-    let state = &status.children[&name];
     let result = match action {
         "stop" => park(home).and_then(|()| {
             writeln!(out, "Gateway stop: parked '{name}'; {host} stops its gateway. `reformed --profile {name} gateway start` serves it again.")
@@ -238,8 +257,18 @@ mod gateway_supervise_tests {
     async fn with_the_setting_on_each_named_profile_is_supervised_and_clashes_are_held() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::write(root.join(".env"), "TELEGRAM_BOT_TOKEN=shared\n").unwrap();
+        let mut config = hosting(true);
+        config.platforms.insert(
+            "telegram".into(),
+            hermes_config::PlatformConfig {
+                enabled: true,
+                token: Some("shared".into()),
+                ..Default::default()
+            },
+        );
         named(root, "clash", "TELEGRAM_BOT_TOKEN=shared\n");
+        let broken = named(root, "broken", "B=1\n");
+        std::fs::create_dir(broken.join("config.yaml")).unwrap();
         std::fs::write(named(root, "rest", "B=2\n").join(PARKED_MARKER), "").unwrap();
         let work = named(root, "work", "A=1\n");
         #[cfg(unix)]
@@ -254,16 +283,22 @@ mod gateway_supervise_tests {
         }
         assert_eq!(loose_env_warning("work", &work), None);
         let missing = || Ok(PathBuf::from("/no/such/program"));
-        let supervisor = profile_supervisor_for(root, &hosting(true), false, missing)
+        let supervisor = profile_supervisor_for(root, &config, false, missing)
             .unwrap()
             .expect("supervising");
         let status = supervisor.status();
         let names: Vec<&str> = status.children.keys().map(String::as_str).collect();
         assert!(names.contains(&"clash"), "{names:?}");
+        assert!(matches!(
+            status.children.get("broken"),
+            Some(ChildState::Held { reason }) if reason.contains("settings")
+        ));
         assert_eq!(
             status.children["clash"],
             ChildState::Held {
-                reason: CREDENTIAL_CLASH.into()
+                reason: "another profile holds the same bot credential; see \
+                         `reformed gateway migrate --multiplex --dry-run`"
+                    .into()
             }
         );
         supervisor.stop().await;
@@ -339,6 +374,45 @@ mod gateway_supervise_tests {
     }
 
     #[test]
+    fn an_independent_gateway_keeps_its_own_lifecycle_commands() {
+        let (_tmp, work) = supervised(ChildState::Elsewhere { pid: Some(42) });
+        for action in ["status", "start", "restart"] {
+            assert_eq!(act(&work, action, true), None);
+            assert!(!work.join(PARKED_MARKER).exists());
+            assert!(!work.join(RESTART_MARKER).exists());
+        }
+        assert_eq!(act(&work, "stop", true), None);
+        assert!(work.join(PARKED_MARKER).is_file());
+        std::fs::remove_file(work.join(PARKED_MARKER)).unwrap();
+        std::fs::create_dir(work.join(PARKED_MARKER)).unwrap();
+        let result = supervised_profile_action(&work, Some("stop"), |_, _| true, &mut Vec::new());
+        assert!(result.unwrap().is_err());
+    }
+
+    #[test]
+    fn a_held_profile_reports_the_reason_without_claiming_to_control_a_child() {
+        let (_tmp, work) = supervised(ChildState::Held {
+            reason: "credential clash".into(),
+        });
+        assert_eq!(
+            act(&work, "status", true).unwrap(),
+            "Gateway status: 'work' is not served: credential clash.\n"
+        );
+        for action in ["start", "restart", "stop"] {
+            let mut out = Vec::new();
+            let result = supervised_profile_action(&work, Some(action), |_, _| true, &mut out);
+            let err = result.unwrap().unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("Gateway {action}: 'work' is not served: credential clash.")
+            );
+            assert!(out.is_empty());
+            assert!(!work.join(PARKED_MARKER).exists());
+            assert!(!work.join(RESTART_MARKER).exists());
+        }
+    }
+
+    #[test]
     fn restarting_a_parked_profile_says_to_start_it() {
         let (_tmp, work) = supervised(ChildState::Parked);
         assert_eq!(
@@ -357,6 +431,7 @@ mod gateway_supervise_tests {
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(supervised_children_report(empty.path(), |_, _| true), None);
         assert!(!supervisor_is_live(empty.path(), 2_147_483_647));
+        assert_eq!(gateway_lock_holder(empty.path()), None);
     }
 
     #[tokio::test]
@@ -384,6 +459,24 @@ mod gateway_supervise_tests {
             cli, status, None, false, false, false, None, false, false, false, false,
         );
         done.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_held_profile_running_independently_can_still_be_stopped() {
+        use std::os::unix::io::AsRawFd;
+        let (_tmp, work) = supervised(ChildState::Held {
+            reason: "credential clash".into(),
+        });
+        let lock = std::fs::File::create(work.join("gateway.lock")).unwrap();
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+        assert_eq!(act(&work, "status", true), None);
+        assert_eq!(act(&work, "stop", true), None);
+        assert!(work.join(PARKED_MARKER).is_file());
+        drop(lock);
+        let result = supervised_profile_action(&work, Some("start"), |_, _| true, &mut Vec::new());
+        assert!(result.unwrap().is_err());
+        assert!(work.join(PARKED_MARKER).is_file());
     }
 
     #[cfg(unix)]

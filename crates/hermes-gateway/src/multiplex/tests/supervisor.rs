@@ -19,10 +19,14 @@ const FAKE_CHILD: &str = "multiplex::tests::supervisor::fake_child";
 /// the environment its tools would get. Run any other way, it does nothing.
 #[test]
 fn fake_child() {
-    let Some(token) = supervisor_token() else {
+    // A plain test run must never write outside a supervisor-created fixture.
+    let Some(home) = std::env::var_os("HERMES_HOME").map(PathBuf::from) else {
         return;
     };
-    let home = PathBuf::from(std::env::var_os("HERMES_HOME").expect("HERMES_HOME is set"));
+    if !home.join("mode").is_file() {
+        return;
+    }
+    let token = std::env::var(SUPERVISOR_TOKEN_VAR).expect("fixture requires its launch token");
     let mut starts = fs::read_to_string(home.join("starts")).unwrap_or_default();
     starts.push_str("start\n");
     fs::write(home.join("starts"), starts).unwrap();
@@ -39,11 +43,56 @@ fn fake_child() {
     fs::write(home.join("env.txt"), dump(std::env::vars().collect())).unwrap();
     let tools = hermes_core::subprocess_env::hermes_subprocess_env(false);
     fs::write(home.join("tool-env.txt"), dump(tools.into_iter().collect())).unwrap();
+    if mode == "binary" {
+        std::io::Write::write_all(&mut std::io::stdout(), b"\xff\n").unwrap();
+    }
+    if mode == "noisy" {
+        // A valid suffix on an oversized record must not signal readiness.
+        println!("\n{}{}", " ".repeat(1024 * 1024), ready_line(&token));
+        // Pass a second pipe's worth of output before signalling the test.
+        println!("{}", "x".repeat(1024 * 1024));
+        fs::write(home.join("sent"), []).unwrap();
+        while !home.join("proceed").exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     println!("\n{}", ready_line(&token));
     if mode == "stubborn" {
         std::thread::sleep(Duration::from_secs(600));
     }
     let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
+    if mode == "flush" {
+        // More than a pipe buffer, after the supervisor has closed stdin.
+        std::io::Write::write_all(&mut std::io::stdout(), &vec![b'\n'; 1024 * 1024]).unwrap();
+        fs::write(home.join("flushed"), []).unwrap();
+    }
+}
+
+#[test]
+fn only_a_nonempty_launch_token_marks_a_supervised_process() {
+    const PROBE: &str = "REFORMED_TEST_SUPERVISOR_PROBE";
+    if let Ok(expected) = std::env::var(PROBE) {
+        assert_eq!(
+            supervisor_token(),
+            (!expected.is_empty()).then_some(expected)
+        );
+        return;
+    }
+    for token in [None, Some(""), Some("fixture")] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "multiplex::tests::supervisor::only_a_nonempty_launch_token_marks_a_supervised_process",
+        ]);
+        command.env_remove(SUPERVISOR_TOKEN_VAR);
+        command.env(PROBE, token.unwrap_or_default());
+        if let Some(token) = token {
+            command.env(SUPERVISOR_TOKEN_VAR, token);
+        }
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+    }
 }
 
 /// The supervisor's environment: what its default profile's `.env` and launch put there.
@@ -99,9 +148,9 @@ fn starts(home: &Path) -> usize {
         .unwrap_or(0)
 }
 
-/// Waits up to a minute for `done`, which is given the children's states.
+/// Polls the children's states for up to ten seconds.
 async fn until(supervisor: &Supervisor, what: &str, done: impl Fn(&States) -> bool) {
-    for _ in 0..1200 {
+    for _ in 0..200 {
         if done(&supervisor.status().children) {
             return;
         }
@@ -111,6 +160,109 @@ async fn until(supervisor: &Supervisor, what: &str, done: impl Fn(&States) -> bo
 }
 
 type States = std::collections::BTreeMap<String, ChildState>;
+
+#[tokio::test]
+async fn graceful_shutdown_drains_the_childs_final_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = child(root, "work", "flush", "A=1");
+    let flushed = work.1.join("flushed");
+    let supervisor = Supervisor::start(config(root, Arc::new(no_lock)), vec![work], vec![]);
+    until(&supervisor, "ready", |c| running(c, "work").is_some()).await;
+    supervisor.stop().await;
+    assert!(flushed.is_file());
+}
+
+#[tokio::test]
+async fn persisted_status_names_this_supervisor_and_cleanup_tolerates_a_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = root.join(CHILDREN_FILE);
+    let start = || Supervisor::start(config(root, Arc::new(no_lock)), vec![], vec![]);
+    let supervisor = start();
+    let saved = crate::multiplex::read_status(root).unwrap();
+    assert_eq!(saved.supervisor_pid, std::process::id());
+    assert_eq!(saved, supervisor.status());
+    supervisor.stop().await;
+    assert!(!path.exists());
+
+    // An unrelated directory must survive a failed write and a failed remove.
+    fs::create_dir(&path).unwrap();
+    let supervisor = start();
+    assert_eq!(supervisor.status().supervisor_pid, std::process::id());
+    supervisor.stop().await;
+    assert!(path.is_dir());
+}
+
+#[tokio::test]
+async fn an_oversized_record_cannot_signal_ready_or_hide_the_next_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = child(tmp.path(), "work", "noisy", "A=1");
+    let home = work.1.clone();
+    let supervisor = Supervisor::start(config(tmp.path(), Arc::new(no_lock)), vec![work], vec![]);
+    until(&supervisor, "output drained", |_| {
+        home.join("sent").exists()
+    })
+    .await;
+    let initial = supervisor.status();
+    fs::write(home.join("proceed"), []).unwrap();
+    until(&supervisor, "ready", |c| running(c, "work").is_some()).await;
+    supervisor.stop().await;
+    assert_eq!(initial.children["work"], ChildState::Starting);
+    assert_eq!(starts(&home), 1);
+}
+
+#[tokio::test]
+async fn stopping_during_restart_grace_does_not_launch_a_replacement() {
+    use std::sync::atomic::AtomicUsize;
+    let tmp = tempfile::tempdir().unwrap();
+    let work = child(tmp.path(), "work", "stubborn", "A=1");
+    let home = work.1.clone();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let attempts = checks.clone();
+    let mut cfg = config(
+        tmp.path(),
+        Arc::new(move |_| {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            None
+        }),
+    );
+    cfg.stop_grace = Duration::from_secs(1);
+    let supervisor = Supervisor::start(cfg, vec![work], vec![]);
+    until(&supervisor, "ready", |c| running(c, "work").is_some()).await;
+    request_restart(&home).unwrap();
+    until(&supervisor, "restart consumed", |_| {
+        !home.join(crate::multiplex::RESTART_MARKER).exists()
+    })
+    .await;
+    supervisor.stop().await;
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+    assert_eq!(starts(&home), 1);
+}
+
+#[tokio::test]
+async fn a_restart_request_interrupts_crash_backoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let crash = child(root, "work", "crash", "A=1");
+    let home = crash.1.clone();
+    let mut config = config(root, Arc::new(no_lock));
+    config.backoff_base = Duration::from_secs(300);
+    config.backoff_cap = config.backoff_base;
+    let supervisor = Supervisor::start(config, vec![crash], vec![]);
+    until(&supervisor, "backoff", |c| {
+        matches!(c.get("work"), Some(ChildState::Waiting { seconds: 300 }))
+    })
+    .await;
+    fs::write(home.join("mode"), "serve").unwrap();
+    request_restart(&home).unwrap();
+    until(&supervisor, "requested restart", |c| {
+        running(c, "work").is_some()
+    })
+    .await;
+    assert_eq!(starts(&home), 2);
+    supervisor.stop().await;
+}
 
 fn running(children: &States, name: &str) -> Option<u32> {
     match children.get(name) {
@@ -138,7 +290,7 @@ async fn a_canary_secret_never_reaches_another_profiles_child() {
         "DEFAULT_SECRET=canary-default\nTZ=Australia/Hobart\n",
     )
     .unwrap();
-    let alpha = child(root, "alpha", "serve", "ALPHA_SECRET=canary-alpha");
+    let alpha = child(root, "alpha", "binary", "ALPHA_SECRET=canary-alpha");
     let beta = child(root, "beta", "serve", "BETA_SECRET=canary-beta");
     let homes = [alpha.1.clone(), beta.1.clone()];
     let supervisor = Supervisor::start(config(root, Arc::new(no_lock)), vec![alpha, beta], vec![]);
@@ -255,7 +407,6 @@ async fn a_profile_whose_lock_another_gateway_holds_is_skipped_until_it_is_free(
         c.get("solo") == Some(&ChildState::Elsewhere { pid: Some(4242) })
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(starts(&home), 0);
     held.store(false, Ordering::SeqCst);
     until(&supervisor, "the start", |c| running(c, "solo").is_some()).await;
@@ -283,7 +434,10 @@ async fn park_unpark_and_restart_act_on_one_child_only() {
     })
     .await;
     request_restart(&homes[0]).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    until(&supervisor, "the parked restart to be consumed", |_| {
+        !homes[0].join(crate::multiplex::RESTART_MARKER).exists()
+    })
+    .await;
     assert_eq!(starts(&homes[0]), 1);
     assert!(unpark(&homes[0]).unwrap());
     until(&supervisor, "the unpark", |c| running(c, "work").is_some()).await;
@@ -366,7 +520,7 @@ async fn stop_child_kills_descendant_process_tree() {
         hermes_environments::local::process_tree::spawn(&mut cmd).expect("spawn test child");
     let stdin = child.stdin.take();
     #[cfg(unix)]
-    let grandchild: i32 = {
+    let grandchild: u32 = {
         use tokio::io::AsyncBufReadExt;
         let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
         lines
@@ -380,20 +534,15 @@ async fn stop_child_kills_descendant_process_tree() {
     };
     crate::multiplex::supervisor::stop_child(child, stdin, tree, Duration::from_millis(50)).await;
     #[cfg(unix)]
-    {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        // SAFETY: signal 0 probes whether the grandchild pid still exists.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        assert_ne!(unsafe { libc::kill(grandchild, 0) }, 0);
-    }
+    assert_pid_dead(grandchild).await;
 }
 
-fn assert_pid_dead(pid: u32) {
+fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: signal 0 probes whether the grandchild pid still exists.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0);
+        unsafe { libc::kill(pid as i32, 0) == 0 }
     }
     #[cfg(windows)]
     {
@@ -402,8 +551,19 @@ fn assert_pid_dead(pid: u32) {
             .output()
             .unwrap();
         let out = String::from_utf8_lossy(&status.stdout);
-        assert!(!out.contains(&pid.to_string()), "pid {pid} survived: {out}");
+        assert!(status.status.success(), "{out}");
+        out.contains(&pid.to_string())
     }
+}
+
+async fn assert_pid_dead(pid: u32) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pid_is_alive(pid) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("pid {pid} survived gateway shutdown"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -414,6 +574,9 @@ async fn stop_child_kills_descendant_after_graceful_exit() {
         Path::new("sh"),
         vec![
             OsString::from("-c"),
+            #[cfg(target_os = "linux")]
+            OsString::from("setsid sh -c 'echo $$; exec sleep 30' & cat >/dev/null"),
+            #[cfg(not(target_os = "linux"))]
             OsString::from("sleep 30 >/dev/null 2>&1 & echo $!; cat >/dev/null"),
         ],
     );
@@ -446,6 +609,5 @@ async fn stop_child_kills_descendant_after_graceful_exit() {
         .parse()
         .unwrap();
     crate::multiplex::supervisor::stop_child(child, stdin, tree, Duration::from_secs(10)).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_pid_dead(grandchild);
+    assert_pid_dead(grandchild).await;
 }

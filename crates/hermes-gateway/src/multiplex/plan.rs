@@ -70,6 +70,56 @@ pub fn plan_migration(
     Ok(plan)
 }
 
+/// Reserve the running gateways' credentials before considering new children.
+/// Start served profiles before parked ones and hold any we cannot inspect.
+pub fn supervisor_holds(
+    set: &ServedSet,
+    config: &hermes_config::config::GatewayConfig,
+    running: impl Fn(&Path) -> bool,
+) -> BTreeMap<String, &'static str> {
+    let mut held = BTreeMap::new();
+    let fingerprints = Fingerprints::random();
+    let mut holders = Holders::new();
+    let mut plan = MigrationPlan::default();
+    let default = ProfileFiles {
+        config: config.clone(),
+        env: BTreeMap::new(),
+    };
+    claim_credentials("default", &default, &fingerprints, &mut holders, &mut plan);
+    let (live, waiting): (Vec<_>, Vec<_>) = set
+        .served
+        .iter()
+        .skip(1)
+        .chain(&set.parked)
+        .partition(|(_, home)| running(home));
+    let independent = set
+        .standalone
+        .iter()
+        .filter(|(_, home)| running(home))
+        .chain(live)
+        .map(|profile| (profile, true));
+    let children = waiting.into_iter().map(|profile| (profile, false));
+    for ((name, home), independent) in independent.chain(children) {
+        let Some(files) = read_profile(name, home, &mut plan.blockers) else {
+            held.insert(name.clone(), "its settings could not be read");
+            continue;
+        };
+        claim_credentials(name, &files, &fingerprints, &mut holders, &mut plan);
+        if plan.colliding.last() == Some(name) {
+            held.insert(
+                name.clone(),
+                "another profile holds the same bot credential; see \
+                 `reformed gateway migrate --multiplex --dry-run`",
+            );
+            // A blocked child never launches its other bots.
+            if !independent {
+                holders.retain(|_, owner| *owner != name);
+            }
+        }
+    }
+    held
+}
+
 /// The plan's profile lists, with a notice for each folder that is not a profile name.
 fn new_plan(set: &ServedSet) -> MigrationPlan {
     let names = |list: &[(String, PathBuf)]| -> Vec<String> {

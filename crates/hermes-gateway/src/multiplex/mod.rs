@@ -29,7 +29,7 @@ pub use control::{
 };
 pub use credentials::{BotCredential, Fingerprints, BOT_CREDENTIALS};
 pub use output::{PlanStatus, NOT_READ};
-pub use plan::{plan_migration, MigrationPlan};
+pub use plan::{plan_migration, supervisor_holds, MigrationPlan};
 pub use routes::{match_profile_route, parse_profile_routes, ProfileRoute};
 pub use served::{
     profile_is_parked, profile_is_standalone, profiles_to_serve, ServedSet, PARKED_MARKER,

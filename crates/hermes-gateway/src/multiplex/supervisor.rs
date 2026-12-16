@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -187,18 +187,10 @@ impl Watcher {
         set_status(&self.status, &self.config.root, Some((&self.name, state)));
     }
 
-    /// Waits `delay`: whether the supervisor is stopping, or has gone without saying so.
-    async fn wait(&mut self, delay: Duration) -> bool {
-        let mut stop = self.stop.clone();
-        tokio::select! {
-            () = tokio::time::sleep(delay) => *self.stop.borrow(),
-            _ = stop.wait_for(|stopping| *stopping) => true,
-        }
-    }
-
     async fn supervise(mut self) {
         let mut crashes = 0;
-        loop {
+        // A stop may arrive during the previous child's restart grace period.
+        while !*self.stop.borrow() {
             let config = self.config.clone();
             // A restart asked for while no child runs is met by the next start.
             take_restart_request(&self.home);
@@ -227,9 +219,22 @@ impl Watcher {
                     Ended::Stopping => return,
                 }
             };
+            let backing_off = matches!(state, ChildState::Waiting { .. });
             self.set(state);
-            if self.wait(delay).await {
-                return;
+            let resume = tokio::time::sleep(delay);
+            tokio::pin!(resume);
+            let mut poll = tokio::time::interval(config.poll);
+            loop {
+                tokio::select! {
+                    _ = self.stop.wait_for(|stopping| *stopping) => return,
+                    () = &mut resume => break,
+                    _ = poll.tick(), if backing_off => {
+                        if profile_is_parked(&self.home) || take_restart_request(&self.home) {
+                            crashes = 0;
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
@@ -249,9 +254,10 @@ impl Watcher {
             }
         };
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
+        let mut stdout = child.stdout.take();
         let started = Instant::now();
-        let ended = self.watch(&mut child, stdout, &token).await;
+        let ended = self.watch(&mut child, stdout.as_mut(), &token).await;
+        child.stdout = stdout;
         stop_child(child, stdin, tree, config.stop_grace).await;
         match ended {
             Some(ended) => ended,
@@ -261,27 +267,52 @@ impl Watcher {
         }
     }
 
-    /// Relays the child's output until it exits (`None`) or a request ends its run.
+    /// Read bounded chunks. A suffix of an oversized record is never a readiness line.
+    async fn drain_output(
+        &self,
+        stdout: &mut ChildStdout,
+        token: &str,
+        pid: u32,
+    ) -> std::io::Result<()> {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        let mut continued = false;
+        while (&mut reader)
+            .take(1024)
+            .read_until(b'\n', &mut line)
+            .await?
+            != 0
+        {
+            let complete = line.ends_with(b"\n");
+            if !continued
+                && complete
+                && std::str::from_utf8(&line).is_ok_and(|text| is_ready_line(text, token))
+            {
+                self.set(ChildState::Running { pid });
+                tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
+                break;
+            }
+            continued = !complete;
+            line.clear();
+        }
+        Ok(())
+    }
+
+    /// Keep the drain future alive across ticks so partial records stay intact.
     async fn watch(
         &mut self,
         child: &mut Child,
-        stdout: Option<ChildStdout>,
+        stdout: Option<&mut ChildStdout>,
         token: &str,
     ) -> Option<Ended> {
-        let mut lines = stdout.map(|out| BufReader::new(out).lines());
+        let drain = self.drain_output(stdout?, token, child.id().unwrap_or_default());
+        tokio::pin!(drain);
         let mut ticker = tokio::time::interval(self.config.poll);
         let mut stop = self.stop.clone();
         loop {
             tokio::select! {
-                line = next_line(&mut lines) => match line {
-                    Some(line) if is_ready_line(&line, token) => {
-                        let pid = child.id().unwrap_or_default();
-                        self.set(ChildState::Running { pid });
-                    }
-                    Some(line) => println!("[{}] {line}", self.name),
-                    None => lines = None,
-                },
-                _ = child.wait() => return None,
+                _ = &mut drain => return None,
+                () = wait_for_exit(child) => return None,
                 _ = ticker.tick() => {
                     if profile_is_parked(&self.home) {
                         return Some(Ended::Parked);
@@ -296,12 +327,14 @@ impl Watcher {
     }
 }
 
-/// The next line of the child's output; pending for ever once it has closed.
-async fn next_line(lines: &mut Option<tokio::io::Lines<BufReader<ChildStdout>>>) -> Option<String> {
-    match lines {
-        Some(lines) => lines.next_line().await.ok().flatten(),
-        None => std::future::pending().await,
+/// Keep a Unix group leader unreaped until the last signal to its group.
+async fn wait_for_exit(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        hermes_environments::local::process_tree::wait_unreaped(pid).await;
     }
+    #[cfg(windows)]
+    let _ = child.wait().await;
 }
 
 /// Closes the child's stdin, which asks it to stop, waits up to `grace`, and terminates its
@@ -313,11 +346,36 @@ pub(super) async fn stop_child(
     tree: hermes_environments::local::process_tree::ProcessTree,
     grace: Duration,
 ) {
+    #[cfg(target_os = "linux")]
+    tree.remember_sessions();
     drop(stdin);
-    let exited = tokio::time::timeout(grace, child.wait()).await.is_ok();
+    // Drain final writes without waiting for a descendant to close the pipe.
+    let shutdown = async {
+        let Some(mut output) = child.stdout.take() else {
+            return wait_for_exit(&mut child).await;
+        };
+        let mut sink = tokio::io::sink();
+        let exit = wait_for_exit(&mut child);
+        tokio::pin!(exit);
+        tokio::select! {
+            () = &mut exit => {}
+            _ = tokio::io::copy(&mut output, &mut sink) => exit.await,
+        }
+    };
+    let _ = tokio::time::timeout(grace, shutdown).await;
     let _ = tree.kill();
-    if !exited {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
+    // Reap the leader, including when it exited whilst we waited for the group.
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn waiting_for_a_reaped_child_needs_no_process_id() {
+    let mut child = tokio::process::Command::new("true").spawn().unwrap();
+    assert!(child.wait().await.unwrap().success());
+    assert!(child.id().is_none());
+    tokio::time::timeout(Duration::from_secs(2), wait_for_exit(&mut child))
+        .await
+        .expect("a reaped child is already finished");
 }

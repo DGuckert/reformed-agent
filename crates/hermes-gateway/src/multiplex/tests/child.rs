@@ -119,8 +119,13 @@ fn only_the_ready_line_with_the_childs_token_counts() {
 
 #[tokio::test]
 async fn input_closed_resolves_once_its_input_ends() {
-    let input: &[u8] = b"anything the supervisor sends\n";
-    tokio::time::timeout(std::time::Duration::from_secs(5), input_closed(input))
+    use std::io::Write;
+    let (input, mut supervisor) = std::io::pipe().unwrap();
+    let mut closed = std::pin::pin!(input_closed(input));
+    supervisor.write_all(b"still here\n").unwrap();
+    assert!(futures::poll!(closed.as_mut()).is_pending());
+    drop(supervisor);
+    tokio::time::timeout(std::time::Duration::from_secs(5), closed)
         .await
         .expect("closed input ends the wait");
 }

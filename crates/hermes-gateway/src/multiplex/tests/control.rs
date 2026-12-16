@@ -26,9 +26,11 @@ fn park_unpark_and_restart_requests_are_owner_only_files() {
 
     assert!(!take_restart_request(home));
     request_restart(home).unwrap();
+    assert!(home.join(RESTART_MARKER).is_file());
     #[cfg(unix)]
     assert_eq!(mode(&home.join(RESTART_MARKER)), 0o600);
     assert!(take_restart_request(home));
+    assert!(!home.join(RESTART_MARKER).exists());
     assert!(!take_restart_request(home));
 }
 

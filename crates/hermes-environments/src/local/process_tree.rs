@@ -106,7 +106,7 @@ pub(super) fn spawn_in_own_session(cmd: &mut Command) -> io::Result<(Child, Proc
 /// process id, and the group id it leads, cannot be reused until the caller
 /// reaps it. Returns false, without waiting, when `pid` cannot be waited on.
 #[cfg(unix)]
-pub(super) async fn wait_unreaped(pid: u32) -> bool {
+pub async fn wait_unreaped(pid: u32) -> bool {
     use tokio::signal::unix::{signal, SignalKind};
 
     wait_unreaped_with(pid, signal(SignalKind::child()).ok()).await
@@ -239,6 +239,13 @@ impl ProcessTree {
             return Ok(());
         }
         Err(err)
+    }
+
+    /// Remember descendants before a graceful shutdown can orphan them.
+    /// Signal zero probes the groups without stopping any of their processes.
+    #[cfg(target_os = "linux")]
+    pub fn remember_sessions(&self) {
+        self.signal_sessions(0);
     }
 
     /// Signals each process group live in a session a member started, such

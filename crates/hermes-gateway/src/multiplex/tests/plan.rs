@@ -488,6 +488,63 @@ fn planning_writes_nothing_under_the_home() {
 }
 
 #[test]
+fn running_gateways_reserve_credentials_before_new_or_parked_children() {
+    use crate::multiplex::{profiles_to_serve, supervisor_holds};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let shared = "TELEGRAM_BOT_TOKEN=fixture\n";
+    let standalone = profile(root, "absent", "gateway:\n  standalone: true\n", shared);
+    let parked = profile(root, "away", "", shared);
+    fs::write(parked.join(PARKED_MARKER), "").unwrap();
+    profile(root, "busy", "", shared);
+    let copy = profile(root, "copy", "", shared);
+    let set = profiles_to_serve(root).unwrap();
+    let config = hermes_config::config::GatewayConfig::default();
+    let held = |active: Option<&Path>| {
+        supervisor_holds(&set, &config, |home| Some(home) == active)
+            .into_keys()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held(None), ["away", "copy"]);
+    assert_eq!(held(Some(&standalone)), ["away", "busy", "copy"]);
+    // The later-named gateway is already serving this bot on its own.
+    assert_eq!(held(Some(&copy)), ["away", "busy"]);
+    assert_eq!(held(Some(&parked)), ["busy", "copy"]);
+    // The dry run still reports potential conflicts across the whole migration.
+    assert_eq!(plan(root).colliding, ["away", "busy", "copy"]);
+}
+
+#[test]
+fn live_settings_hold_a_matching_bot_without_reserving_the_blocked_profiles_other_bots() {
+    use crate::multiplex::{profiles_to_serve, supervisor_holds};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let pair = "TELEGRAM_BOT_TOKEN=one\nDISCORD_BOT_TOKEN=two\n";
+    profile(root, "first", "", pair);
+    profile(root, "other", "", "DISCORD_BOT_TOKEN=two\n");
+    profile(root, "third", "", "TELEGRAM_BOT_TOKEN=one\n");
+    let mut config = hermes_config::config::GatewayConfig::default();
+    config.platforms.insert(
+        "telegram".into(),
+        hermes_config::PlatformConfig {
+            enabled: true,
+            token: Some("one".into()),
+            ..Default::default()
+        },
+    );
+    let set = profiles_to_serve(root).unwrap();
+    let held = supervisor_holds(&set, &config, |_| false);
+    assert_eq!(held.into_keys().collect::<Vec<_>>(), ["first", "third"]);
+    let running = profile(root, "running", "gateway:\n  standalone: true\n", pair);
+    let set = profiles_to_serve(root).unwrap();
+    let held = supervisor_holds(&set, &config, |home| home == running);
+    assert_eq!(
+        held.into_keys().collect::<Vec<_>>(),
+        ["first", "other", "running", "third"]
+    );
+}
+
+#[test]
 fn a_profile_sharing_two_credentials_is_listed_as_colliding_once() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

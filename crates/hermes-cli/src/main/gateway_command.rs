@@ -351,7 +351,7 @@ async fn run_gateway(
             // Listen before `gateway stop` can find this process through the pid file or ensure
             // can report it ready through the socket: a SIGTERM sent before the listeners exist
             // takes the default action and leaves the socket and state file behind.
-            let token = hermes_gateway::multiplex::supervisor_token();
+            let token = SUPERVISOR_LAUNCH_TOKEN.clone();
             let shutdown = gateway_shutdown_signal()
                 .map(|signal| or_supervisor_gone(signal, token.clone(), std::io::stdin()));
             let own_pid = std::process::id();
@@ -377,13 +377,6 @@ async fn run_gateway(
                         .await;
                 }
             });
-            let supervisor =
-                profile_supervisor_for(&home, &config, token.is_some(), std::env::current_exe)
-                    .map_err(|err| AgentError::Io(format!("Multi-profile gateway: {err}")))?;
-            println!("Gateway runtime initialized with context-aware model/provider routing.");
-            println!("Gateway is ready. Press Ctrl+C to stop.");
-            announce_ready_to_supervisor(token.as_deref(), &mut std::io::stdout())
-                .map_err(|err| AgentError::Io(err.to_string()))?;
             #[cfg(windows)]
             let shutdown = shutdown.map(|signal| async {
                 let stop = desktop.as_ref().map(|runtime| runtime.stop_requested());
@@ -392,7 +385,20 @@ async fn run_gateway(
                     Some(()) = futures::future::OptionFuture::from(stop) => {},
                 }
             });
-            let stopping = await_gateway_shutdown(shutdown).await;
+            // Startup can still fail after the PID and services are live. Route
+            // those failures through the same cleanup as a requested shutdown.
+            let mut supervisor = None;
+            let stopping = async {
+                supervisor =
+                    profile_supervisor_for(&home, &config, token.is_some(), std::env::current_exe)
+                        .map_err(|err| AgentError::Io(format!("Multi-profile gateway: {err}")))?;
+                println!("Gateway runtime initialized with context-aware model/provider routing.");
+                println!("Gateway is ready. Press Ctrl+C to stop.");
+                announce_ready_to_supervisor(token.as_deref(), &mut std::io::stdout())
+                    .map_err(|err| AgentError::Io(err.to_string()))?;
+                await_gateway_shutdown(shutdown).await
+            }
+            .await;
             // Withdraw local mode before the slower shutdown below, whilst keeping the home
             // claimed until exit: the pid file goes next, and ensure must not report ready an
             // owner that `gateway stop` can no longer find.
