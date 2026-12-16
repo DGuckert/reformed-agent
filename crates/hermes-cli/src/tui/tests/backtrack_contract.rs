@@ -485,8 +485,10 @@ fn a_history_that_changed_after_the_pick_refuses_the_rewind_and_keeps_the_edit()
 #[test]
 fn can_submit_input_gates_processing_and_backtrack_settlement() {
     let mut app = backtrack_fixture_app();
-    let mut state = TuiState::default();
-    state.processing = true;
+    let mut state = TuiState {
+        processing: true,
+        ..TuiState::default()
+    };
     assert!(!can_submit_input(&mut app, &mut state));
     assert!(state.status_message.contains("Still processing"));
     state.processing = false;
