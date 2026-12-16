@@ -188,14 +188,44 @@ fn output_index_joins_the_right_argument_events_without_item_ids() {
 }
 
 #[test]
+fn only_one_unambiguous_call_can_take_arguments_without_a_call_id() {
+    for (count, item_id) in [(1, None), (2, None), (1, Some("unmatched"))] {
+        let mut buffer = codex_guard::StreamToolCallBuffer::default();
+        for n in 0..count {
+            buffer.push_output_item(&json!({"item":{
+                "type":"function_call", "call_id":format!("call-{n}"),
+                "name":"echo", "arguments":"{}"
+            }}));
+        }
+        buffer.finish_arguments(&json!({"item_id":item_id, "arguments":"{\"value\":1}"}));
+        let (calls, reason) = buffer.finalize_completed(None);
+        if count == 1 && item_id.is_none() {
+            assert_eq!(reason, "stop");
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0].function.as_ref().unwrap().arguments.as_deref(),
+                Some(r#"{"value":1}"#)
+            );
+        } else {
+            assert!(calls.is_empty());
+            assert_eq!(reason, "incomplete");
+        }
+    }
+}
+
+#[test]
 fn conflicting_stream_identities_cannot_overwrite_a_buffered_call() {
-    for (index, item_id, call_id) in [
-        (Some(3), "two", "a"),
-        (Some(3), "one", "b"),
-        (None, "one", "b"),
+    for (index, item_id, call_id, next_name) in [
+        // A changed name must not mask a failure to check either identifier.
+        (Some(3), "two", "a", "first"),
+        (Some(3), "one", "b", "first"),
+        (None, "one", "b", "first"),
+        (Some(3), "two", "a", "second"),
+        (Some(3), "one", "b", "second"),
+        (None, "one", "b", "second"),
     ] {
         let mut buffer = codex_guard::StreamToolCallBuffer::default();
-        for (id, call, name) in [("one", "a", "first"), (item_id, call_id, "second")] {
+        for (id, call, name) in [("one", "a", "first"), (item_id, call_id, next_name)] {
             buffer.push_output_item(&json!({"output_index":index, "item":{
                 "type":"function_call", "id":id, "call_id":call, "name":name,
                 "status":"completed", "arguments":"{}"

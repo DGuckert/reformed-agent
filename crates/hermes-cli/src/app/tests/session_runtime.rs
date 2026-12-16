@@ -2612,6 +2612,11 @@ async fn test_app_impl_edge_branches_across_quorum_objective_snapshots_and_ui() 
     assert!(!App::snapshot_file_is_empty_session(&wrong_id, "s1"));
     assert!(remove_snapshot_file(&tmp.path().join("does-not-exist.json")).is_err());
 
+    // Resume skips generated one-shot files even when older snapshots have no source tag.
+    let generated = tmp.path().join(format!("{}.json", oneshot_id(1)));
+    assert!(is_non_interactive_snapshot_path(&generated));
+    assert!(!is_non_interactive_snapshot_path(&tmp.path().join("oneshot-notes.json")));
+
     let missing = tmp.path().join("Absent");
     let recorded = missing.to_string_lossy();
     assert_eq!(
