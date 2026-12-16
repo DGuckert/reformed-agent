@@ -212,6 +212,10 @@ mod tests {
             receipt: None,
         };
         let (base_snap, _) = chat.build_resume_snapshot(&probe, make_state()).unwrap();
+        assert_eq!(
+            crate::chat::canonical::DESKTOP_RESUME_BYTES,
+            crate::MAX_MESSAGE_BYTES - 1024
+        );
         let exact_row = crate::chat::canonical::DESKTOP_RESUME_BYTES - crate::json_len(&base_snap);
 
         let at_limit = ResumeSnapshotArgs {
