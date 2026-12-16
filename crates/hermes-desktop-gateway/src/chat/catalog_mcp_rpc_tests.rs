@@ -52,6 +52,21 @@ async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
     let chat = test_chat(cfg);
     let (conn, _rx) = test_conn();
 
+    // A fresh installation is empty. A broken root cannot yield a reliable total.
+    let other = tempfile::tempdir().unwrap();
+    let fresh = test_chat(GatewayConfig {
+        home_dir: Some(other.path().to_string_lossy().into_owned()),
+        ..GatewayConfig::default()
+    });
+    let installed = json!({"installed_only": true});
+    let lookup = |params| fresh.call(&conn, "plugins.catalog.lookup", params);
+    assert_eq!(lookup(installed.clone()).await.unwrap()["total"], 0);
+    std::fs::write(other.path().join("plugins"), "not a directory").unwrap();
+    assert_eq!(
+        lookup(installed).await.unwrap_err(),
+        (-32603, "Plugin discovery failed".into())
+    );
+
     // Default lookup returns builtin + valid installed slug sorted by id
     let all = chat
         .call(&conn, "plugins.catalog.lookup", Value::Null)

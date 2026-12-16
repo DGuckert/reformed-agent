@@ -211,16 +211,30 @@ pub fn disable(plugin_dir: &Path) -> io::Result<()> {
         .map(drop)
 }
 
-/// The text of a file in a plugin folder, such as its manifest; a link is
-/// refused, not followed.
+/// Read regular plugin metadata without waiting for a pipe writer.
 pub fn read_text(path: &Path) -> io::Result<String> {
-    if is_link(&std::fs::symlink_metadata(path)?) {
+    let meta = std::fs::symlink_metadata(path)?;
+    if is_link(&meta) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} is a link and is not read", path.display()),
         ));
     }
-    std::fs::read_to_string(path)
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    let mut options = std::fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A link or pipe can replace the file after the metadata check.
+        const FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        options.custom_flags(FLAGS);
+    }
+    io::read_to_string(options.read(true).open(path)?)
 }
 
 fn not_utf8(what: &str) -> io::Error {

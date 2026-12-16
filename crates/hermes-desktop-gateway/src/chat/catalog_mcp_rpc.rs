@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use hermes_agent::plugins::PluginScan;
 use hermes_config::{McpServerEntry, PlatformConfig};
 use serde_json::{json, Map, Value};
 
@@ -210,14 +211,18 @@ pub(super) async fn plugins_catalog_lookup(
     let installed_only = parse_bool_flag(&req.params, "installed_only")?;
 
     let home = req.chat.home.clone();
-    let (plugins, incomplete) = tokio::task::spawn_blocking(move || {
+    let (plugins, status) = tokio::task::spawn_blocking(move || {
         hermes_agent::PluginManager::discover_plugins_bounded(&home, scan_limit)
     })
     .await
     .map_err(discovery_failure)?;
     // Never return a filesystem-order subset with a misleading total.
-    if incomplete {
-        return Err((-32603, "Plugin directory entry limit exceeded".into()));
+    match status {
+        PluginScan::Complete => {}
+        PluginScan::EntryLimit => {
+            return Err((-32603, "Plugin directory entry limit exceeded".into()));
+        }
+        PluginScan::ReadError => return Err((-32603, "Plugin discovery failed".into())),
     }
     let matched: Vec<Value> = plugin_rows(plugins)
         .into_values()
