@@ -762,6 +762,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "lumio_coverage_gen.rs"]
 mod coverage_gen_lumio;

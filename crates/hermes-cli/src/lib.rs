@@ -95,8 +95,11 @@ fn browser_open_command(url: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new("xdg-open");
     #[cfg(target_os = "windows")]
     let cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", url]);
+        use std::os::windows::process::CommandExt;
+        // No shell: cmd.exe would end the URL at its first `&` and run the rest as
+        // commands. rundll32 hands the rest of its command line over verbatim.
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").raw_arg(url);
         c
     };
 
@@ -163,11 +166,14 @@ mod browser_guard_tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_browser_command_keeps_the_url_separate_from_the_title() {
-        let url = "https://example.test/docs";
+    fn windows_browser_command_passes_the_whole_url_without_a_shell() {
+        // Regression: `cmd /C start` cut OAuth URLs at the first `&`.
+        let url = "https://example.test/authorize?client_id=a b&state=\"x\"&echo=1";
         let command = super::browser_open_command(url);
-        assert_eq!(command.get_program(), "cmd");
-        assert!(command.get_args().eq(["/C", "start", "", url]));
+        assert_eq!(command.get_program(), "rundll32");
+        assert!(command.get_args().eq(["url.dll,FileProtocolHandler", url]));
+        // A raw argument, so rundll32 gets no added quotes or escapes.
+        assert!(format!("{command:?}").ends_with(&format!(" {url}")));
     }
 
     #[test]
@@ -194,6 +200,42 @@ mod browser_guard_tests {
                 with_no_browser_env_unlocked(Some("0"), || assert!(!browser_open_disabled()));
                 assert!(browser_open_disabled());
             });
+        }
+    }
+
+    #[test]
+    fn account_home_skips_empty_env_vars() {
+        struct EnvRestore {
+            home: Option<std::ffi::OsString>,
+            profile: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match &self.home {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+                match &self.profile {
+                    Some(v) => std::env::set_var("USERPROFILE", v),
+                    None => std::env::remove_var("USERPROFILE"),
+                }
+            }
+        }
+        let _lock = crate::test_env_lock::lock();
+        let _restore = EnvRestore {
+            home: std::env::var_os("HOME"),
+            profile: std::env::var_os("USERPROFILE"),
+        };
+        let fallback = std::path::PathBuf::from("/tmp/hermes-account-home-fallback");
+        std::env::set_var("HOME", "");
+        std::env::set_var("USERPROFILE", &fallback);
+        #[cfg(not(windows))]
+        assert_eq!(super::account_home(), Some(fallback));
+        #[cfg(windows)]
+        {
+            assert_eq!(super::account_home(), None);
+            std::env::set_var("HOME", &fallback);
+            assert_eq!(super::account_home(), Some(fallback));
         }
     }
 }

@@ -423,3 +423,24 @@ fn standalone_dispatch_covers_remaining_entrypoint_arms() {
         run_child_expect_exit(cmd, false);
     }
 }
+
+#[test]
+fn fast_version_output_matches_clap_and_skips_other_invocations() {
+    let expected = Cli::command().render_version();
+    for flag in ["--version", "-V"] {
+        let args = vec![std::ffi::OsString::from("reformed"), flag.into()];
+        assert_eq!(fast_version_output(&args).as_deref(), Some(expected.as_str()));
+    }
+    assert!(fast_version_output(&[std::ffi::OsString::from("reformed")]).is_none());
+    assert!(fast_version_output(&[
+        std::ffi::OsString::from("reformed"),
+        "--help".into()
+    ])
+    .is_none());
+    assert!(fast_version_output(&[
+        std::ffi::OsString::from("reformed"),
+        "chat".into(),
+        "--version".into()
+    ])
+    .is_none());
+}

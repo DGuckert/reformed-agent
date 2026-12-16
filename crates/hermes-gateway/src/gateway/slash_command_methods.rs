@@ -1398,6 +1398,6 @@ impl Gateway {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "slash_command_methods_coverage_gen.rs"]
 mod coverage_gen;

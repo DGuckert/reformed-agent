@@ -517,6 +517,6 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
     Ok(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "upstream_queue_coverage_gen.rs"]
 mod coverage_gen;

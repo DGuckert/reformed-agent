@@ -772,6 +772,6 @@ async fn run_performance_autopilot_native(
     Ok((report, json_path, md_path))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "performance_autopilot_coverage_gen.rs"]
 mod coverage_gen_commands_command_ops_eval_performance_autopilot;

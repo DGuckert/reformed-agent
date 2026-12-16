@@ -785,6 +785,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "diff_command_coverage_gen.rs"]
 mod coverage_gen_commands_diff_command;
