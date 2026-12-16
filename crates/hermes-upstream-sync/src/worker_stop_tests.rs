@@ -100,6 +100,51 @@ fn a_stopped_sync_goes_back_to_pending_uncounted() {
     assert_eq!(runs(&work), (2, 0));
 }
 
+fn ignore_processing_updates(work: &Work) -> Connection {
+    let conn = Connection::open(work.dir.path().join("queue.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER ignore_write BEFORE UPDATE ON queue_events
+         WHEN OLD.status='processing' BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    conn
+}
+
+#[test]
+fn ignored_outcomes_stop_the_worker_and_recovery_before_the_hook() {
+    for (id, plan) in [
+        ("state", "{}"),
+        ("finished", r#"{"report":"status: ok\n","named":true}"#),
+        ("failed", r#"{"code":1}"#),
+        ("stopped", r#"{"code":"hang"}"#),
+    ] {
+        let case = case(&format!(
+            r#"{{"events":[{{"delivery_id":"{id}"}}],"settings":{{"max_attempts":1,"assist_cmd":"notify"}},"bash":{{"1":{plan}}}}}"#
+        ));
+        let root = repository();
+        let work = work(root.path(), &case);
+        let queue = prepare(&work, &case);
+        let _conn = ignore_processing_updates(&work);
+        let result = if id == "stopped" {
+            stop_when(&work, config(root.path(), &case), |w| runs(w).0 == 1)
+        } else {
+            run_worker(&work.tools, &config(root.path(), &case), &queue, true)
+        };
+        let row = format!("row 1 (delivery={id})");
+        assert_eq!(
+            result.unwrap_err(),
+            format!("{row}: the queue did not record the outcome")
+        );
+        assert_eq!(queue.processing().unwrap().len(), 1);
+        work.tools.stop.store(false, Ordering::SeqCst);
+        let error =
+            crate::worker::recover(&work.tools, &config(root.path(), &case), &queue).unwrap_err();
+        assert_eq!(error, format!("{row}: could not mark the row dead"));
+        assert_eq!(queue.processing().unwrap().len(), 1);
+        assert_eq!(runs(&work), (usize::from(id != "state"), 0));
+    }
+}
+
 #[test]
 fn recovery_obeys_a_stop_and_never_reports_an_ignored_write_as_released() {
     use std::os::unix::process::CommandExt;
@@ -125,16 +170,11 @@ fn recovery_obeys_a_stop_and_never_reports_an_ignored_write_as_released() {
     crate::worker::recover(&work.tools, &config, &queue).unwrap();
     assert_eq!(queue.processing().unwrap().len(), 1);
     work.tools.stop.store(false, Ordering::SeqCst);
-    let conn = Connection::open(work.dir.path().join("queue.db")).unwrap();
-    conn.execute_batch(
-        "CREATE TRIGGER ignore_release BEFORE UPDATE ON queue_events
-         BEGIN SELECT RAISE(IGNORE); END;",
-    )
-    .unwrap();
+    let conn = ignore_processing_updates(&work);
     let error = crate::worker::recover(&work.tools, &config, &queue).unwrap_err();
     assert!(error.contains("could not return"), "{error}");
     assert_eq!(queue.processing().unwrap().len(), 1);
-    conn.execute_batch("DROP TRIGGER ignore_release").unwrap();
+    conn.execute_batch("DROP TRIGGER ignore_write").unwrap();
     crate::worker::recover(&work.tools, &config, &queue).unwrap();
     assert_eq!(row(&work).0, "pending");
 }

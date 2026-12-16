@@ -543,17 +543,22 @@ pub fn process(
 ) -> Result<(), String> {
     let event = &item.event;
     let row = format!("row {} (delivery={})", item.id, event.delivery_id);
-    let unwritten =
-        |error: String| format!("{row} is still processing: its outcome was not written: {error}");
+    let outcome = |write: Result<bool, String>| match write {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("{row}: the queue did not record the outcome")),
+        Err(error) => Err(format!(
+            "{row} is still processing: its outcome was not written: {error}"
+        )),
+    };
     if !valid_delivery_id(&event.delivery_id) {
         let error = format!(
             "delivery id {:?} is not a safe file name",
             event.delivery_id
         );
         log(Level::Error, &error);
-        return until_written(tools, || queue.mark_done(item.id, "dead", Some(&error)))
-            .map(drop)
-            .map_err(unwritten);
+        return outcome(until_written(tools, || {
+            queue.mark_done(item.id, "dead", Some(&error))
+        }));
     }
     let claimed = hermes_py::utc_isoformat();
     let root = config.repo_root.as_path();
@@ -598,8 +603,10 @@ pub fn process(
     });
     match result {
         Ok((status, note)) => {
-            let written = until_written(tools, || queue.mark_done(item.id, &status, Some(&note)));
-            if written.map_err(unwritten)? && status != "done" {
+            outcome(until_written(tools, || {
+                queue.mark_done(item.id, &status, Some(&note))
+            }))?;
+            if status != "done" {
                 run_assist_hook(tools, config, event, &report, &status);
             }
         }
@@ -610,15 +617,11 @@ pub fn process(
                 ));
             }
             let note = format!("not counted: the worker stopped during the attempt: {error}");
-            if queue
-                .release(item.id, item.attempts - 1, &note)
-                .map_err(unwritten)?
-            {
-                log(
-                    Level::Warning,
-                    &format!("{row} is pending again, its attempt not counted"),
-                );
-            }
+            outcome(queue.release(item.id, item.attempts - 1, &note))?;
+            log(
+                Level::Warning,
+                &format!("{row} is pending again, its attempt not counted"),
+            );
         }
         Err(error) => {
             log(
@@ -628,10 +631,10 @@ pub fn process(
                     item.attempts, event.delivery_id
                 ),
             );
-            let written = until_written(tools, || {
+            outcome(until_written(tools, || {
                 queue.mark_retry_or_dead(item.id, item.attempts, config.max_attempts, &error)
-            });
-            if written.map_err(unwritten)? && item.attempts >= config.max_attempts {
+            }))?;
+            if item.attempts >= config.max_attempts {
                 run_assist_hook(tools, config, event, &report, "dead");
             }
         }
@@ -717,10 +720,11 @@ pub fn recover(tools: &Tools, config: &WorkerConfig, queue: &SqliteQueue) -> Res
         let note = format!(
             "outcome unknown, not run again: {reason}; check the upstream sync branches, PRs and issues before queueing it again"
         );
-        if queue.mark_done(stranded.id, "dead", Some(&note))? {
-            log(Level::Warning, &format!("{row} is dead: {note}"));
-            run_assist_hook(tools, config, event, "", "dead");
+        if !queue.mark_done(stranded.id, "dead", Some(&note))? {
+            return Err(format!("{row}: could not mark the row dead"));
         }
+        log(Level::Warning, &format!("{row} is dead: {note}"));
+        run_assist_hook(tools, config, event, "", "dead");
     }
     if unverified.is_empty() {
         Ok(())
