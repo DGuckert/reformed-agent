@@ -769,6 +769,27 @@ mod tests {
     }
 
     #[test]
+    fn estimate_message_tokens_distinguishes_signed_zero_and_scalar_forms() {
+        // The 28-character block with 0.0 costs 7 tokens plus 4 for the role.
+        // The minus sign starts another token. Revisit both after other scalars.
+        for (amount, expected) in [
+            (json!(0.0), 11),
+            (json!(-0.0), 12),
+            (json!(0), 11),
+            (json!(-1.0), 12),
+            (json!(false), 12),
+            (json!(0.0), 11),
+            (json!(-0.0), 12),
+        ] {
+            let message = json!({
+                "role": "tool",
+                "content": [{"type": "data", "amount": amount}]
+            });
+            assert_eq!(estimate_message_tokens(&message), expected, "{message}");
+        }
+    }
+
+    #[test]
     fn count_content_tokens_prices_audio_blocks_by_duration_not_base64() {
         let payload = "A".repeat(40_000);
         let content = json!([
