@@ -113,7 +113,7 @@ gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 
 ### Container image
 
-The v0.25.0 Linux image supports `amd64`, `arm64`, `arm/v7`, `386` and
+The Linux image supports `amd64`, `arm64`, `arm/v7`, `386` and
 `riscv64`. The image includes the release binary
 on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and Git tools.
 `<version>` is the release without its `v`; `latest` names the highest stable release.
@@ -201,7 +201,11 @@ If the Windows installer finished but v0.23.0 did not open, install
 [v0.23.1](./docs/releases/v0.23.1.md) or later. The app and its bundled
 engine now start without a separate Visual C++ runtime.
 
-On Linux, the AppImage needs `libxkbcommon-x11` to open a window under X11.
+If the v0.25.0 AppImage reports that `GLIBC_2.43` is missing, download
+[v0.25.1](./docs/releases/v0.25.1.md) or later. The v0.25.1 desktop and
+bundled engine both run on Ubuntu 24.04 with glibc 2.39.
+
+The AppImage needs `libxkbcommon-x11` to open a window under X11.
 If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, install the
 `libxkbcommon-x11-0` package via `apt install libxkbcommon-x11-0` (with administrator privileges). Then launch the app from the download
 directory.
