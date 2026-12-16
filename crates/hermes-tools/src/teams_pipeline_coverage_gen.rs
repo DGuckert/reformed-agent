@@ -169,25 +169,7 @@ fn errors_keep_their_category_and_original_message() {
     }
 }
 
-pub(crate) fn run_exact_test_in_child(
-    test: &str,
-    configure: impl FnOnce(&mut std::process::Command),
-) {
-    let (_, test_name) = test.split_once("::").unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.arg("--exact").arg(test_name).arg("--nocapture");
-    configure(&mut command);
-    let output = command.output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success()
-            && stdout
-                .lines()
-                .any(|line| line.starts_with("test result: ok. 1 passed;")),
-        "isolated test {test} failed or did not run:\n{stdout}\n{stderr}"
-    );
-}
+use super::run_exact_test_in_child;
 
 #[test]
 fn store_path_uses_explicit_then_environment_then_temporary_home() {

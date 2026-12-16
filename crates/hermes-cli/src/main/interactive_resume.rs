@@ -910,7 +910,7 @@ fn extract_session_objective(messages: &[hermes_core::Message]) -> Option<String
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "interactive_resume_coverage_gen.rs"]
 mod coverage_gen_main_interactive_resume;
 

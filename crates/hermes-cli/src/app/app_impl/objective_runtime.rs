@@ -362,6 +362,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "objective_runtime_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_objective_runtime;

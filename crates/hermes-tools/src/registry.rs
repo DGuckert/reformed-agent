@@ -381,6 +381,7 @@ impl ToolRegistry {
         params: Value,
         overrides: &ToolOverrides,
     ) -> ToolExecutionOutcome {
+        let name = hermes_core::tool_schema::canonical_tool_name(name);
         let (
             handler,
             max_chars,
@@ -505,6 +506,7 @@ impl ToolRegistry {
 
     /// Typed-outcome variant of [`Self::dispatch_async`].
     pub async fn dispatch_async_outcome(&self, name: &str, params: Value) -> ToolExecutionOutcome {
+        let name = hermes_core::tool_schema::canonical_tool_name(name);
         let (
             handler,
             max_chars,
@@ -1169,6 +1171,50 @@ mod tests {
         assert_eq!(parsed["policy"]["tool"], "echo");
         assert_eq!(parsed["policy"]["decision"], "deny");
         assert_eq!(parsed["policy"]["mode"], "enforce");
+    }
+
+    fn register_echo_as(registry: &ToolRegistry, name: &str) {
+        registry.register(
+            name,
+            "test",
+            EchoHandler.schema(),
+            Arc::new(EchoHandler),
+            Arc::new(|| true),
+            vec![],
+            false,
+            "Echo",
+            "🔊",
+            None,
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn v1_tool_names_dispatch_to_the_registered_tool_under_its_policy() {
+        let registry = ToolRegistry::new();
+        for name in ["process", "todo", "cronjob"] {
+            register_echo_as(&registry, name);
+        }
+        for alias in ["process_manage", "todo_list", "cronjob_manage"] {
+            let sync: Value = serde_json::from_str(&registry.dispatch(alias, json!({"k": alias})))
+                .expect("json output");
+            assert_eq!(sync["k"], alias);
+            let asynchronous: Value =
+                serde_json::from_str(&registry.dispatch_async(alias, json!({"k": alias})).await)
+                    .expect("json output");
+            assert_eq!(asynchronous["k"], alias);
+        }
+
+        // A rule written for the registered name holds for its v1.0 name.
+        registry
+            .set_policy(ToolPolicyEngine::new(ToolPolicyMode::Enforce).with_denylist(&["process"]));
+        for result in [
+            registry.dispatch("process_manage", json!({})),
+            registry.dispatch_async("process_manage", json!({})).await,
+        ] {
+            let parsed: Value = serde_json::from_str(&result).expect("json output");
+            assert_eq!(parsed["policy"]["tool"], "process");
+            assert_eq!(parsed["policy"]["decision"], "deny");
+        }
     }
 
     #[test]
