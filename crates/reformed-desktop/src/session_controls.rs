@@ -83,7 +83,7 @@ pub struct SessionDefaultsReply {
     pub supported_efforts: Option<Vec<String>>,
 }
 
-/// The short label shown on the selectors' line after a failed update; the error shows on hover.
+/// The short label on the selectors' line reveals the error on hover or keyboard focus.
 const SETTINGS_ERROR: &str = "Settings error";
 
 /// Renders compact Model and Reasoning Effort selectors, each a `ComboBox` like the project
@@ -151,12 +151,17 @@ pub fn show_session_controls(
             efforts,
         );
 
-        if let Some(note) = note {
-            let label = ui.label(note);
-            // The full error is also the label's screen-reader description.
-            if let Some(err) = error {
-                label.on_hover_text(err.as_str());
+        if let Some(err) = error {
+            let label = ui
+                .add(
+                    egui::Label::new(SETTINGS_ERROR).sense(egui::Sense::focusable_noninteractive()),
+                )
+                .on_hover_text(err.as_str());
+            if label.has_focus() && !label.hovered() {
+                label.show_tooltip_text(err.as_str());
             }
+        } else if let Some(note) = note {
+            ui.label(note);
         }
     });
 

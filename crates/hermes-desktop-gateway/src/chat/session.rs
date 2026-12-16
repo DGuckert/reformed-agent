@@ -24,6 +24,15 @@ use super::defaults::{SessionDefaults, TurnModelConfig};
 use super::{Outbox, Outgoing};
 use crate::attach::StagedImage;
 
+/// Snapshot of a live session's running status, replay cursor, generation, and
+/// pending admissions taken atomically under one `hub` lock.
+pub(super) struct ResumeStatus {
+    pub(super) running: bool,
+    pub(super) last_sequence: u64,
+    pub(super) generation: u64,
+    pub(super) pending: Vec<Value>,
+}
+
 /// Most events, and most bytes of them, one session's log keeps (upstream keeps 512 events
 /// and 4 MiB per session in tui_gateway/event_replay.py).
 const LOG_EVENTS: usize = 512;
@@ -515,6 +524,33 @@ impl LiveSession {
         ((running, hub.seq, hub.generation), pending)
     }
 
+    /// Reads resume status and subscribes `id` under one `hub` lock only if
+    /// `build` accepts the status and pending rows. Refused opens therefore
+    /// never deliver events published during sizing, while accepted opens never
+    /// miss events newer than `last_sequence`.
+    pub(super) fn resume_and_subscribe<T>(
+        &self,
+        conn: &super::Conn,
+        session_id: &str,
+        input_id: Option<&str>,
+        build: impl FnOnce(ResumeStatus) -> Result<T, super::RpcError>,
+    ) -> Result<T, super::RpcError> {
+        let mut hub = self.hub();
+        let running = hub.busy && !hub.between_turns;
+        let pending = hub.pending(session_id, running, input_id);
+        let state = ResumeStatus {
+            running,
+            last_sequence: hub.seq,
+            generation: hub.generation,
+            pending,
+        };
+        let value = build(state)?;
+        if !hub.subscribers.iter().any(|(id, _)| *id == conn.id) {
+            hub.subscribers.push((conn.id, conn.outbox.clone()));
+        }
+        Ok(value)
+    }
+
     /// Takes `prompt`: it starts now when the session is idle and `slot` gives a turn slot,
     /// or waits behind the running turn. Its admission, if any, gets its sequence here and
     /// its generation when it starts. `record` writes the prompt, its sequence and, when it
@@ -665,13 +701,19 @@ impl LiveSession {
         self.hub().stop.clone().unwrap_or_default()
     }
 
-    /// Stops the turn running now, or the one just taken for a runner that has not started
-    /// it, and does nothing when none runs. The stop stays pending until the turn takes it,
-    /// whatever it is doing, so it cannot miss one that is between awaits.
-    pub(super) fn interrupt(&self) {
-        if let Some(stop) = &self.hub().stop {
+    /// Check the target and wake the turn under one lock so a delayed stop cannot cross
+    /// a queue advance. Only an untargeted stop may succeed when idle.
+    pub(super) fn interrupt(&self, submission: Option<&str>) -> bool {
+        let hub = self.hub();
+        if let Some(id) = submission {
+            if hub.current.as_ref().and_then(|a| a.input_id.as_deref()) != Some(id) {
+                return false;
+            }
+        }
+        if let Some(stop) = &hub.stop {
             stop.notify_one();
         }
+        true
     }
 
     /// Leaves the session idle and drops its waiting prompts, for a turn task that ends
@@ -760,6 +802,62 @@ mod tests {
     /// Records nothing.
     fn ok(_: &Queued, _: u64, _: Option<u64>) -> Result<(), String> {
         Ok(())
+    }
+
+    #[test]
+    fn a_refused_resume_excludes_publishers_until_the_subscription_decision() {
+        let live = session();
+        let (conn, mut events) = crate::chat::admissions_tests::canonical(1);
+        let refused = (4001, "saved_chat_too_large".to_owned());
+        let result = live.resume_and_subscribe(&conn, "large", None, |_| {
+            // Publishing must take this same lock. A single-threaded task
+            // racing a synchronous snapshot would never get a turn here.
+            assert!(matches!(
+                live.hub.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            Err::<(), _>(refused.clone())
+        });
+        assert_eq!(result, Err(refused));
+        assert_eq!(
+            live.publish(json!({"type":"message.delta","payload":{"text":"x"}}), None),
+            0
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_stale_or_busy_picker_cannot_subscribe_the_new_window() {
+        use crate::chat::admissions_tests::{canonical, create, unclaimed_gateway, CLOSED};
+        let home = tempfile::tempdir().unwrap();
+        let chat = unclaimed_gateway(home.path(), CLOSED);
+        let (writer, mut current) = canonical(1);
+        let (reader, mut rejected) = canonical(2);
+        let id = create(&chat, &writer).await;
+        let live = Arc::clone(&chat.lock_sessions()[&id]);
+        let open = |seq: Value| {
+            chat.call(
+                &reader,
+                "session.resume",
+                json!({"session_id":id, "expected_seq":seq}),
+            )
+        };
+        assert_eq!(open(json!("0")).await.unwrap_err().0, 4001);
+        assert_eq!(open(json!(1)).await.unwrap_err().1, "saved_chat_changed");
+        live.hub().busy = true;
+        assert_eq!(open(json!(0)).await.unwrap_err().0, 4009);
+        live.hub().busy = false;
+        live.hub()
+            .unknown
+            .push(Admission::new(&chat, "a".into(), None, "pending".into()));
+        assert_eq!(open(json!(0)).await.unwrap_err().0, 4009);
+        assert_eq!(live.publish(json!({"type":"test"}), None), 1);
+        assert!(current.try_recv().is_ok());
+        assert!(rejected.try_recv().is_err());
+        live.hub().unknown.clear();
+        assert_eq!(open(json!(1)).await.unwrap()["session_id"], id);
+        assert_eq!(live.publish(json!({"type":"test"}), None), 2);
+        assert!(rejected.try_recv().is_ok());
     }
 
     #[test]
@@ -1103,6 +1201,26 @@ mod tests {
             assert!(live.admit(slot, queued, ok).is_ok());
         }
         (live, slots)
+    }
+
+    #[test]
+    fn a_targeted_interrupt_cannot_cross_a_queue_advance() {
+        use futures::FutureExt;
+
+        let (live, slots) = session_with_two_submissions();
+        let notified = || live.stop_signal().notified().now_or_never().is_some();
+        assert!(!live.interrupt(Some("next")));
+        assert!(!notified());
+        assert!(live.interrupt(Some("first")));
+        assert!(notified());
+        live.end_turn();
+        assert!(!live.interrupt(Some("first")));
+        let mut slot = slots.try_acquire_owned().ok();
+        assert!(matches!(live.next(&mut slot), Next::Run(..)));
+        assert!(!live.interrupt(Some("first")));
+        assert!(!notified());
+        assert!(live.interrupt(Some("next")));
+        assert!(notified());
     }
 
     #[test]

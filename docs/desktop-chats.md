@@ -69,10 +69,10 @@ Whilst the reply to your message is streaming, select **Stop** beside
 instead. The reply so far stays in the chat with a **Stopped**
 note, your draft is kept and you can send the next message straight away.
 
-Stop ends the turn the chat is running. If another window is using the same
-chat, Stop can end its turn. Stop does not undo a command that has already
-run. If the stop fails, the reply carries on and the window says why. Select
-**Stop** again to retry.
+Stop applies only to the message you sent from this window. If another
+message is already running, the gateway leaves it alone. Stop cannot undo
+a command that has already run. If the request fails, the window says why.
+Select **Stop** again to retry.
 
 ## Copy and paste
 

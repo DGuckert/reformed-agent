@@ -183,7 +183,7 @@ fn earlier_replies_and_unconfirmed_branches_stay_with_the_right_chat() {
     click(&mut h, "Branch from Draft");
     visible(
         &mut h,
-        "This chat has no completed replies available to branch from.",
+        "This chat has no saved replies available to branch from.",
     );
     assert!(h.query_by_label("Branch at reply 1").is_none());
     click(&mut h, "All chats");

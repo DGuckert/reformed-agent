@@ -270,6 +270,6 @@ fn project_transcript_window(
     (window, intra_line_offset)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "message_window_coverage_gen.rs"]
 mod coverage_gen_tui_rendering_message_window;

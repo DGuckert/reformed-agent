@@ -32,6 +32,7 @@ impl ChatState {
             return Err(SubmitRejected::Empty);
         }
         let op_id = self.alloc_id("sub");
+        self.stopping = None;
         for aid in self.seen_admissions.clone() {
             push_bounded(&mut self.prior_admissions, aid);
         }
@@ -278,9 +279,9 @@ impl ChatState {
                     .is_some_and(|aid| self.dismissed_admissions.iter().any(|c| c == aid));
                 let settles_active =
                     !dismissed && self.completion_owns_active(admission_id.as_deref());
-                // A completion ends a pending stop: the stopped turn was this window's, or
-                // it was another turn and the stop can be sent again for this one.
-                self.stopping = None;
+                if settles_active {
+                    self.stopping = None;
+                }
                 let msg_id = admission_id
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
@@ -292,7 +293,7 @@ impl ChatState {
                 if status == "complete" {
                     self.complete_reply(&msg_id, &text, error.as_deref(), settles_active);
                 } else if status == "interrupted" {
-                    self.stop_reply(&msg_id, &text, settles_active);
+                    self.stop_reply(&msg_id, &text, error.as_deref(), settles_active);
                 } else {
                     let reason = error.unwrap_or_else(|| format!("Turn ended with {status}."));
                     let show_failure =
@@ -324,10 +325,11 @@ impl ChatState {
         }
         message.status = MessageStatus::Complete;
         if settles_active {
+            let visible = !message.content.is_empty();
             self.submit = SubmitState::Idle;
             self.last_error = None;
             if error == Some("reply_not_saved") {
-                self.warn_unsaved_reply(!text.is_empty());
+                self.warn_unsaved_reply(visible);
             }
         }
     }
@@ -361,7 +363,7 @@ impl ChatState {
     }
 
     /// A stopped turn keeps the reply streamed so far and is noted, not failed.
-    fn stop_reply(&mut self, id: &str, text: &str, settles_active: bool) {
+    fn stop_reply(&mut self, id: &str, text: &str, warning: Option<&str>, settles_active: bool) {
         let limit = self.max_message_bytes;
         if !text.is_empty() {
             self.ensure_assistant_message(id).content = bound_text(text, limit);
@@ -373,18 +375,20 @@ impl ChatState {
         {
             message.status = MessageStatus::Complete;
         }
-        let note_id = self.alloc_id("stop");
-        self.push_message(ChatMessage {
-            id: note_id,
-            role: Role::System,
-            content: "Stopped".to_owned(),
-            status: MessageStatus::Complete,
-            tools: Vec::new(),
-        });
+        self.note_stopped(warning);
         if settles_active {
             self.submit = SubmitState::Idle;
             self.last_error = None;
         }
+    }
+
+    pub(crate) fn note_stopped(&mut self, warning: Option<&str>) {
+        let note = match warning {
+            Some("prompt_not_saved") => "Stopped. The prompt was not saved.",
+            Some("reply_not_saved") => "Stopped. The reply was not saved.",
+            _ => "Stopped",
+        };
+        self.restore_message(Role::System, note.into());
     }
 
     fn reply_finished(&self, id: &str) -> bool {

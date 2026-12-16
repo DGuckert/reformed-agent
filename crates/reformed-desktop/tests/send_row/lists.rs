@@ -204,6 +204,18 @@ fn a_long_settings_error_shows_as_a_short_label_on_the_send_row_in_the_smallest_
             "{label} at {rect:?} is not on Send's line {send:?} inside the window {bounds:?}"
         );
     }
+    harness.get_by_label("Effort").focus();
+    harness.run();
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.query_by_label(LONG_ERROR).is_some(),
+        "tabbing to the error shows the full message without a pointer"
+    );
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(harness.query_by_label(LONG_ERROR).is_none());
+    assert!(harness.state_mut().take_actions().is_empty());
     assert_eq!(
         text_shown_after_hovering(&mut harness, "Settings error", "Settings error"),
         1,

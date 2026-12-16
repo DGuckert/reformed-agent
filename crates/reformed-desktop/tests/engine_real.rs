@@ -20,10 +20,10 @@ use model::{Model, ANSWER, PREFIX, PROMPT};
 
 /// `reformed`, beside the test's own target folder; None when only this crate was built.
 fn built_engine() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let debug = exe.parent()?.parent()?;
+    // Cargo can put test executables and final binaries in separate directories.
+    let desktop = Path::new(env!("CARGO_BIN_EXE_reformed-desktop"));
     let suffix = std::env::consts::EXE_SUFFIX;
-    let engine = debug.join(format!("reformed{suffix}"));
+    let engine = desktop.with_file_name(format!("reformed{suffix}"));
     engine.is_file().then_some(engine)
 }
 

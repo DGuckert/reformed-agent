@@ -7,6 +7,7 @@ repository = { workspace = true }
 description = "Message gateway and platform adapters for Hermes Agent"
 
 [features]
+coverage-gen = []
 default = []
 telegram = []
 discord = []
@@ -52,8 +53,7 @@ futures = { workspace = true }
 regex = { workspace = true }
 urlencoding = "2"
 md5 = "0.7"
-rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
-webpki-roots = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 hmac = "0.12"
 sha2 = "0.10"
 sha1 = "0.10"
@@ -73,3 +73,6 @@ jsonwebtoken = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"
+
+[lints]
+workspace = true
