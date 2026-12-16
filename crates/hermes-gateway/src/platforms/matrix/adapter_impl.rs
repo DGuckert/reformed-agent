@@ -136,13 +136,6 @@ mod matrix_plat_b_tests {
         }
     }
 
-    fn closed_local_url() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        format!("http://127.0.0.1:{port}")
-    }
-
     fn http_json_response(body: &str) -> String {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -214,7 +207,7 @@ mod matrix_plat_b_tests {
         assert_eq!(cfg.device_id_override.as_deref(), Some("DEV1"));
 
         let adapter = MatrixAdapter::new_with_decrypt(
-            test_config(closed_local_url()),
+            test_config("https://matrix.test".into()),
             Some(MatrixDecryptFfiConfig {
                 command: "echo".into(),
                 args: vec!["hi".into()],
@@ -264,7 +257,9 @@ mod matrix_plat_b_tests {
 
     #[tokio::test]
     async fn matrix_e2ee_and_rooms_network_error_paths() {
-        let closed = MatrixAdapter::new(test_config(closed_local_url())).unwrap();
+        // Only send_file fails locally. Drop each of the 8 HTTP requests without a response.
+        let (url, errors) = serve_raw_sequence(vec![None; 8]).await;
+        let closed = MatrixAdapter::new(test_config(url)).unwrap();
         closed.stop().await.unwrap();
         assert!(closed.edit_message("!r:ex", "$e1", "hi").await.is_err());
         assert!(closed
@@ -285,6 +280,7 @@ mod matrix_plat_b_tests {
         )
         .await
         .is_err());
+        errors.finish().await;
 
         // share_room_keys: /members ok, /keys/query drops connection.
         let members_ok = http_json_response(
@@ -356,7 +352,8 @@ mod matrix_plat_b_tests {
             "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!".into(),
         )])
         .await;
-        let mut cfg = test_config(closed_local_url());
+        let (upload_url, upload_task) = serve_raw_sequence(vec![None]).await;
+        let mut cfg = test_config(upload_url);
         cfg.proxy = AdapterProxyConfig {
             http_proxy: Some(proxy_url),
             socks_proxy: None,
@@ -372,6 +369,7 @@ mod matrix_plat_b_tests {
             "expected Matrix upload failure after mime fallback, got: {err:?}"
         );
         proxy_task.finish().await;
+        upload_task.finish().await;
 
         // schedule_invite_join: empty room_id, direct invite m.direct error, join error, and timeout.
         let server = MockServer::start().await;
@@ -579,10 +577,13 @@ mod matrix_plat_b_tests {
             .unwrap();
         assert_eq!(received, 1);
 
-        let fail_adapter = MatrixAdapter::new(test_config(closed_local_url())).unwrap();
+        let (sync_url, sync_task) = serve_raw_sequence(vec![None]).await;
+        let fail_adapter =
+            MatrixAdapter::new_with_decrypt(test_config(sync_url), None, None).unwrap();
         fail_adapter.start().await.unwrap();
         fail_adapter.stop_signal.notify_one();
         fail_adapter.sync_loop(|_| {}).await.unwrap();
+        sync_task.finish().await;
 
         // parse_sync_events edge cases + parse_encrypted_event native error fallback.
         assert!(adapter
