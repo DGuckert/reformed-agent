@@ -4,7 +4,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -189,7 +189,7 @@ exit 1
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new("bash");
+        let mut command = installer_shell(&self.tools_dir);
         command
             .arg(repo_root().join("scripts/install.sh"))
             .arg("--version")
@@ -204,12 +204,9 @@ exit 1
             .env_remove("HERMES_FAKE_LATEST_TAG")
             .env_remove("HERMES_REQUIRE_SIGNATURE")
             .env_remove("HERMES_RELEASE_BASE_URL")
-            .env_remove("HERMES_FAKE_UNAME_S")
-            .env_remove("HERMES_FAKE_UNAME_M")
             .env_remove("HERMES_FAKE_DPKG_ARCH")
             .env_remove("HERMES_ARM_ABI")
             .env("HERMES_INSTALL_PROBE_TIMEOUT_SECONDS", "3")
-            .env("PATH", fixture_path(&self.tools_dir))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -225,9 +222,52 @@ exit 1
     }
 }
 
-fn fixture_path(tools_dir: &Path) -> String {
+#[cfg(not(windows))]
+fn installer_shell(tools_dir: &Path) -> Command {
     let existing = std::env::var_os("PATH").unwrap_or_default();
-    format!("{}:{}", tools_dir.display(), existing.to_string_lossy())
+    let mut command = Command::new("bash");
+    command
+        .env(
+            "PATH",
+            format!("{}:{}", tools_dir.display(), existing.to_string_lossy()),
+        )
+        .env_remove("HERMES_FAKE_UNAME_S")
+        .env_remove("HERMES_FAKE_UNAME_M");
+    command
+}
+
+#[cfg(windows)]
+fn git_bin() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH");
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute() && dir.join("git.exe").is_file())
+        .find_map(|dir| {
+            // Git can be on PATH via cmd, bin or mingw64/bin.
+            dir.ancestors()
+                .skip(1)
+                .take(2)
+                .map(|root| root.join("usr/bin"))
+                .find(|bin| bin.join("bash.exe").is_file() && bin.join("cygpath.exe").is_file())
+        })
+        .expect("Git for Windows with Bash on PATH")
+}
+
+#[cfg(windows)]
+fn installer_shell(tools_dir: &Path) -> Command {
+    // WSL's launcher cannot use the fixture's Windows paths. Run Git Bash
+    // with only the fake commands and Git's Unix utilities on its PATH.
+    let bin = git_bin();
+    let mut command = Command::new(bin.join("bash.exe"));
+    command
+        // Preserve literal braces in arguments such as ${UNSET_FIXTURE_NAME}.
+        .env("MSYS", "noglob")
+        .env(
+            "PATH",
+            std::env::join_paths([tools_dir, &bin]).expect("fixture PATH"),
+        )
+        .env("HERMES_FAKE_UNAME_S", "Linux")
+        .env("HERMES_FAKE_UNAME_M", "x86_64");
+    command
 }
 
 fn write_executable(path: &Path, content: &str) -> io::Result<()> {
@@ -253,7 +293,7 @@ fn output_text(output: &Output) -> String {
 #[test]
 fn release_smoke_writes_failure_diagnostics_without_program_output() {
     let fixture = TempTree::new("smoke-failure");
-    let assets = fixture.path().join("assets");
+    let assets = fixture.path().join("assets %23 #? [v1] café");
     fs::create_dir(&assets).expect("create staged assets");
     fs::write(
         assets.join("install.sh"),
@@ -368,9 +408,19 @@ fn noninteractive_auto_install_skips_post_install_verification() {
 fn explicit_setup_runs_bounded_post_install_probes() {
     let fixture = InstallerFixture::new("explicit-setup");
 
-    let started = Instant::now();
+    #[cfg(not(windows))]
+    let started = std::time::Instant::now();
     let output = fixture.run(&["--setup"]);
+    #[cfg(not(windows))]
     let elapsed = started.elapsed();
+    // Git Bash starts many processes before either probe. The installed
+    // fixture creates this log on its first invocation.
+    #[cfg(windows)]
+    let elapsed = fs::metadata(&fixture.invocation_log)
+        .and_then(|log| log.created())
+        .expect("first probe")
+        .elapsed()
+        .expect("probe start time");
     let text = output_text(&output);
 
     assert!(output.status.success(), "{text}");
@@ -691,7 +741,8 @@ fn quoted_profile_paths_expand_the_same_way_as_the_cli() {
         assert!(output.status.success(), "{}", output_text(&output));
         assert!(
             fixture.home_dir.join(name).join("SOUL.md").is_file(),
-            "{spelling}"
+            "{spelling}: {}",
+            output_text(&output)
         );
     }
 }
@@ -981,12 +1032,13 @@ fn required_signature_without_cosign_is_refused() {
     let fixture = InstallerFixture::new("cosign-required");
 
     // Only the fake tools and the system folders, so no cosign is on PATH.
-    let output = fixture
-        .command()
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", fixture.tools_dir.display()),
-        )
+    let mut command = fixture.command();
+    #[cfg(not(windows))]
+    command.env(
+        "PATH",
+        format!("{}:/usr/bin:/bin", fixture.tools_dir.display()),
+    );
+    let output = command
         .env("HERMES_REQUIRE_SIGNATURE", "true")
         .output()
         .expect("run installer");
@@ -1098,12 +1150,24 @@ fn an_earlier_home_is_kept_and_named_whilst_the_new_one_holds_no_profile() {
     let earlier = fixture.home_dir.join(".hermes-agent-ultra");
     fs::create_dir(&earlier).unwrap();
     let text = run();
+    #[cfg(not(windows))]
+    let expected = earlier.display();
+    #[cfg(windows)]
+    let expected = {
+        let path = Command::new(git_bin().join("cygpath.exe"))
+            .arg("-u")
+            .arg(&earlier)
+            .output()
+            .expect("Git Bash path");
+        assert!(path.status.success(), "{}", output_text(&path));
+        String::from_utf8(path.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
     assert!(
-        text.contains(&format!(
-            "set HERMES_HOME={} to keep using it",
-            earlier.display()
-        )),
-        "{text}"
+        text.contains(&format!("set HERMES_HOME={expected} to keep using it")),
+        "expected {expected}\n{text}"
     );
     fs::write(earlier.join("config.yaml"), "{}").unwrap();
     let text = run();
