@@ -5,16 +5,32 @@
 /// every platform runs the runtime on a thread with the Linux and macOS size.
 const MAIN_RUNTIME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// Fast-path version output for bare `--version` / `-V` invocations so they
+/// return immediately without spawning the 8 MiB runtime thread, building the
+/// Clap command tree, or starting the multi-threaded Tokio runtime.
+fn fast_version_output(args: &[std::ffi::OsString]) -> Option<String> {
+    if args.len() == 2 && matches!(args[1].to_str(), Some("--version" | "-V")) {
+        return Some(format!("Reformed Agent {}\n", env!("CARGO_PKG_VERSION")));
+    }
+    None
+}
+
 fn main() -> ExitCode {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(version) = fast_version_output(&raw_args) {
+        print!("{version}");
+        return ExitCode::SUCCESS;
+    }
     let runtime_thread = std::thread::Builder::new()
         .name("hermes-main".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
-        .spawn(|| {
+        .spawn(move || {
+            let cli = Cli::parse_from(raw_args);
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .expect("Failed building the Runtime")
-                .block_on(run_main())
+                .block_on(run_main_with_cli(cli))
         })
         .expect("failed to spawn the main runtime thread");
     join_main(runtime_thread)
@@ -28,12 +44,13 @@ fn join_main(runtime_thread: std::thread::JoinHandle<ExitCode>) -> ExitCode {
     }
 }
 
-async fn run_main() -> ExitCode {
-    run_main_with_cli(Cli::parse()).await
-}
-
 async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
     let effective_command = cli.effective_command();
+    if matches!(&effective_command, CliCommand::Gateway(args) if args.multiplex && args.action.as_deref() != Some("migrate"))
+    {
+        eprintln!("Error: --multiplex is only valid with 'gateway migrate'.");
+        return ExitCode::FAILURE;
+    }
     let runs_before_oneshot = runs_before_oneshot(&effective_command);
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
@@ -408,6 +425,9 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
         CliCommand::Gateway(GatewayArgs {
             action, timeout, ..
         }) if action.as_deref() == Some("ensure") => return run_gateway_ensure(&timeout),
+        CliCommand::Gateway(args) if args.action.as_deref() == Some("migrate") => {
+            return run_gateway_migrate_here(&args)
+        }
         CliCommand::Gateway(GatewayArgs {
             action,
             platform,
@@ -417,6 +437,7 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             run_as_user,
             replace,
             dry_run,
+            multiplex: _,
             yes,
             deep,
             json: _,
@@ -1134,6 +1155,6 @@ fn run_import_agent_with(
     i32::from(report.failed)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "entrypoint_coverage_gen.rs"]
 mod coverage_gen_main_entrypoint;

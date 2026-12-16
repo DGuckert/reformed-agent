@@ -432,6 +432,6 @@ pub fn run(args: SharedDiffBacklogArgs) -> Result<i32, String> {
 #[path = "shared_diff_backlog_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "shared_diff_backlog_coverage_gen.rs"]
 mod coverage_gen;
