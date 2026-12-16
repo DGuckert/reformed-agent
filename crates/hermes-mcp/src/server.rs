@@ -397,26 +397,25 @@ impl McpServer {
     /// Handle one JSON-RPC message and build its response, or `None` for a
     /// notification, which gets no reply.
     async fn answer(&self, message: Value) -> Option<Value> {
-        let Some(obj) = message.as_object() else {
+        let id = message.get("id");
+        let method = message.get("method").and_then(Value::as_str);
+        if message["jsonrpc"] != "2.0"
+            || id.is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
+            || method.is_none()
+        {
             return Some(serde_json::json!({
                 "jsonrpc": "2.0",
                 "error": {"code": -32600, "message": "Invalid Request"},
                 "id": Value::Null,
             }));
         };
-        let Some(method) = obj.get("method").and_then(Value::as_str) else {
-            return Some(serde_json::json!({
-                "jsonrpc": "2.0",
-                "error": {"code": -32600, "message": "Invalid Request: missing method"},
-                "id": obj.get("id").cloned().unwrap_or(Value::Null),
-            }));
-        };
-        let params = obj
+        // An id-less message is a notification, never a tool request.
+        let id = id?;
+        let params = message
             .get("params")
             .cloned()
             .unwrap_or(Value::Object(serde_json::Map::new()));
-        let result = self.handle_request(method, params).await;
-        let id = obj.get("id").cloned()?;
+        let result = self.handle_request(method?, params).await;
         Some(match result {
             Ok(value) => serde_json::json!({
                 "jsonrpc": "2.0",
@@ -435,6 +434,25 @@ impl McpServer {
                 })
             }
         })
+    }
+
+    async fn answer_batch(&self, batch: Vec<Value>, limit: usize) -> Option<Value> {
+        let mut replies = Vec::new();
+        let mut bytes = 2; // Array brackets.
+        for message in batch {
+            if let Some(reply) = self.answer(message).await {
+                bytes += reply.to_string().len() + usize::from(!replies.is_empty());
+                if bytes > limit {
+                    return Some(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "error": {"code": -32000, "message": "Batch response exceeds message limit"},
+                        "id": Value::Null,
+                    }));
+                }
+                replies.push(reply);
+            }
+        }
+        (!replies.is_empty()).then_some(Value::Array(replies))
     }
 
     /// Start the MCP server on the given transport.
@@ -482,11 +500,8 @@ impl McpServer {
                 })),
                 // Protocol 2025-03-26 requires servers to accept JSON-RPC batches.
                 Value::Array(batch) => {
-                    let mut replies = Vec::new();
-                    for message in batch {
-                        replies.extend(self.answer(message).await);
-                    }
-                    (!replies.is_empty()).then_some(Value::Array(replies))
+                    self.answer_batch(batch, crate::transport::max_message_bytes_from_env())
+                        .await
                 }
                 message => self.answer(message).await,
             };
@@ -1318,6 +1333,50 @@ mod tests {
             (crate::McpError::Io("io".into()), -32603),
         ] {
             assert_eq!(super::rpc_error_from_mcp(&err).0, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_size_includes_brackets_and_commas_and_stops_at_the_limit() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let requests = vec![
+            json!({"jsonrpc":"2.0","method":"ping","id":1}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","method":"ping","id":2}),
+        ];
+        let expected = json!([
+            {"jsonrpc":"2.0","result":{},"id":1},
+            {"jsonrpc":"2.0","result":{},"id":2},
+        ]);
+        let limit = expected.to_string().len();
+        assert_eq!(
+            server.answer_batch(requests.clone(), limit).await,
+            Some(expected)
+        );
+        let error = server.answer_batch(requests, limit - 1).await.unwrap();
+        assert_eq!(error["error"]["code"], -32000);
+        assert_eq!(error.get("id"), Some(&Value::Null));
+    }
+
+    #[tokio::test]
+    async fn invalid_envelopes_are_rejected_before_dispatch() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let requests = json!([
+            {"method":"tools/call","id":1},
+            {"jsonrpc":"1.0","method":"ping","id":2},
+            {"jsonrpc":"2.0","method":"ping","id":[]},
+            {"jsonrpc":"2.0","method":"ping","id":{}},
+            {"jsonrpc":"2.0","method":"ping","id":null},
+            {"jsonrpc":"2.0","method":"ping","id":1.5},
+            {"jsonrpc":"2.0","method":"ping","id":true},
+            {"jsonrpc":"2.0","method":"tools/call"},
+        ]);
+        let replies = run_stdio_requests(&server, &[requests]).await;
+        let batch = replies[0].as_array().unwrap();
+        assert_eq!(batch.len(), 7);
+        for reply in batch {
+            assert_eq!(reply["error"]["code"], -32600);
+            assert_eq!(reply.get("id"), Some(&Value::Null));
         }
     }
 

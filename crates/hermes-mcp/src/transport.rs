@@ -95,7 +95,7 @@ fn mcp_max_message_bytes(profile: McpSandboxProfile) -> usize {
         })
 }
 
-fn max_message_bytes_from_env() -> usize {
+pub(crate) fn max_message_bytes_from_env() -> usize {
     mcp_max_message_bytes(sandbox_profile_from_env())
 }
 
