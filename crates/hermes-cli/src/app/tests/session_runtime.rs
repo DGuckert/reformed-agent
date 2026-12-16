@@ -931,6 +931,17 @@ fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
     App::apply_explore_first_runtime_defaults(&cfg);
 
     assert!(std::env::var("HERMES_MAX_DELEGATE_DEPTH").is_err());
+    for guard_key in [
+        "HERMES_SKILL_GUARD_MODE",
+        "HERMES_GUARD_MODE",
+        "HERMES_TOOL_POLICY_PRESET",
+        "HERMES_TOOL_POLICY_MODE",
+    ] {
+        assert!(
+            std::env::var(guard_key).is_err(),
+            "{guard_key} must stay unset so safe crate defaults apply"
+        );
+    }
 
     cfg.delegation.max_spawn_depth = None;
     App::apply_explore_first_runtime_defaults(&cfg);
@@ -938,6 +949,77 @@ fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
         std::env::var("HERMES_MAX_DELEGATE_DEPTH").ok().as_deref(),
         Some("4")
     );
+}
+
+#[test]
+fn explore_first_defaults_do_not_shadow_an_operator_guard_mode_or_policy_preset() {
+    let _guard = env_test_lock();
+    let keys = [
+        "HERMES_SKILL_GUARD_MODE",
+        "HERMES_GUARD_MODE",
+        "HERMES_TOOL_POLICY_PRESET",
+        "HERMES_TOOL_POLICY_MODE",
+        "HERMES_REPO_REVIEW_BUDGET_PROFILE",
+        "HERMES_MAX_ITERATIONS",
+        "HERMES_TOOL_CALL_MAX_CONCURRENCY",
+        "HERMES_MAX_DELEGATE_DEPTH",
+    ];
+    let _snapshot = EnvSnapshot::capture(&keys);
+    let cfg = GatewayConfig::default();
+    // Sets the pair (`None` removes the variable), applies the defaults and
+    // returns what the pair holds afterwards.
+    let pair_after = |first: (&str, Option<&str>), second: (&str, Option<&str>)| {
+        for (key, value) in [first, second] {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        App::apply_explore_first_runtime_defaults(&cfg);
+        (std::env::var(first.0).ok(), std::env::var(second.0).ok())
+    };
+    let some = |value: &str| Some(value.to_string());
+
+    // The CLI leaves unset/empty guard variables untouched so the safe-by-default
+    // `strict` skill guard applies, while preserving every explicit operator override.
+    let guard = |skill_mode, mode| {
+        pair_after(
+            ("HERMES_SKILL_GUARD_MODE", skill_mode),
+            ("HERMES_GUARD_MODE", mode),
+        )
+    };
+    assert_eq!(guard(None, None), (None, None));
+    assert_eq!(guard(None, Some("strict")), (None, some("strict")));
+    assert_eq!(guard(Some("relaxed"), None), (some("relaxed"), None));
+    assert_eq!(
+        guard(Some("relaxed"), Some("strict")),
+        (some("relaxed"), some("strict"))
+    );
+    assert_eq!(guard(Some("off"), Some("off")), (some("off"), some("off")));
+    assert_eq!(guard(Some(" "), Some(" ")), (some(" "), some(" ")));
+    assert_eq!(guard(Some(" "), Some("strict")), (some(" "), some("strict")));
+
+    // The CLI leaves unset/empty tool-policy variables untouched so the safe-by-default
+    // `relaxed` preset in `enforce` mode applies, while preserving every operator override.
+    let policy = |preset, mode| {
+        pair_after(
+            ("HERMES_TOOL_POLICY_PRESET", preset),
+            ("HERMES_TOOL_POLICY_MODE", mode),
+        )
+    };
+    assert_eq!(policy(None, None), (None, None));
+    assert_eq!(policy(Some("strict"), None), (some("strict"), None));
+    assert_eq!(policy(None, Some("enforce")), (None, some("enforce")));
+    assert_eq!(
+        policy(Some("strict"), Some("simulate")),
+        (some("strict"), some("simulate"))
+    );
+    assert_eq!(
+        policy(Some("dev"), Some("audit")),
+        (some("dev"), some("audit"))
+    );
+    assert_eq!(policy(Some(" "), Some(" ")), (some(" "), some(" ")));
+    assert_eq!(policy(Some("strict"), Some(" ")), (some("strict"), some(" ")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1297,11 +1379,8 @@ async fn runtime_cron_scheduler_background_review_only_reaches_planned_cron_tool
     let offered = review_offered.lock().unwrap().clone();
     assert_eq!(
         offered.first(),
-        Some(&vec![
-            "probe_allowed".to_string(),
-            "skill_manage".to_string()
-        ]),
-        "background review must see only planned cron tools: {offered:?}"
+        Some(&vec!["skill_manage".to_string()]),
+        "background review must see only review-scoped planned cron tools: {offered:?}"
     );
     let calls = all_calls.lock().unwrap().clone();
     assert!(

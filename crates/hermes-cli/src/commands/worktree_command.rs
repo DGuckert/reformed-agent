@@ -106,8 +106,16 @@ fn worktree(args: &[String], cwd: &Path, active: Option<&Active>) -> Result<Outc
             shown.join("\n")
         }
         ("prune" | "gc" | "clean", Some(root)) => {
-            let rest = rest.to_lowercase();
-            let dry_run = rest.contains("--dry-run") || rest.split(' ').any(|w| w == "-n");
+            let dry_run = match &args[1..] {
+                [] => false,
+                [flag]
+                    if flag.eq_ignore_ascii_case("--dry-run")
+                        || flag.eq_ignore_ascii_case("-n") =>
+                {
+                    true
+                }
+                _ => return Ok(Outcome::Text(USAGE.to_string())),
+            };
             prune(&root, active, dry_run)?
         }
         (other, _) => format!("  Unknown /worktree subcommand: {other}\n  {USAGE}"),

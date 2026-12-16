@@ -309,6 +309,13 @@ fn prune_removes_only_clean_merged_trees_it_made_and_their_branches() {
     std::fs::create_dir(root.join(".worktrees/stray")).unwrap();
     std::fs::write(root.join(".worktrees/file"), "").unwrap();
 
+    for words in [
+        &["prune", "--dryrun"][..],
+        &["clean", "one"],
+        &["gc", "-n", "extra"],
+    ] {
+        assert_eq!(text(words, &root, Some(&active)), USAGE);
+    }
     let planned = text(&["prune", "--dry-run"], &root, Some(&active));
     assert!(
         planned.contains("would remove clean (clean and merged)"),

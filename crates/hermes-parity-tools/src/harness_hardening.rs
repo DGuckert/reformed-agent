@@ -408,6 +408,6 @@ pub fn run(args: HarnessHardeningArgs) -> Result<i32, String> {
     Ok(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "harness_hardening_coverage_gen.rs"]
 mod coverage_gen;
