@@ -246,13 +246,16 @@ jobs:
           cat SHA256SUMS.txt
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign SHA256SUMS.txt with keyless Cosign
+      - name: Sign and verify prerelease checksums
+        working-directory: release-assets
         run: |
           set -euo pipefail
-          cosign sign-blob --yes \
-            --output-signature release-assets/SHA256SUMS.txt.sig \
-            --output-certificate release-assets/SHA256SUMS.txt.pem \
-            release-assets/SHA256SUMS.txt
+          cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+          cosign verify-blob --bundle SHA256SUMS.txt.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
       - name: Publish immutable GitHub prerelease
         env:
           GH_TOKEN: ${{ github.token }}
