@@ -3,6 +3,13 @@
   "items": [
     {
       "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": ".coderabbit.yaml",
+      "rationale": "Automated pull-request review trigger settings for this repository; repository automation, not runtime behaviour.",
+      "ticket": 25
+    },
+    {
+      "classification": "policy_only",
       "owner": "sheawinkler",
       "path": ".gitattributes",
       "rationale": "Repository metadata affects text normalization and generated artifact handling, not runtime behavior.",
