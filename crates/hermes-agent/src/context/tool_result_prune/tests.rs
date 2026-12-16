@@ -484,7 +484,7 @@ fn archive_edge_cases_cover_shallow_path_and_exhausted_attempts() {
 fn skill_view_results_are_exempt_from_pruning() {
     let home = tempfile::tempdir().unwrap();
     let archive_dir = home.path().join(PRUNED_SUBDIR);
-    let big_skill = "rulebook line\n".repeat(1_000);
+    let big_skill = "s".repeat(MIN_RESULT_CHARS + 500);
     let mut messages = vec![
         Message::tool_result_with_name("c_skill", "skill_view", big_skill.clone()),
         Message::tool_result_with_name("c_term", "terminal", "x".repeat(MIN_RESULT_CHARS + 500)),

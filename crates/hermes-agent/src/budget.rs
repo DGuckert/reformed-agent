@@ -33,7 +33,7 @@ pub fn truncate_result(content: &str, max_chars: usize) -> String {
 /// `session_id` will see it, so a file read counts only if it survived these
 /// cuts whole.
 pub fn enforce_budget(results: &mut [ToolResult], budget: &BudgetConfig, session_id: Option<&str>) {
-    enforce_budget_with_exempt(results, budget, session_id, &HashSet::new());
+    enforce_budget_for_calls(results, &[], budget, session_id);
 }
 
 /// Enforce budget on a batch of tool results while keeping `skill_view`
@@ -47,22 +47,17 @@ pub fn enforce_budget_for_calls(
 ) {
     let exempt: HashSet<&str> = tool_calls
         .iter()
-        .filter(|call| call.function.name == "skill_view")
+        .filter(|call| call.function.name == "skill_view" && !call.id.is_empty())
         .map(|call| call.id.as_str())
         .collect();
-    enforce_budget_with_exempt(results, budget, session_id, &exempt);
-}
-
-fn enforce_budget_with_exempt(
-    results: &mut [ToolResult],
-    budget: &BudgetConfig,
-    session_id: Option<&str>,
-    exempt_call_ids: &HashSet<&str>,
-) {
-    cut_to_budget(results, budget, exempt_call_ids);
+    cut_to_budget(results, budget, &exempt);
     for result in results.iter() {
         hermes_core::file_edit::settle_view(session_id, &result.tool_call_id, &result.content);
     }
+}
+
+fn is_exempt_result(result: &ToolResult, exempt_call_ids: &HashSet<&str>) -> bool {
+    !result.is_error && exempt_call_ids.contains(result.tool_call_id.as_str())
 }
 
 fn cut_to_budget(
@@ -70,9 +65,9 @@ fn cut_to_budget(
     budget: &BudgetConfig,
     exempt_call_ids: &HashSet<&str>,
 ) {
-    // Step 1: Per-result truncation (exempt tools load whole)
+    // Step 1: Per-result truncation (non-error exempt tools load whole)
     for result in results.iter_mut() {
-        if exempt_call_ids.contains(result.tool_call_id.as_str()) {
+        if is_exempt_result(result, exempt_call_ids) {
             continue;
         }
         result.content = truncate_result(&result.content, budget.max_result_size_chars);
@@ -81,7 +76,7 @@ fn cut_to_budget(
     // Step 2: Aggregate truncation across non-exempt results only
     let total_chars: usize = results
         .iter()
-        .filter(|r| !exempt_call_ids.contains(r.tool_call_id.as_str()))
+        .filter(|r| !is_exempt_result(r, exempt_call_ids))
         .map(|r| r.content.len())
         .sum();
     if total_chars <= budget.max_aggregate_chars {
@@ -91,7 +86,7 @@ fn cut_to_budget(
     let ratio = budget.max_aggregate_chars as f64 / total_chars as f64;
 
     for result in results.iter_mut() {
-        if exempt_call_ids.contains(result.tool_call_id.as_str()) {
+        if is_exempt_result(result, exempt_call_ids) {
             continue;
         }
         let target_len = ((result.content.len() as f64) * ratio) as usize;
@@ -274,5 +269,24 @@ mod tests {
         enforce_budget_for_calls(&mut results, &calls, &budget, None);
         assert_eq!(results[0].content, skill);
         assert_eq!(results[1].content, "a".repeat(500));
+    }
+
+    #[test]
+    fn skill_view_error_and_empty_call_id_are_not_exempt() {
+        let calls = vec![
+            make_call("sk_err", "skill_view", r#"{"name":"missing"}"#),
+            make_call("", "skill_view", r#"{"name":"empty-id"}"#),
+        ];
+        let mut results = vec![
+            ToolResult::err("sk_err", "e".repeat(2_000)),
+            ToolResult::ok("", "x".repeat(2_000)),
+        ];
+        let budget = BudgetConfig {
+            max_result_size_chars: 1_000,
+            max_aggregate_chars: 10_000,
+        };
+        enforce_budget_for_calls(&mut results, &calls, &budget, None);
+        assert!(results[0].content.contains("truncated"));
+        assert!(results[1].content.contains("truncated"));
     }
 }
