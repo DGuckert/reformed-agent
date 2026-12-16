@@ -191,7 +191,8 @@ fn asks_for_repo_report(text: &str) -> bool {
             }
         }
         // "In this repo report the value" names a location, not a repo report.
-        named_report = scope(word) && !location;
+        named_report = (scope(word) && !location)
+            || (named_report && matches!(word, "health" | "status" | "quality"));
         if !determiner(word) {
             location = matches!(word, "in" | "inside" | "within" | "from" | "under");
         }

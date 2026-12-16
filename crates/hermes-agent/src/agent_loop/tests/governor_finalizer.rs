@@ -701,6 +701,10 @@ fn reporting_a_file_value_does_not_require_a_repo_research_plan() {
         "Report the value of repo/example.rs.",
         "In this repo report the value from src/lib.rs.",
         "From the repository report the version in src/lib.rs.",
+        "In this repo check src/lib.rs and report its value.",
+        "Check repository health, then report the value from src/lib.rs.",
+        "Read the repository settings and report the value from src/lib.rs.",
+        "Read the codebase status. Report the value from src/lib.rs.",
         "Report the value from src/lib.rs. Start in the root of the repo.",
     ] {
         let msgs = [Message::user(prompt)];
@@ -721,6 +725,9 @@ fn a_repo_report_still_requires_research_evidence() {
             format!("Report on the overall health of this {scope}, starting at src/lib.rs."),
             format!("Write a report on the current build quality of our {scope} from src/lib.rs."),
             format!("Write a {scope}-wide report starting at src/lib.rs."),
+            format!("Write a {scope} health report starting at src/lib.rs."),
+            format!("Prepare the {scope} status report using src/lib.rs."),
+            format!("Write a {scope} quality report starting at src/lib.rs."),
             format!("Use src/lib.rs to prepare a {scope} report."),
             format!("Report on the {scope}'s architecture, starting at src/lib.rs."),
             format!("Report on the {scope}’s architecture, starting at src/lib.rs."),
@@ -740,6 +747,7 @@ fn a_repo_report_still_requires_research_evidence() {
         )
     };
     assert_eq!(scoped("In this repo report the value."), (false, false));
+    assert_eq!(scoped("Write a repository health report."), (true, true));
     assert_eq!(
         scoped("Report on the overall health of this repository."),
         (true, true)
