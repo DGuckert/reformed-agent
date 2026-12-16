@@ -63,12 +63,13 @@ pub(super) fn show_replies(ui: &mut Ui, state: &mut AppState, switch: bool) {
         state.actions.push(UiAction::ListChats(0));
         return;
     }
-    ui.label("A new chat will include the conversation up to the reply you choose. The original stays unchanged.");
+    ui.label("A new chat includes the conversation up to the saved reply you choose. The original stays unchanged.");
+    ui.label("A saved reply may be incomplete if the turn stopped or failed.");
     let Some(page) = &state.chats.replies else {
         return;
     };
     if page.points.is_empty() {
-        ui.label("This chat has no completed replies available to branch from.");
+        ui.label("This chat has no saved replies available to branch from.");
     }
     egui::ScrollArea::vertical()
         .id_salt(("branch-points", &page.session_id))

@@ -66,12 +66,16 @@ fn original_span(
     None
 }
 
+fn near_start(start: usize, lower_len: usize, end: usize) -> bool {
+    start <= lower_len - end
+}
+
 fn excerpt(text: &str, lower_len: usize, start: usize, end: usize) -> Option<String> {
     // Map from the nearer edge. A hit at the end of a large message should
     // not require another walk through its entire Unicode prefix.
     let (first, last) = if text.is_ascii() {
         (start, end)
-    } else if start <= lower_len - end {
+    } else if near_start(start, lower_len, end) {
         original_span(text.chars(), start, end)?
     } else {
         let (from, to) = original_span(text.chars().rev(), lower_len - end, lower_len - start)?;
@@ -184,5 +188,23 @@ mod tests {
         assert!(chat.matched_message("older", || false).is_some());
         chat.messages[1].content = "x".repeat(1025);
         assert!(chat.matched_message("older", || false).is_none());
+    }
+
+    #[test]
+    fn near_start_chooses_the_shorter_edge() {
+        assert!(near_start(5, 10, 5));
+        assert!(!near_start(5, 10, 6));
+    }
+
+    #[test]
+    fn excerpt_divides_spare_budget_between_both_sides() {
+        // Match length = MAX_EXCERPT - 66 -> spare = 66, spare - 6 = 60, side = 30 (< 96).
+        // If `/ 2` were mutated to `* 2`, side would clamp to 96 and the excerpt would
+        // exceed MAX_EXCERPT.
+        let hit = "M".repeat(MAX_EXCERPT - 66);
+        let pad = "a".repeat(120);
+        let text = format!("{pad}{hit}{pad}");
+        let out = excerpt(&text, text.len(), pad.len(), pad.len() + hit.len()).unwrap();
+        assert!(out.len() <= MAX_EXCERPT, "excerpt too long: {}", out.len());
     }
 }

@@ -1216,7 +1216,10 @@ pub fn build_summary_prompt(
 pub fn render_summary_markdown(payload: &TeamsMeetingSummaryPayload) -> String {
     fn list_or_none(items: &[String]) -> Vec<String> {
         if items.is_empty() {
-            vec!["- None".into()]
+            vec![format!(
+                "- {}",
+                hermes_config::i18n::t("platform.teams.summary.none_item", &[])
+            )]
         } else {
             items.iter().map(|item| format!("- {item}")).collect()
         }
@@ -1227,21 +1230,33 @@ pub fn render_summary_markdown(payload: &TeamsMeetingSummaryPayload) -> String {
             payload
                 .title
                 .clone()
-                .unwrap_or_else(|| format!("Meeting {}", payload.meeting_ref.meeting_id))
+                .unwrap_or_else(|| hermes_config::i18n::t(
+                    "platform.teams.summary.title",
+                    &[("meeting_id", &payload.meeting_ref.meeting_id)],
+                ))
         ),
         "".into(),
-        "## Summary".into(),
+        format!(
+            "## {}",
+            hermes_config::i18n::t("platform.teams.summary.heading", &[])
+        ),
         payload
             .summary
             .clone()
-            .unwrap_or_else(|| "No summary available.".into()),
+            .unwrap_or_else(|| hermes_config::i18n::t("platform.teams.summary.empty", &[])),
         "".into(),
         "## Key Decisions".into(),
     ];
     lines.extend(list_or_none(&payload.key_decisions));
     lines.extend(["".into(), "## Action Items".into()]);
     lines.extend(list_or_none(&payload.action_items));
-    lines.extend(["".into(), "## Risks".into()]);
+    lines.extend([
+        "".into(),
+        format!(
+            "## {}",
+            hermes_config::i18n::t("platform.teams.summary.risks", &[])
+        ),
+    ]);
     lines.extend(list_or_none(&payload.risks));
     lines.extend([
         "".into(),
@@ -1289,8 +1304,26 @@ include!("teams_pipeline/subscriptions.rs");
 mod tests;
 
 #[cfg(test)]
+pub(crate) fn run_exact_test_in_child(
+    test: &str,
+    configure: impl FnOnce(&mut std::process::Command),
+) {
+    let (_, test_name) = test.split_once("::").unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.arg("--exact").arg(test_name).arg("--nocapture");
+    configure(&mut command);
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stdout
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed;")),
+        "isolated test {test} failed or did not run:\n{stdout}\n{stderr}"
+    );
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "teams_pipeline_coverage_gen.rs"]
 mod coverage_gen_teams_pipeline;
-
-#[cfg(test)]
-pub(crate) use coverage_gen_teams_pipeline::run_exact_test_in_child;

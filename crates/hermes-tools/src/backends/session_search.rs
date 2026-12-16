@@ -1427,6 +1427,6 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
 
 include!("session_search/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_search_coverage_gen.rs"]
 mod coverage_gen;

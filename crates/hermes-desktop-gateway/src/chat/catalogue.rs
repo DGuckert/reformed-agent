@@ -60,6 +60,10 @@ fn failed<T>(_: T) -> RpcError {
     (5000, "Could not access the saved chat list.".into())
 }
 
+fn cursor_timestamp_within_limit(at: &str) -> bool {
+    at.len() <= 100
+}
+
 fn valid_name(text: &str) -> bool {
     text.chars().count() <= 64 && visible_words(text) == text
 }
@@ -102,7 +106,7 @@ pub(super) async fn list(
         || (browse.after_project.is_some() && offset != 0)
         || browse.before.as_ref().is_some_and(|(at, id)| {
             !valid_session_id(id)
-                || at.len() > 100
+                || !cursor_timestamp_within_limit(at)
                 || hermes_core::time::parse_rfc3339(at).is_none()
         })
         || browse

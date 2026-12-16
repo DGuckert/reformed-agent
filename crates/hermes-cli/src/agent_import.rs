@@ -1513,7 +1513,7 @@ mod extra_toctou_and_toml_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "agent_import_coverage_gen.rs"]
 mod coverage_gen_agent_import;
 

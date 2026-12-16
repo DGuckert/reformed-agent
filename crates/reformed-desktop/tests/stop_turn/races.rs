@@ -4,12 +4,12 @@ use super::*;
 use reformed_desktop::chat::SubmitRejected;
 
 /// The streaming chat once the gateway has accepted its stop.
-fn accepted_stop() -> (ChatState, String, String) {
-    let (mut chat, sid, op_id) = streaming_chat();
-    assert!(chat.request_stop().is_some());
-    chat.on_stop_result(1, &op_id, Ok(()));
+fn accepted_stop() -> (ChatState, String) {
+    let (mut chat, sid, _) = streaming_chat();
+    let request_id = request_stop(&mut chat);
+    chat.on_stop_result(1, &request_id, Ok(()));
     assert!(chat.snapshot().stopping);
-    (chat, sid, op_id)
+    (chat, sid)
 }
 
 /// Reconnects as run 2 on the same gateway and replays `events`.
@@ -45,7 +45,7 @@ fn stopped_rows() -> [(Role, &'static str); 3] {
 #[test]
 fn an_accepted_stop_is_not_left_pending_across_a_dropped_connection_and_replay() {
     // The gateway ended the turn whilst the window was away: replay brings its end.
-    let (mut chat, sid, _) = accepted_stop();
+    let (mut chat, sid) = accepted_stop();
     reconnect_and_replay(&mut chat, &sid, vec![completion("interrupted")]);
     assert!(!chat.snapshot().stopping);
     assert_eq!(chat.submit_state(), &SubmitState::Idle);
@@ -54,12 +54,12 @@ fn an_accepted_stop_is_not_left_pending_across_a_dropped_connection_and_replay()
     assert_eq!(rows(&chat), stopped_rows());
 
     // The turn had not ended yet: Stop is offered again and the live end still settles it.
-    let (mut chat, sid, op_id) = accepted_stop();
+    let (mut chat, sid) = accepted_stop();
     reconnect_and_replay(&mut chat, &sid, vec![delta(" more")]);
     assert!(matches!(chat.submit_state(), SubmitState::Streaming { .. }));
     assert!(!chat.snapshot().stopping);
-    assert!(chat.request_stop().is_some());
-    chat.on_stop_result(2, &op_id, Ok(()));
+    let request_id = request_stop(&mut chat);
+    chat.on_stop_result(2, &request_id, Ok(()));
     chat.on_event(ev(2, &sid, 3, completion("interrupted")));
     assert!(!chat.snapshot().stopping);
     assert_eq!(chat.submit_state(), &SubmitState::Idle);
@@ -67,8 +67,8 @@ fn an_accepted_stop_is_not_left_pending_across_a_dropped_connection_and_replay()
 
 #[test]
 fn a_late_answer_to_a_stop_leaves_the_next_turn_running() {
-    let (mut chat, sid, first) = streaming_chat();
-    assert!(chat.request_stop().is_some());
+    let (mut chat, sid, _) = streaming_chat();
+    let first = request_stop(&mut chat);
     // The turn ends on its own before the gateway takes the stop.
     chat.on_event(ev(1, &sid, 2, completion("complete")));
     assert!(chat.can_submit());
@@ -113,9 +113,9 @@ fn other_completions_whilst_a_stop_is_outstanding_never_free_the_chat_for_a_late
     assert_eq!(chat.request_stop(), None);
     assert!(!chat.can_submit());
 
-    // Another turn's end re-arms Stop (the stop may have ended that turn), yet the chat stays
-    // busy until its own turn ends, so no later prompt can follow the outstanding stop.
+    // Another turn's end leaves this request pending until our own turn ends.
     chat.on_event(ev(1, &sid, 4, completion_of("adm-5", "", "interrupted")));
+    assert!(chat.snapshot().stopping);
     assert!(matches!(chat.submit_state(), SubmitState::Streaming { .. }));
     assert!(!chat.can_submit());
     chat.set_composer("later");

@@ -162,16 +162,16 @@ async fn an_interrupt_stops_the_turn_and_the_next_queued_prompt_runs() {
 async fn a_turn_whose_model_has_not_answered_is_stopped() {
     let home = tempfile::tempdir().unwrap();
     let (listener, api) = silent_model();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     let chat = gateway(home.path(), &api);
     let (conn, mut events) = canonical(1);
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     // The turn has sent its request and waits for the answer.
-    let waiting = tokio::task::spawn_blocking(move || listener.accept().map(|(stream, _)| stream));
-    let _request = tokio::time::timeout(Duration::from_secs(10), waiting)
+    let (_request, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
         .await
         .expect("the turn reaches the model")
-        .unwrap()
         .unwrap();
 
     interrupt(&chat, &conn, &session).await.unwrap();
@@ -207,8 +207,34 @@ async fn an_interrupt_names_a_session_the_gateway_has() {
     assert_eq!(unknown.unwrap_err().0, 4001);
 }
 
-/// With no turn running the stop is a no-op that succeeds (the client sends it whenever its
-/// own turn ends, and ignores a failure), and it waits for no later turn.
+#[tokio::test]
+async fn a_targeted_interrupt_requires_a_valid_running_submission() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = gateway(home.path(), &model(|_| true).api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    let stop = |id: Value| {
+        let params = json!({"session_id": session, "submission_id": id});
+        chat.call(&conn, "session.interrupt", params)
+    };
+    let id = "x".repeat(128);
+    let refused = (INVALID_PARAMS, "submission is not running".to_string());
+    assert_eq!(stop(json!(id)).await.unwrap_err(), refused);
+    submit(&chat, &conn, &session, "U1", &id).await.unwrap();
+    next_event(&mut events, "message.delta").await;
+    for invalid in [json!(null), json!(7), json!(""), json!("x".repeat(129))] {
+        assert_eq!(
+            stop(invalid).await.unwrap_err(),
+            (INVALID_PARAMS, "invalid submission_id".into())
+        );
+    }
+    assert_eq!(stop(json!("other")).await.unwrap_err(), refused);
+    assert_eq!(stop(json!(id)).await.unwrap(), json!({"ok": true}));
+    let done = next_event(&mut events, "message.complete").await;
+    assert_eq!(done["payload"]["status"], "interrupted", "{done}");
+}
+
+/// With no turn running, an untargeted stop succeeds and waits for no later turn.
 #[tokio::test]
 async fn an_interrupt_with_no_running_turn_changes_nothing_and_stops_no_later_turn() {
     let home = tempfile::tempdir().unwrap();
@@ -282,6 +308,8 @@ async fn an_interrupt_that_races_the_turns_own_end_leaves_one_complete() {
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     let delta = next_event(&mut events, "message.delta").await;
     assert_eq!(delta["payload"]["text"], "done", "{delta}");
+    let second = submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
+    assert_eq!(second["status"], "queued");
 
     assert_eq!(
         interrupt(&chat, &conn, &session).await.unwrap(),
@@ -291,12 +319,23 @@ async fn an_interrupt_that_races_the_turns_own_end_leaves_one_complete() {
     let end = next_event(&mut events, "message.complete").await;
     assert_eq!(end["payload"]["status"], "complete", "{end}");
     assert_eq!(end["payload"]["text"], "done", "{end}");
-    assert!(quiet(&mut events).await, "one end only");
-    eventually("the outcome is recorded", || settled(home.path())).await;
-    assert_eq!(statuses(home.path()), pairs(&[("s-1", "completed")]));
+    let next = next_event(&mut events, "message.complete").await;
+    assert_eq!(next["admission_id"], second["admission_id"]);
+    assert_eq!(next["payload"]["status"], "complete");
+    assert!(quiet(&mut events).await, "one end per turn");
+    eventually("both outcomes are recorded", || settled(home.path())).await;
+    assert_eq!(
+        statuses(home.path()),
+        pairs(&[("s-1", "completed"), ("s-2", "completed")])
+    );
     assert_eq!(
         saved(&chat, &session),
-        pairs(&[("user", "U1"), ("assistant", "done")])
+        pairs(&[
+            ("user", "U1"),
+            ("assistant", "done"),
+            ("user", "U2"),
+            ("assistant", "done")
+        ])
     );
 }
 
@@ -348,6 +387,7 @@ fn a_restarted_gateway_does_not_run_an_interrupted_prompt() {
         let receipt = submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
         assert_eq!(receipt["status"], "terminal", "{receipt}");
         assert_eq!(receipt["outcome"], "failed", "{receipt}");
+        assert_eq!(receipt["error"], "interrupted");
     });
     assert_eq!(
         model.connections.load(Ordering::SeqCst),
@@ -382,6 +422,9 @@ async fn an_interrupted_turn_whose_prompt_cannot_be_saved_says_so() {
     assert_eq!(stopped["payload"]["status"], "interrupted", "{stopped}");
     let warning = stopped["payload"]["warning"].as_str().unwrap_or_default();
     assert!(warning.contains("was not saved"), "{stopped}");
+    let receipt = submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
+    assert_eq!(receipt["outcome"], "failed");
+    assert_eq!(receipt["error"], "prompt_not_saved");
 }
 
 /// The save error after a stop reaches the warning whole, also when it ends with its own
@@ -400,6 +443,17 @@ fn a_stopped_turns_warning_keeps_the_save_errors_own_brackets() {
     );
     let plain = interrupt::stopped(interrupt::STOPPED, "").expect("a stopped turn");
     assert!(plain.get("warning").is_none(), "{plain}");
+    assert_eq!(
+        interrupt::receipt_reason(&payload["warning"]),
+        "prompt_not_saved"
+    );
+    for warning in [
+        json!(null),
+        json!("unrelated"),
+        json!("not the prompt was not saved: x"),
+    ] {
+        assert_eq!(interrupt::receipt_reason(&warning), interrupt::STOPPED);
+    }
 }
 
 /// Only the stop's own error reads as a stop: another failure whose words happen to begin

@@ -217,7 +217,11 @@ pub(super) fn edit(ui: &mut Ui, state: &mut AppState) {
             let save = ui
                 .add_enabled(changed, styled_button("Save project"))
                 .clicked()
-                || changed && input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                || enter_saves(
+                    changed,
+                    input.lost_focus(),
+                    ui.input(|i| i.key_pressed(egui::Key::Enter)),
+                );
             let clear = !edit.previous.is_empty() && ui.button("Remove from project").clicked();
             if save || clear {
                 state.actions.push(UiAction::SetProject {
@@ -233,4 +237,8 @@ pub(super) fn edit(ui: &mut Ui, state: &mut AppState) {
         chats.editing = None;
         chats.error = None;
     }
+}
+
+pub(super) fn enter_saves(changed: bool, lost_focus: bool, enter_pressed: bool) -> bool {
+    changed && lost_focus && enter_pressed
 }
