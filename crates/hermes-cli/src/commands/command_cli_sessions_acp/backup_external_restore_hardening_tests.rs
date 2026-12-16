@@ -46,8 +46,8 @@ fn s3_nested_member_under_regular_file_propagates_io_error() {
     for member in ["hermes/a/b/c", "hermes/a/b"] {
         let archive_path = tmp.path().join("notdir.tar.gz");
         write_tar_gz(&archive_path, &[(member, tar::EntryType::Regular, b"x")]);
-        let mut archive = open_tar_gz(&archive_path);
-        let err = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap_err();
+        let archive = open_tar_gz(&archive_path);
+        let err = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap_err();
         assert!(
             matches!(err, hermes_core::AgentError::Io(ref msg) if msg.starts_with("Create dir error: ")),
             "{member}: {err}"
@@ -93,8 +93,8 @@ fn s6_newline_external_names_escape_to_single_line_and_reject_bad_confined_paths
     );
 
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!(
         report.skipped_external,
         vec!["external/.ssh/a\\n  - forged"]
@@ -141,8 +141,8 @@ fn s7_hardlinked_target_is_replaced_without_modifying_outside_file_and_cleans_fa
         )],
     );
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, [ov.clone()]);
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (1, 1));
     assert_eq!(
         std::fs::read_to_string(ov.join("auth.json")).unwrap(),
@@ -198,8 +198,8 @@ fn s8_non_secret_executable_restores_mode_and_mtime_while_secret_stays_private()
 
     let roots =
         ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join(".openviking")]);
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (2, 1));
 
     let helper_meta = std::fs::metadata(hermes.join("bin/helper.sh")).unwrap();
@@ -276,8 +276,8 @@ fn s5_s9_windows_case_insensitive_dedup_and_distinct_128bit_ids() {
 
     let roots =
         ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join(".openviking")]);
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (2, 2));
     assert_eq!(
         std::fs::read_to_string(home.join(".openviking/data")).unwrap(),
@@ -471,8 +471,8 @@ fn s2_directory_member_at_in_root_symlink_is_refused_while_valid_ancestor_link_w
             ),
         ],
     );
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!(report.restored, 0);
     assert!(real_ov.join("new_dir").is_dir());
 }

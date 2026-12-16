@@ -681,10 +681,6 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
     println!("Importing configuration from: {}", path);
 
     let hermes_dir = hermes_config::hermes_home();
-    tokio::fs::create_dir_all(&hermes_dir)
-        .await
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-
     let archive_path = path.clone();
     let restore_dir = hermes_dir.clone();
     let report = tokio::task::spawn_blocking(move || {
@@ -692,9 +688,9 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
             hermes_core::AgentError::Io(format!("Cannot open {}: {}", archive_path, e))
         })?;
         let dec = flate2::read::GzDecoder::new(file);
-        let mut archive = tar::Archive::new(dec);
+        let archive = tar::Archive::new(dec);
         let home_dir = crate::account_home().unwrap_or_else(|| PathBuf::from("."));
-        restore_backup_archive(&mut archive, &restore_dir, &home_dir)
+        restore_backup_archive(archive, &restore_dir, &home_dir)
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;

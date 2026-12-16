@@ -292,8 +292,8 @@ fn s14_unix_explicit_mode_000_is_preserved_for_non_secret_while_secret_uses_0600
 
     let roots =
         ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join(".openviking")]);
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (2, 1));
     assert_eq!(
         std::fs::metadata(hermes.join("locked.txt"))
@@ -340,8 +340,8 @@ fn s15_linux_restores_beneath_search_only_ancestor_directory() {
     let _restore = RestorePerm(gate);
 
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!(report.restored, 1);
     assert_eq!(
         std::fs::read_to_string(hermes.join("ok.txt")).unwrap(),
@@ -506,8 +506,8 @@ mod win_acl_helpers {
             )],
         );
         let roots = ExternalRestoreRoots::from_declared_paths(home, hermes, [ov]);
-        let mut archive = open_tar_gz(&archive_path);
-        let report = restore_backup_archive_with_roots(&mut archive, hermes, &roots).unwrap();
+        let archive = open_tar_gz(&archive_path);
+        let report = restore_backup_archive_with_roots(archive, hermes, &roots).unwrap();
         assert_eq!((report.restored, report.restored_external), (1, 1));
     }
 }

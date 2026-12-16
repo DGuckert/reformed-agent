@@ -1253,21 +1253,22 @@ display:
   runtime_footer:         # Gateway: append a runtime-context footer to final replies
     enabled: false
     fields: ["model", "context_pct", "cwd"]
-  language: en            # UI language for static messages (approval prompts, some gateway replies). en | zh | ja | de | es | fr | tr | uk
+  language: en            # Interface language for some fixed messages; see below
 ```
 
-### UI language for static messages
+### Interface language
 
-The `display.language` setting translates a small set of static user-facing messages — the CLI approval prompt, a handful of gateway slash-command replies (e.g. restart-drain notices, "approval expired", "goal cleared"). It does **not** translate agent responses, log lines, tool output, error tracebacks, or slash-command descriptions — those stay in English. If you want the agent itself to reply in another language, just tell it in your prompt or system message.
+`display.language` sets the language of a small set of fixed messages: some gateway and platform replies (such as `/retry` and `/undo` with nothing to do, the `/background` acknowledgement, `/queue` and `/steer` usage, and Discord model switching), some CLI messages (model switching, `/diff`, snapshots and billing) and Teams meeting summaries. Agent replies, tool output, logs, approval prompts and most CLI text stay in English.
 
-Supported values: `en` (default), `zh` (Simplified Chinese), `ja` (Japanese), `de` (German), `es` (Spanish), `fr` (French), `tr` (Turkish), `uk` (Ukrainian). Unknown values fall back to English.
+Supported values: `en` (default), `af`, `ar`, `de`, `es`, `fr`, `ga`, `hu`, `it`, `ja`, `ko`, `pt`, `ru`, `tr`, `uk`, `zh` (Simplified Chinese) and `zh-hant` (Traditional Chinese). Names and regional tags work too, such as `german`, `zh-TW` and `pt-BR`. An unknown value falls back to English without an error.
 
-You can also set this per-session with the `HERMES_LANGUAGE` env var, which overrides the config value.
-
-```yaml
-display:
-  language: zh   # CLI approval prompts appear in Chinese
+```bash
+reformed config set display.language de
 ```
+
+The `HERMES_LANGUAGE` environment variable overrides the setting.
+
+To reword messages or add a language, put a partial catalogue at `<HERMES_HOME>/locales/<lang>.yaml`, using the dotted keys of the bundled catalogues (for example `gateway: {undo: {nothing: "..."}}`). Keys it leaves out come from the bundled catalogue, then from English. A file that cannot be read is ignored with a warning. Changes take effect when the agent next starts.
 
 | Mode | What you see |
 |------|-------------|
@@ -1435,6 +1436,28 @@ group_sessions_per_user: true  # true = per-user isolation in groups/channels, f
 - Threads stay isolated from their parent channel either way; with `true`, each participant also gets their own session inside the thread.
 
 For the behavior details and examples, see [Sessions](/user-guide/sessions) and the [Discord guide](/user-guide/messaging/discord).
+
+## Multi-profile Gateway Hosting
+
+The `gateway:` section in the default profile's `config.yaml` describes serving every named profile from the default profile's gateway:
+
+```yaml
+gateway:
+  multiplex_profiles: false   # default; true asks the default profile's gateway to serve every profile
+  profile_routes:             # chats on the default profile's bots to send to another profile
+    - name: work-channel
+      platform: discord
+      chat_id: "123456789012345678"
+      profile: work
+```
+
+A named profile can opt out with `gateway.standalone: true` in its own `config.yaml`.
+
+:::note Not active yet
+The gateway does not act on these settings yet: it still serves one profile a process, whatever `multiplex_profiles` says. So far only `reformed gateway migrate --multiplex --dry-run` reads them, to check whether your profiles could share one gateway. See [Profiles: one gateway for several profiles](/user-guide/profiles#one-gateway-for-several-profiles).
+:::
+
+A route matches when every field it sets (`user_id`, `thread_id`, `chat_id`, `guild_id`) equals the message's; the most specific route wins (`user_id` outranks `thread_id`, which outranks `chat_id`, then `guild_id`). Write numeric IDs as quoted strings. `bot_profile` names the profile whose bot must have received the message; leave it out for the default profile's bots. A wrongly typed value in `gateway:` reads as unset and does not stop the rest of `config.yaml` loading.
 
 ## Unauthorized DM Behavior
 

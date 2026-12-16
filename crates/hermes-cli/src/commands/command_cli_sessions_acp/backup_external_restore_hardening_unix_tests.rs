@@ -43,9 +43,8 @@ fn s4_linked_provider_root_backup_restores_into_clean_home_without_widening_allo
         &clean_hermes,
         [clean_home.join(".openviking")],
     );
-    let mut archive = open_tar_gz(&archive_path);
-    let report =
-        restore_backup_archive_with_roots(&mut archive, &clean_hermes, &clean_roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &clean_hermes, &clean_roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (1, 1));
     assert!(report.skipped_external.is_empty());
     assert_eq!(
@@ -77,8 +76,8 @@ fn s6_non_utf8_and_newline_skipped_external_names_stay_distinct_and_single_line(
     );
 
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
+    let archive = open_tar_gz(&archive_path);
+    let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     let unique: HashSet<&str> = report.skipped_external.iter().map(String::as_str).collect();
     assert_eq!(
         report.skipped_external.len(),

@@ -10,9 +10,9 @@
 <div align="center">
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
-[![rust: 1.99.1](.github/assets/badges/rust.svg)](rust-toolchain.toml) [![licence: MIT](.github/assets/badges/licence.svg)](#licence)
+[![rust: 1.100.1](.github/assets/badges/rust.svg)](docs/releases/v0.25.0.md#rust-11001) [![licence: MIT](.github/assets/badges/licence.svg)](#licence)
 
-[![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent)
+[![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent) [![Glama MCP server](https://glama.ai/mcp/servers/yungSNAT/reformed-agent/badges/score.svg)](https://glama.ai/mcp/servers/yungSNAT/reformed-agent)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md)
 
@@ -26,14 +26,14 @@ Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent th
 
 ### Prebuilt binaries
 
-Linux and macOS (`x86_64`, `aarch64`), and Linux on `armv7`, `i686` and `riscv64`:
+Linux (`x86_64`, `aarch64`, `armv7` hard float, `i686` and `riscv64`) and macOS (`x86_64` and `aarch64`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 
-Windows (`x86_64`, `aarch64`, `i686`, PowerShell):
+Windows (`x86_64`, `aarch64` and `i686`, PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.ps1 -OutFile install.ps1
@@ -55,25 +55,23 @@ Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first rel
 v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
 `reformed-agent-linux-x86_64.deb` and `reformed-agent-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
 `SHA256SUMS` and signed and attested like the archives. Each installs `reformed` to
-`/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`:
+`/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`. Install with your system package manager (with administrator privileges):
 
 ```bash
-sudo dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
-sudo rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
 The `x86_64` packages hold the static musl build, so they install on any glibc (tested on Debian 12 and 13,
 Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which needs glibc 2.39 or later
 (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
-`sudo dpkg --purge reformed-agent` or `sudo rpm -e reformed-agent`. The packages run no scripts.
+`dpkg --purge reformed-agent` or `rpm -e reformed-agent`. The packages run no scripts.
 
-From the first release after v0.23.1, each release also carries static musl archives for Linux on
-`aarch64`, `armv7`, `i686` and `riscv64` (`reformed-agent-linux-<arch>-musl.tar.gz`) and Windows archives for
-`aarch64` and `i686`. `install.sh` picks the musl archive on `armv7`, `i686` and `riscv64`; on `aarch64` it
-still installs the glibc build, so on an older Arm distribution download
-`reformed-agent-linux-aarch64-musl.tar.gz` yourself. The release workflow runs each of these on its own
-architecture before publishing, except `armv7` and `riscv64`, which it runs under QEMU user emulation:
-they are untested on real hardware.
+[v0.25.0](./docs/releases/v0.25.0.md) adds Linux musl archives for `aarch64`,
+`armv7`, `i686` and `riscv64` and Windows archives for `aarch64` and `i686`. Check the
+[release assets](https://github.com/yungSNAT/reformed-agent/releases) for your
+architecture before installing. The workflow tests `armv7` and `riscv64` under
+QEMU user emulation. We have no test results from physical boards for those targets.
 
 Before unpacking a release asset, both `install.sh` and [`scripts/install.ps1`](./scripts/install.ps1)
 verify it against the release's `SHA256SUMS` and, when `cosign` is on `PATH`, verify `SHA256SUMS`
@@ -115,8 +113,9 @@ gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 
 ### Container image
 
-From v0.24.0, releases also publish a Linux image (`amd64`, `arm64`, `arm/v7`, `386` and `riscv64`)
-holding the release's own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
+The v0.25.0 Linux image supports `amd64`, `arm64`, `arm/v7`, `386` and
+`riscv64`. The image includes the release binary
+on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and Git tools.
 `<version>` is the release without its `v`; `latest` names the highest stable release.
 The image runs as user 10000 and keeps its profile in `/data`; for a bind mount, add
 `--user "$(id -u):$(id -g)"`.
@@ -146,6 +145,51 @@ docker run --rm "$image@$digest" --version
 The release workflow signs the image index and each platform's image, so `cosign verify`
 also accepts the digest of any one platform's image.
 
+### Raspberry Pi and single-board computers
+
+Check the kernel with `uname -m` and the user space with `getconf LONG_BIT`.
+A Pi with an `aarch64` kernel can still run 32-bit Raspberry Pi OS. If
+`dpkg --print-architecture` reports `armhf`, use the Armv7 hard-float build.
+
+For 64-bit Arm user space, the installer needs glibc 2.39 or later. Check
+the version with `getconf GNU_LIBC_VERSION`. For Armv7 hard float and RISC-V
+(`riscv64`), it needs a matching musl archive. Use v0.25.0 or later for
+those archives and the 64-bit Arm musl archive.
+
+**If your release lacks a suitable binary**, install Rust and build from source.
+
+```bash
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed --root "$HOME/.local"
+```
+
+**Older 64-bit Arm systems** can also use a static archive when available. Download
+`reformed-agent-linux-aarch64-musl.tar.gz` and `SHA256SUMS` from the same
+[release](https://github.com/yungSNAT/reformed-agent/releases). Verify the archive
+against the checksum before unpacking it. From the directory containing the
+extracted binary, run `install -Dm755 reformed "$HOME/.local/bin/reformed"`.
+
+**Boards with a compatible release archive** can use the installer.
+
+```bash
+(
+  set -e
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o "$installer"
+  bash "$installer" --dir "$HOME/.local/bin" --skip-setup
+)
+```
+
+After installation, configure the agent and run the gateway in the foreground.
+
+```bash
+"$HOME/.local/bin/reformed" setup
+"$HOME/.local/bin/reformed" gateway run
+```
+
+Keep the terminal open whilst the gateway runs. For an unattended board, use
+the [container image](#container-image) or configure your own service.
+
 ### Desktop app
 
 From v0.23.0, download the desktop installer for your platform from
@@ -158,8 +202,8 @@ If the Windows installer finished but v0.23.0 did not open, install
 engine now start without a separate Visual C++ runtime.
 
 On Linux, the AppImage needs `libxkbcommon-x11` to open a window under X11.
-If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, run
-`sudo apt install libxkbcommon-x11-0`. Then launch the app from the download
+If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, install the
+`libxkbcommon-x11-0` package via `apt install libxkbcommon-x11-0` (with administrator privileges). Then launch the app from the download
 directory.
 
 ```bash
@@ -488,7 +532,7 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 ## Status
 
 - **Base.** Reformed Agent continues Shea Winkler's Rust port from commit `c002f8c4`.
-- **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula. Releases after v0.23.1 add Linux aarch64 musl, armv7, i686 and riscv64, and Windows aarch64 and i686.
+- **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula and additional build targets.
 - **Command and home.** Run `reformed`. Its default home is `~/.reformed-agent`.
 - **Parity:** the [parity dashboard](./docs/parity/PARITY_DASHBOARD.md) reports the latest checked comparison against the [pinned upstream revision](./docs/parity/upstream-reference.txt). See the [slash-command divergences](./docs/parity/slash-command-divergence.json) for missing commands, the [intentional divergence rules](./docs/parity/intentional-divergence.json) for omitted files, the [shared-file backlog](./docs/parity/shared-diff-backlog.md) for deferred reviews and the [test coverage audit](./docs/parity/test-coverage-audit.md) for missing or outdated evidence. The [global parity proof](./docs/parity/global-parity-proof.md) records the release gate result and the checks that determine it.
 - **Drift:** upstream has moved since the pin. The daily [Parity Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/parity-audit.yml) run reports the current gap against upstream `main` in its job summary.
@@ -585,7 +629,13 @@ Python executable for that environment if it differs from `python3`.
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
 ```
 
-Run it on Linux; it is not supported on Windows.
+On Windows (PowerShell 7, with Git Bash and Python 3 installed):
+
+```powershell
+cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
+```
+
+Set `$env:PARITY_PYTHON` if your Python 3 executable with pytest 9.2.0 is not on `PATH`.
 
 The Rust toolchain is pinned in [`rust-toolchain.toml`](./rust-toolchain.toml). See [docs/demo.md](./docs/demo.md) for the one-command demo/readiness path.
 
@@ -620,6 +670,7 @@ Reformed Agent keeps parity work separate from intentional extensions.
 
 - `Runtime policy engine`: enforce/audit/simulate tool policy decisions at runtime
 - `Session branching + time-travel`: checkpoint/rollback/replay navigation from the TUI
+  - Keep the Git worktree below the filesystem root. Checkpoint capture, restore and rollback of pending file changes refuse drive, share and Unix roots. If a revert started in an older version is still pending at a root, preserve the journal and backup and review the affected files before resuming work.
 - `Tool-call simulator`: preview policy allow/deny outcomes before running risky tool invocations
 - `Adaptive repo-review budget controls`: tune discovery-loop trimming live (`balanced/aggressive/relaxed/off`)
 - `Semantic repo graph`: inspect dependency hubs/edges with inline Mermaid preview
@@ -669,7 +720,7 @@ You can still bring your own keys for individual tools; gateway routing is per b
 
 Optional Sentrux MCP profile:
 
-Full MCP guide: [docs/mcp.md](./docs/mcp.md)
+Full MCP guide: [docs/mcp.md](./docs/mcp.md). Browse the MCP server tools, check the quality score or test online with [Glama MCP Inspector](https://glama.ai/mcp/inspector) on the [Glama MCP listing](https://glama.ai/mcp/servers/yungSNAT/reformed-agent).
 
 ```bash
 reformed mcp sentrux
@@ -837,10 +888,10 @@ OpenHuman runbooks and matrices:
 ### Security Posture
 
 - Skill content security scanning blocks dangerous patterns and restricted URL targets
-- Skill guard modes: `strict`, `relaxed` (only blocks destructive `rm` ops), `off`
+- Skill guard modes: `strict` (default), `relaxed` (only blocks destructive `rm` ops), `off`
 - Policy-controlled tool execution modes: `off`, `audit` (records what it would block and lets the call run), `simulate`, `enforce`
 - Tool policy presets: `strict`, `balanced`, `dev`, `relaxed`
-- Defaults depend on the entry point. On their own, the skill guard defaults to `strict` and the tool policy to the `relaxed` preset in `enforce` mode. The `reformed` CLI app starts differently: with `HERMES_SKILL_GUARD_MODE` and `HERMES_GUARD_MODE` both unset or empty it turns the skill guard `off`, and with `HERMES_TOOL_POLICY_PRESET` unset or empty it uses the `dev` preset in `audit` mode. Until you set them, skill content is not scanned against the built-in patterns and tool-policy violations are recorded, not blocked. Setting either guard variable or the preset is enough; the CLI does not replace a mode you chose.
+- Safe defaults apply across every entry point, including the `reformed` CLI: with `HERMES_SKILL_GUARD_MODE` and `HERMES_GUARD_MODE` unset or empty, the skill guard defaults to `strict`; with `HERMES_TOOL_POLICY_PRESET` and `HERMES_TOOL_POLICY_MODE` unset or empty, tool policy defaults to the `relaxed` preset in `enforce` mode. Set those variables explicitly to opt into `off`, `dev`, or `audit` mode; the CLI preserves any value you configure.
 - Sensitive field redaction in traces/log surfaces
 - Loaded secret values are matched exactly, whatever their shape. A loaded secret is the value of an environment variable whose name names a credential (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD`, `*_PASS`, `*_AUTH`, `Authorization` and similar; not `*_PATH`, `*_FILE`, `*_URL` or `*_ID`), whether it came from the profile's `.env`, a vault or the shell, or a credential-named value in `config.yaml`. Values under 8 characters, short words, paths, `${VAR}` references and documented placeholders such as `not-needed` or `lm-studio` do not count. Tool output and redacted text show `***` in place of the value, so a file read through a tool shows `***` and writing it back whole would store `***`. A tool call whose arguments contain the value is refused, naming the variable or config key but not the value. There is no allow-list: to use such a value in a tool call on purpose, rename or unset the variable, or move the value out of the credential-named key. Encoded or split copies are not matched, and tokens held only in the auth stores are covered by shape redaction alone.
 - Guardrails for path traversal, unsafe file ops, and runtime boundary violations
