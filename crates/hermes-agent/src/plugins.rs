@@ -1033,6 +1033,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_missing_plugin_root_counts_as_an_empty_scan() {
+        use std::io::ErrorKind;
+
+        let home = tempfile::tempdir().unwrap();
+        let record = plugin_provenance::load(home.path());
+        for (kind, expected) in [
+            (ErrorKind::NotFound, PluginScan::Complete),
+            (ErrorKind::PermissionDenied, PluginScan::ReadError),
+        ] {
+            let mut remaining = 1;
+            let mut found = Vec::new();
+            let status = scan_plugin_root(
+                Err::<std::fs::ReadDir, _>(kind.into()),
+                PluginDiscoverySource::User,
+                &record,
+                false,
+                &mut found,
+                &mut remaining,
+            );
+            assert_eq!(status, expected);
+            assert_eq!(remaining, 1);
+            assert!(found.is_empty());
+        }
+    }
+
+    #[test]
     fn unreadable_entries_count_towards_the_budget_and_keep_valid_neighbours() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("plugins");
