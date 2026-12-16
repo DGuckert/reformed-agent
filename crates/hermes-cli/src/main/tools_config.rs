@@ -449,6 +449,6 @@ fn run_config(
 
 include!("tools_config_part2.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tools_config_coverage_gen.rs"]
 mod coverage_gen_main_tools_config;

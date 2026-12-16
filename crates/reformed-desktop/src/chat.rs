@@ -43,7 +43,7 @@ pub struct ChatState {
     confirmed_seq: u64,
     confirmed_prompt: Option<String>,
     defaults: SessionDefaultsState,
-    /// The streaming turn a stop was sent for.
+    /// The pending Stop request. Retries for one submission have distinct IDs.
     stopping: Option<String>,
 }
 
@@ -159,8 +159,11 @@ impl ChatState {
         format!("{}-{tag}-{:016x}", self.id_prefix, self.next_id)
     }
 
-    pub(crate) fn restore_sequence(&mut self, sequence: u64) {
+    pub(crate) fn finish_history_restore(&mut self, sequence: u64, message_count: usize) {
         self.last_seq = sequence;
+        if self.transcript.len() < message_count {
+            self.last_error = Some("Some earlier messages are missing from this view.".into());
+        }
     }
 
     pub(crate) fn mark_submit_failed(&mut self, reason: &str) {

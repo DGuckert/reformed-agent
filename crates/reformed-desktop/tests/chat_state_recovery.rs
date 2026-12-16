@@ -117,6 +117,42 @@ fn stale_session_responses_and_foreign_session_events_are_discarded() {
     ));
 }
 
+#[test]
+fn unsaved_reply_warning_reflects_the_text_still_on_screen() {
+    for (streamed, warning) in [
+        ("Keep me", "Copy it before closing"),
+        ("", "could not be recovered"),
+    ] {
+        let (mut chat, sid) = ready_chat();
+        chat.set_composer("Hello");
+        assert!(chat.submit().is_ok());
+        chat.on_event(ev(
+            1,
+            &sid,
+            1,
+            GatewayEventKind::MessageDelta {
+                turn_id: None,
+                admission_id: Some("a".into()),
+                text: streamed.into(),
+            },
+        ));
+        chat.on_event(ev(
+            1,
+            &sid,
+            2,
+            GatewayEventKind::MessageComplete {
+                turn_id: None,
+                admission_id: Some("a".into()),
+                text: String::new(),
+                status: "complete".into(),
+                error: Some("reply_not_saved".into()),
+            },
+        ));
+        assert_eq!(chat.transcript().back().unwrap().content, streamed);
+        assert!(chat.last_error().unwrap().contains(warning));
+    }
+}
+
 /// 12. Streaming assistant -> single message updated across start, deltas and complete (keyed by
 ///     admission_id when turn_id is absent on message.complete), plus error & prior-admission guard.
 #[test]

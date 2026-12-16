@@ -65,6 +65,15 @@ impl DesktopApp {
             browser.error = Some("Finish the current turn and clear your draft first.");
             return;
         }
+        if matches!(
+            action,
+            UiAction::NewChat | UiAction::BranchChat { .. } | UiAction::OpenChat(_)
+        ) {
+            if let Err(reason) = bridge.check_chat_switch() {
+                browser.error = Some(reason);
+                return;
+            }
+        }
         let mut message_query = None;
         let instance = match &action {
             UiAction::OpenChat(id)
@@ -194,36 +203,53 @@ impl DesktopApp {
         let request = self.chat_request.take().expect("polled a request");
         self.state.chats.busy = false;
         let result = result
-            .map_err(|error| match error {
-                crate::client::Error::Rpc { code: 4091, .. } => {
-                    self.state.chats.editing = None;
-                    "That project changed in another window. Refresh before trying again."
-                }
-                crate::client::Error::Rpc { code: 4090, .. } => {
-                    if let UiAction::BranchChat { id, .. } = &request.action {
-                        self.state.chats.retries.remove(id);
-                    }
-                    "That saved chat changed. Refresh and choose it again."
-                }
-                crate::client::Error::Rpc { code: 4009, .. } => {
-                    "Wait for the current turn to finish."
-                }
-                crate::client::Error::Rpc { code: -32601, .. } => {
-                    "This engine does not support that chat action."
-                }
-                _ if matches!(request.action, UiAction::BranchChat { .. }) => {
-                    "Could not confirm the branch. Retry the same reply or check All chats."
-                }
-                _ if matches!(request.action, UiAction::SetProject { .. }) => {
-                    "The project change was not confirmed. Retry or cancel and refresh."
-                }
-                _ if matches!(request.action, UiAction::OrganizeChat { .. }) => {
-                    "The change was not confirmed. Refresh to check the saved chat."
-                }
-                _ => "Could not load the chat. Refresh and try again.",
-            })
+            .map_err(|error| self.chat_reply_error(&request.action, error))
             .and_then(|value| self.apply_chat_reply(request, value));
         self.state.chats.error = result.err();
+    }
+
+    fn chat_reply_error(&mut self, action: &UiAction, error: crate::client::Error) -> &'static str {
+        use crate::client::Error::Rpc;
+        match (action, error) {
+            (_, Rpc { code: 4091, .. }) => {
+                self.state.chats.editing = None;
+                "That project changed in another window. Refresh before trying again."
+            }
+            (action, Rpc { code: 4090, .. }) => {
+                if let UiAction::BranchChat { id, .. } = action {
+                    self.state.chats.retries.remove(id);
+                }
+                "That saved chat changed. Refresh and choose it again."
+            }
+            (_, Rpc { code: 4009, .. }) => "Wait for the current turn to finish.",
+            (
+                _,
+                Rpc {
+                    code: 4001,
+                    message,
+                },
+            ) if message == "saved_chat_too_large" => "This saved chat is too large to open here.",
+            (
+                _,
+                Rpc {
+                    code: 4001,
+                    message,
+                },
+            ) if message == "saved_chat_changed" => {
+                "The saved chat changed whilst opening. Try opening it again."
+            }
+            (_, Rpc { code: -32601, .. }) => "This engine does not support that chat action.",
+            (UiAction::BranchChat { .. }, _) => {
+                "Could not confirm the branch. Retry the same reply or check All chats."
+            }
+            (UiAction::SetProject { .. }, _) => {
+                "The project change was not confirmed. Retry or cancel and refresh."
+            }
+            (UiAction::OrganizeChat { .. }, _) => {
+                "The change was not confirmed. Refresh to check the saved chat."
+            }
+            _ => "Could not load the chat. Refresh and try again.",
+        }
     }
 
     fn apply_chat_reply(&mut self, mut request: Pending, value: Value) -> Result<(), &'static str> {
@@ -294,7 +320,7 @@ impl DesktopApp {
                 let seq = value["latest_seq"].as_u64()
                     .filter(|_| matches!(&request.source, SessionLifecycle::Ready { epoch, .. } if value["epoch"].as_str() == Some(epoch)))
                     .ok_or("The chat connection changed. Refresh and try again.")?;
-                let mut params = json!({"session_id": id});
+                let mut params = json!({"session_id": id, "expected_seq": seq});
                 if let Some(key) = &request.instance {
                     params["session_instance"] = key.as_str().into();
                 }
@@ -313,12 +339,7 @@ impl DesktopApp {
                 .request(method, params)
                 .ok_or("Reconnect to open the saved chat.")?;
             self.state.chats.busy = true;
-            self.chat_request = Some(Pending {
-                phase,
-                started: Instant::now(),
-                reply,
-                ..request
-            });
+            self.chat_request = Some(advance_pending(request, phase, reply));
             return Ok(());
         }
         if request
@@ -347,16 +368,29 @@ impl DesktopApp {
             ),
             _ => None,
         };
-        match request.action {
-            UiAction::BranchChat { id, .. } => {
-                self.state.chats.retries.remove(&id);
-            }
-            UiAction::NewChat => self.state.chats.new_chat = None,
-            _ => {}
-        }
+        clear_completed_action(&mut self.state.chats, request.action);
         self.state.chats.replies = None;
         self.state.screen = Screen::Home;
         Ok(())
+    }
+}
+
+fn advance_pending(request: Pending, phase: Phase, reply: Reply<Value>) -> Pending {
+    Pending {
+        phase,
+        started: Instant::now(),
+        reply,
+        ..request
+    }
+}
+
+fn clear_completed_action(chats: &mut crate::ui::chats::Chats, action: UiAction) {
+    match action {
+        UiAction::BranchChat { id, .. } => {
+            chats.retries.remove(&id);
+        }
+        UiAction::NewChat => chats.new_chat = None,
+        _ => {}
     }
 }
 

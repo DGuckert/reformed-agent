@@ -56,6 +56,29 @@ fn shared_bridge(path: &std::path::Path) -> Bridge {
     bridge
 }
 
+#[test]
+fn an_interrupted_save_warning_does_not_expose_the_storage_error() {
+    let unsaved = "the prompt was not saved: private detail";
+    for (status, warning, expected) in [
+        ("interrupted", unsaved, Some("prompt_not_saved")),
+        ("complete", unsaved, None),
+        ("interrupted", "another warning", None),
+    ] {
+        let note = Notification {
+            kind: "message.complete".into(),
+            session_id: None,
+            seq: None,
+            replay_epoch: None,
+            admission_id: None,
+            payload: json!({"status": status, "warning": warning}),
+        };
+        let GatewayEventKind::MessageComplete { error, .. } = to_chat_event(3, &note).kind else {
+            panic!("expected a completion");
+        };
+        assert_eq!(error.as_deref(), expected);
+    }
+}
+
 /// Opens a session on `epoch` as a window does, sending only what opening sends.
 fn open(bridge: &Bridge, client: Client, epoch: &str) {
     let dispatcher = Dispatcher {
@@ -376,7 +399,7 @@ fn stop_waiter_leaves_the_chat_alone_when_shutting_down() {
     };
     let (client, _events) = Client::with_options(Options::default(), || {});
     dispatcher
-        .spawn_stop(client, 1, "s-1".into(), "op-1".into())
+        .spawn_stop(client, 1, "s-1".into(), "op-1".into(), "stop-1".into())
         .join()
         .unwrap();
     assert_eq!(state.lock().unwrap().chat.snapshot(), before);

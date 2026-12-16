@@ -104,7 +104,7 @@ case "$url" in
     : > "$out"
     name=reformed-agent
     [ "${HERMES_FAKE_ARCHIVE:-}" = "legacy" ] && name=hermes
-    for os in linux-x86_64 linux-aarch64 linux-arm64 macos-x86_64 macos-aarch64 macos-arm64; do
+    for os in linux-x86_64 linux-aarch64 linux-arm64 linux-armv7-musl linux-i686-musl linux-riscv64-musl macos-x86_64 macos-aarch64 macos-arm64; do
       if [ "${HERMES_FAKE_SUMS:-}" = "other-names" ]; then
         printf '%s  reformed-agent-%s.tar.gz.old\n%s  x-reformed-agent-%s.tar.gz\n' "$sum" "$os" "$sum" "$os" >> "$out"
       else
@@ -151,6 +151,32 @@ esac
         )
         .expect("write fake tar");
 
+        // Reports HERMES_FAKE_UNAME_S and HERMES_FAKE_UNAME_M when set, and
+        // the host's values otherwise.
+        write_executable(
+            &tools_dir.join("uname"),
+            r#"#!/usr/bin/env sh
+case "$1" in
+  -s) [ -n "${HERMES_FAKE_UNAME_S:-}" ] && { printf '%s\n' "$HERMES_FAKE_UNAME_S"; exit 0; } ;;
+  -m) [ -n "${HERMES_FAKE_UNAME_M:-}" ] && { printf '%s\n' "$HERMES_FAKE_UNAME_M"; exit 0; } ;;
+esac
+PATH="${PATH#*:}" exec uname "$@"
+"#,
+        )
+        .expect("write fake uname");
+
+        write_executable(
+            &tools_dir.join("dpkg"),
+            r#"#!/usr/bin/env sh
+if [ "$1" = "--print-architecture" ] && [ -n "${HERMES_FAKE_DPKG_ARCH:-}" ]; then
+  printf '%s\n' "$HERMES_FAKE_DPKG_ARCH"
+  exit 0
+fi
+exit 1
+"#,
+        )
+        .expect("write fake dpkg");
+
         Self {
             _temp: temp,
             root,
@@ -178,6 +204,10 @@ esac
             .env_remove("HERMES_FAKE_LATEST_TAG")
             .env_remove("HERMES_REQUIRE_SIGNATURE")
             .env_remove("HERMES_RELEASE_BASE_URL")
+            .env_remove("HERMES_FAKE_UNAME_S")
+            .env_remove("HERMES_FAKE_UNAME_M")
+            .env_remove("HERMES_FAKE_DPKG_ARCH")
+            .env_remove("HERMES_ARM_ABI")
             .env("HERMES_INSTALL_PROBE_TIMEOUT_SECONDS", "3")
             .env("PATH", fixture_path(&self.tools_dir))
             .stdin(Stdio::null())
@@ -456,6 +486,132 @@ fn archive_is_checked_against_sha256sums_before_extraction() {
     assert!(output.status.success(), "{text}");
     assert!(text.contains("against SHA256SUMS."), "{text}");
     assert!(fixture.tar_mark.exists(), "{text}");
+}
+
+#[test]
+fn each_machine_architecture_downloads_its_own_archive() {
+    for (os, machine, asset) in [
+        ("Linux", "x86_64", "reformed-agent-linux-x86_64.tar.gz"),
+        ("Linux", "amd64", "reformed-agent-linux-x86_64.tar.gz"),
+        ("Linux", "aarch64", "reformed-agent-linux-aarch64.tar.gz"),
+        ("Linux", "armv7l", "reformed-agent-linux-armv7-musl.tar.gz"),
+        ("Linux", "armv7", "reformed-agent-linux-armv7-musl.tar.gz"),
+        ("Linux", "i686", "reformed-agent-linux-i686-musl.tar.gz"),
+        ("Linux", "i386", "reformed-agent-linux-i686-musl.tar.gz"),
+        (
+            "Linux",
+            "riscv64",
+            "reformed-agent-linux-riscv64-musl.tar.gz",
+        ),
+        ("Darwin", "arm64", "reformed-agent-macos-aarch64.tar.gz"),
+        ("Darwin", "x86_64", "reformed-agent-macos-x86_64.tar.gz"),
+    ] {
+        let fixture = InstallerFixture::new("arch-map");
+        let mut cmd = fixture.command();
+        cmd.env("HERMES_FAKE_UNAME_S", os)
+            .env("HERMES_FAKE_UNAME_M", machine);
+        if machine.starts_with("armv7") {
+            cmd.env("HERMES_FAKE_DPKG_ARCH", "armhf");
+        }
+        let output = cmd.output().expect("run installer");
+        let text = output_text(&output);
+        assert!(output.status.success(), "{os} {machine}: {text}");
+        let urls = fs::read_to_string(fixture.root.join("curl-urls.log")).expect("curl log");
+        let archive = urls
+            .lines()
+            .find(|url| url.ends_with(".tar.gz"))
+            .unwrap_or_else(|| panic!("{os} {machine}: no archive download in {urls}"));
+        assert!(
+            archive.ends_with(&format!("/{asset}")),
+            "{os} {machine}: {urls}"
+        );
+        assert!(
+            text.contains(&format!("Verified {asset} against SHA256SUMS.")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn linux_arm_archive_matches_user_space_on_a_64_bit_kernel() {
+    for (bits, deb_arch, abi, asset) in [
+        ("32", "", "hf", "armv7-musl"),
+        ("", "armhf", "", "armv7-musl"),
+        ("64", "arm64", "", "aarch64"),
+        ("32", "armel", "", ""),
+    ] {
+        let fixture = InstallerFixture::new("arm-user-space");
+        write_executable(
+            &fixture.tools_dir.join("getconf"),
+            &format!("#!/bin/sh\n[ \"$1\" = LONG_BIT ] && echo '{bits}'\n"),
+        )
+        .expect("write fake getconf");
+        let output = fixture
+            .command()
+            .env("HERMES_FAKE_UNAME_S", "Linux")
+            .env("HERMES_FAKE_UNAME_M", "aarch64")
+            .env("HERMES_FAKE_DPKG_ARCH", deb_arch)
+            .env("HERMES_ARM_ABI", abi)
+            .output()
+            .expect("run installer");
+        let text = output_text(&output);
+        if asset.is_empty() {
+            assert!(!output.status.success(), "{text}");
+            assert!(text.contains("hard-float"), "{text}");
+            assert!(text.contains("Build from source with Cargo"), "{text}");
+            assert!(!text.contains("--from-source"), "{text}");
+            assert!(!fixture.root.join("curl-urls.log").exists());
+        } else {
+            assert!(output.status.success(), "{text}");
+            assert!(
+                text.contains(&format!(
+                    "Verified reformed-agent-linux-{asset}.tar.gz against SHA256SUMS."
+                )),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn architectures_without_an_archive_are_refused() {
+    for (os, machine) in [("Darwin", "i386"), ("Linux", "mips64"), ("Linux", "armv6l")] {
+        let fixture = InstallerFixture::new("arch-unsupported");
+        let mut cmd = fixture.command();
+        cmd.env("HERMES_FAKE_UNAME_S", os)
+            .env("HERMES_FAKE_UNAME_M", machine);
+        if machine.starts_with("armv7") {
+            cmd.env("HERMES_FAKE_DPKG_ARCH", "armhf");
+        }
+        let output = cmd.output().expect("run installer");
+        let text = output_text(&output);
+        assert!(!output.status.success(), "{os} {machine}: {text}");
+        assert!(text.contains("Unsupported arch"), "{os} {machine}: {text}");
+        assert!(!fixture.root.join("curl-urls.log").exists(), "{text}");
+        assert!(!fixture.tar_mark.exists(), "{text}");
+    }
+}
+
+#[test]
+fn soft_float_armv7_is_refused() {
+    for (dpkg_arch, abi_override) in [("armel", ""), ("", "sf")] {
+        let fixture = InstallerFixture::new("armv7-softfloat");
+        let mut cmd = fixture.command();
+        cmd.env("HERMES_FAKE_UNAME_S", "Linux")
+            .env("HERMES_FAKE_UNAME_M", "armv7l");
+        if !dpkg_arch.is_empty() {
+            cmd.env("HERMES_FAKE_DPKG_ARCH", dpkg_arch);
+        }
+        if !abi_override.is_empty() {
+            cmd.env("HERMES_ARM_ABI", abi_override);
+        }
+        let output = cmd.output().expect("run installer");
+        let text = output_text(&output);
+        assert!(!output.status.success(), "{text}");
+        assert!(text.contains("hard-float"), "{text}");
+        assert!(!fixture.root.join("curl-urls.log").exists(), "{text}");
+        assert!(!fixture.tar_mark.exists(), "{text}");
+    }
 }
 
 #[cfg(unix)]
@@ -1025,4 +1181,21 @@ fn powershell_installer_enforces_security_and_coexistence_contracts() {
         hash_pos < extract_pos,
         "scripts/install.ps1 must verify SHA256SUMS before opening the zip archive"
     );
+}
+
+#[test]
+fn powershell_installer_maps_windows_architectures() {
+    let text = fs::read_to_string(repo_root().join("scripts/install.ps1"))
+        .expect("read scripts/install.ps1");
+    for required in [
+        "'ARM64' { @('reformed-agent-windows-aarch64.zip') }",
+        "'x86' { @('reformed-agent-windows-i686.zip') }",
+        "if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }",
+        "-AssetNames $assetNames",
+    ] {
+        assert!(
+            text.contains(required),
+            "scripts/install.ps1 missing Windows arch marker: {required}"
+        );
+    }
 }

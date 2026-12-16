@@ -264,3 +264,39 @@ async fn transcript_matches_obey_read_access_visibility_and_active_message_roles
         );
     }
 }
+
+#[tokio::test]
+async fn a_saved_chat_larger_than_the_reply_frame_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    // The stored quotes fit, but escaping them exceeds the wire limit.
+    save(&store, "large", &"\"".repeat(crate::MAX_MESSAGE_BYTES / 2));
+    let chat = gateway(home.path());
+    let (conn, mut events) = super::super::super::admissions_tests::canonical(1);
+    let page = catalogue(&chat, &conn, json!({}), 0).await;
+    let row = &page["sessions"][0];
+    let params = json!({"session_id": row["id"], "session_instance": row["session_instance"]});
+    assert_eq!(
+        chat.call(&conn, "session.resume", params.clone())
+            .await
+            .unwrap_err(),
+        (4001, "saved_chat_too_large".into())
+    );
+    let session = Arc::clone(&chat.lock_sessions()["large"]);
+    assert_eq!(session.publish(json!({"type":"test"}), None), 0);
+    assert!(events.try_recv().is_err());
+    // An existing subscription is preserved on refusal.
+    session.subscribe(conn.id, &conn.outbox);
+    assert_eq!(
+        chat.call(&conn, "session.resume", params)
+            .await
+            .unwrap_err(),
+        (4001, "saved_chat_too_large".into())
+    );
+    assert_eq!(session.publish(json!({"type":"test"}), None), 1);
+    assert!(events.try_recv().is_ok());
+    assert_eq!(
+        catalogue(&chat, &conn, json!({}), 0).await["sessions"][0]["id"],
+        "large"
+    );
+}

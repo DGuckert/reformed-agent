@@ -8,11 +8,10 @@
 //! again) and it sends one `message.complete` whose status is `interrupted`. The prompts
 //! waiting behind it run as they would after any turn.
 //!
-//! The stop belongs to the turn that is running when it is sent (see `Hub::stop` in
-//! `session.rs`): with no turn running it does nothing and still succeeds, a turn that is
-//! saving its finished reply ends as it would have, and a second stop sent before the first
-//! has taken effect wakes the same turn again. Every connection holding the gateway's one
-//! credential may stop any session it can name.
+//! A stop with a `submission_id` is refused unless that submission is running. Without one,
+//! it stops the current turn and succeeds even when idle. A turn already saving its finished
+//! reply ends as it would have. Every connection holding the gateway's one credential may
+//! stop any session it can name.
 
 use std::future::Future;
 use std::time::Duration;
@@ -20,6 +19,7 @@ use std::time::Duration;
 use hermes_agent::InterruptController;
 use serde_json::{json, Value};
 
+use super::canonical::MAX_CLIENT_ID;
 use super::{ready, Chat, Handler, LiveSession, RpcError, INVALID_PARAMS, SESSION_NOT_FOUND};
 
 pub(super) const METHODS: &[(&str, Handler)] =
@@ -28,6 +28,15 @@ pub(super) const METHODS: &[(&str, Handler)] =
 /// What a turn's failure begins with when the turn was stopped; the reason a save failed
 /// after it may follow.
 pub(super) const STOPPED: &str = "interrupted";
+const UNSAVED_PREFIX: &str = "the prompt was not saved: ";
+
+/// Match the live desktop warning without persisting the storage error.
+pub(super) fn receipt_reason(warning: &Value) -> &'static str {
+    match warning.as_str() {
+        Some(text) if text.starts_with(UNSAVED_PREFIX) => "prompt_not_saved",
+        _ => STOPPED,
+    }
+}
 
 impl Chat {
     /// Stops session `session_id`'s running turn, if one runs.
@@ -35,10 +44,18 @@ impl Chat {
         let Some(Value::String(id)) = params.get("session_id") else {
             return Err((INVALID_PARAMS, "session_id must be a string".into()));
         };
+        let submission = match params.get("submission_id") {
+            None => None,
+            Some(Value::String(input)) if !input.is_empty() && input.len() <= MAX_CLIENT_ID => {
+                Some(input.as_str())
+            }
+            Some(_) => return Err((INVALID_PARAMS, "invalid submission_id".into())),
+        };
         let session = self.lock_sessions().get(id).cloned();
-        session
-            .ok_or_else(|| (SESSION_NOT_FOUND, "session not found".into()))?
-            .interrupt();
+        let session = session.ok_or_else(|| (SESSION_NOT_FOUND, "session not found".into()))?;
+        if !session.interrupt(submission) {
+            return Err((INVALID_PARAMS, "submission is not running".into()));
+        }
         Ok(json!({"ok": true}))
     }
 }
@@ -78,7 +95,7 @@ pub(super) fn stopped(error: &str, streamed: &str) -> Option<Value> {
         "" => None,
         _ => {
             let warning = rest.strip_prefix(" (")?.strip_suffix(')')?;
-            warning.strip_prefix("the prompt was not saved: ")?;
+            warning.strip_prefix(UNSAVED_PREFIX)?;
             Some(warning)
         }
     };

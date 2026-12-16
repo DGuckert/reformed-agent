@@ -96,7 +96,7 @@ impl Chats {
         if toggle.clicked() {
             found.shown = !found.shown;
         }
-        if first || (toggle.clicked() && !found.shown) {
+        if should_scroll_toggle(first, toggle.clicked(), found.shown) {
             toggle.scroll_to_me(Some(egui::Align::Max));
         }
         if found.shown {
@@ -127,11 +127,19 @@ impl Chats {
                     ui.label("This match is no longer available.");
                 }
             });
-            if toggle.clicked() || loading {
+            if should_scroll_card(toggle.clicked(), loading) {
                 card.response.scroll_to_me(Some(egui::Align::Max));
             }
         }
     }
+}
+
+fn should_scroll_toggle(first: bool, clicked: bool, shown: bool) -> bool {
+    first || (clicked && !shown)
+}
+
+fn should_scroll_card(clicked: bool, loading: bool) -> bool {
+    clicked || loading
 }
 
 impl SavedMatch {
@@ -156,5 +164,25 @@ impl SavedMatch {
             && chat.last_seq == self.seq
             && matches!(chat.submit, SubmitState::Idle)
             && (!self.opened || matches!(chat.lifecycle, SessionLifecycle::Ready { .. }))
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn saved_match_debug_formats_as_saved_match() {
+        let m = SavedMatch {
+            run: 1,
+            epoch: "e".into(),
+            session_id: "s".into(),
+            seq: 1,
+            pending: None,
+            passage: None,
+            opened: false,
+            shown: false,
+        };
+        assert_eq!(format!("{m:?}"), "SavedMatch");
     }
 }
