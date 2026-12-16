@@ -19,6 +19,9 @@ jiff = { workspace = true }
 tokio = { workspace = true }
 tempfile = "3"
 
+[dev-dependencies]
+tracing-subscriber = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -41,7 +44,11 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [features]
+coverage-gen = []
 default = []
 # Exposes `managed_gateway::test_lock` so downstream crates' tests can
 # serialise on the same global env-var lock and avoid races.
 test-helpers = []
+
+[lints]
+workspace = true

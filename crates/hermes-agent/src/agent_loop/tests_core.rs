@@ -2499,6 +2499,6 @@ include!("tests/coverage_agent_loop_part4.rs");
 include!("tests/coverage_agent_loop_part5.rs");
 include!("tests/kept_code_index.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tests_core_coverage_gen.rs"]
 mod coverage_gen;

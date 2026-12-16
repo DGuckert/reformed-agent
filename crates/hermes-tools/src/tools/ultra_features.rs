@@ -442,9 +442,11 @@ fn benchmark_ledger() -> String {
 }
 
 mod edits;
-use edits::{find_conflicts, hash_edit, resolve_conflict, transaction_preview};
 #[cfg(test)]
-use edits::{find_recovered_anchor, replace_anchor, replace_line_range};
+use edits::find_recovered_anchor;
+use edits::{find_conflicts, hash_edit, resolve_conflict, transaction_preview};
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+use edits::{replace_anchor, replace_line_range};
 
 async fn read_resource(params: Value, state: &UltraFeatureState) -> Result<String, ToolError> {
     let uri = required_str(&params, "uri")?;
@@ -2266,6 +2268,6 @@ fn shell_quote(input: &str) -> String {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "ultra_features_coverage_gen.rs"]
 mod coverage_gen;

@@ -537,6 +537,6 @@ fn render_about_parity_snapshot(out: &mut String, repo_root: Option<&Path>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "governance_status_about_coverage_gen.rs"]
 mod coverage_gen_commands_command_dispatch_model_skills_config_compress_governance_status_about;
