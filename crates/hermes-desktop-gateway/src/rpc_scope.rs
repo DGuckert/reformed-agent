@@ -65,7 +65,9 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("profiles.list", S::DiagnosticsRead, NO_SID),
     p!("commands.catalog", S::DiagnosticsRead, NO_SID),
     p!("complete.slash", S::DiagnosticsRead, NO_SID),
+    p!("machine.facts", S::DiagnosticsRead, NO_SID),
     p!("complete.path", S::HostExec, NO_SID),
+    p!("projects.tree", S::HostExec, NO_SID),
     // Session lifecycle & reads
     p!("session.create", S::SessionCreate, NO_SID),
     p!("session.list", S::SessionRead, NO_SID),
