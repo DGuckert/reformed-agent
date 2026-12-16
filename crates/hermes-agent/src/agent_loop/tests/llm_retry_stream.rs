@@ -1024,6 +1024,7 @@
         BufferedContextTail { text: &'static str, finish: bool },
         MalformedToolArgs,
         TruncatedToolArguments,
+        ExplicitLength,
         InvalidArgumentBatch,
         SlowStream,
         SlowRetry,
@@ -1393,6 +1394,12 @@
                         "{\"command\":\"ls -la\",\"timeout\":30",
                     )),
                     Ok(stream_chunk_finish("tool_calls")),
+                ],
+                StreamRetryScenario::ExplicitLength => vec![
+                    Ok(stream_chunk_content("The reply was cut short.")),
+                    Ok(stream_chunk_tool_name(0, "truncated-fixture", "fixture_tool")),
+                    Ok(stream_chunk_tool_args(0, r#"{"value":"looks complete"}"#)),
+                    Ok(stream_chunk_finish("length")),
                 ],
                 StreamRetryScenario::TruncatedToolArguments if attempt == 1 => vec![
                     Ok(stream_chunk_tool_name(
@@ -2171,6 +2178,15 @@
 
     #[tokio::test]
     async fn streaming_retries_truncated_arguments_before_running_the_tool() {
+        assert_stream_retry(StreamRetryScenario::TruncatedToolArguments).await;
+    }
+
+    #[tokio::test]
+    async fn streaming_never_runs_calls_after_an_explicit_length_limit() {
+        assert_stream_retry(StreamRetryScenario::ExplicitLength).await;
+    }
+
+    async fn assert_stream_retry(scenario: StreamRetryScenario) {
         let executed = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&executed);
         let mut registry = ToolRegistry::new();
@@ -2196,9 +2212,7 @@
             ..AgentConfig::default()
         };
         let _home = isolate_route_learning_home(&mut config);
-        let provider = Arc::new(StreamRetryProvider::new(
-            StreamRetryScenario::TruncatedToolArguments,
-        ));
+        let provider = Arc::new(StreamRetryProvider::new(scenario));
         let notices = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&notices);
         let agent = AgentLoop::new(config, Arc::new(registry), provider.clone()).with_callbacks(
@@ -2221,11 +2235,6 @@
             .await
             .unwrap();
         assert!(result.finished_naturally && !result.interrupted);
-        assert_eq!(*provider.calls.lock().unwrap(), 3);
-        assert_eq!(
-            executed.lock().unwrap().as_slice(),
-            [serde_json::json!({"value": "complete"})]
-        );
         assert_eq!(
             notices.lock().unwrap().as_slice(),
             ["Truncated tool arguments — retrying (1/1)"]
@@ -2238,6 +2247,20 @@
                     .flatten()
                     .all(|call| call.id != "truncated-fixture")
         }));
+        if matches!(scenario, StreamRetryScenario::ExplicitLength) {
+            assert_eq!(*provider.calls.lock().unwrap(), 2);
+            assert!(executed.lock().unwrap().is_empty());
+            assert_eq!(
+                result.messages.last().and_then(|row| row.content.as_deref()),
+                Some("The reply was cut short.")
+            );
+            return;
+        }
+        assert_eq!(*provider.calls.lock().unwrap(), 3);
+        assert_eq!(
+            executed.lock().unwrap().as_slice(),
+            [serde_json::json!({"value": "complete"})]
+        );
         assert!(result.messages.iter().any(|row| {
             row.tool_call_id.as_deref() == Some("recovered-fixture")
                 && row.content.as_deref() == Some("Fixture input recorded")

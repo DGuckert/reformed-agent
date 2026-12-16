@@ -1318,14 +1318,6 @@ impl AgentLoop {
                 tc.function.arguments = normalized;
             }
 
-            let has_truncated_tool_args = tool_calls.iter().any(|tc| {
-                let trimmed = tc.function.arguments.trim();
-                !trimmed.is_empty() && serde_json::from_str::<Value>(trimmed).is_err()
-            });
-            if has_truncated_tool_args {
-                finish_reason = Some("length".to_string());
-            }
-
             let message =
                 Self::assemble_stream_assistant_message(&content, &reasoning_content, &tool_calls);
 

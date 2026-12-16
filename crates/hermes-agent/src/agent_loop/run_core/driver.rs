@@ -64,7 +64,9 @@ impl AgentLoop {
             .iter()
             .any(|m| m.role == MessageRole::Tool);
         let (assistant_msg, parsed_tool_calls) = self.record_assistant_message(state, &response);
-        if mode.is_streaming() && self.maybe_retry_truncated_tool_calls(state, &response) {
+        if mode.is_streaming()
+            && self.maybe_retry_truncated_tool_calls(state, &response, &parsed_tool_calls)
+        {
             return None;
         }
         state.truncated_tool_call_retries = 0;
@@ -220,14 +222,21 @@ impl AgentLoop {
         &self,
         state: &mut RunLoopState,
         response: &LlmResponse,
+        parsed_tool_calls: &[ToolCall],
     ) -> bool {
-        if response.finish_reason.as_deref() == Some("length")
+        // Preserve the provider's finish reason. After the retry budget runs out,
+        // a completed batch still needs the normal all-or-nothing JSON checks.
+        if state.truncated_tool_call_retries < self.config.truncated_tool_call_max_retries
             && response
                 .message
                 .tool_calls
                 .as_ref()
                 .is_some_and(|c| !c.is_empty())
-            && state.truncated_tool_call_retries < self.config.truncated_tool_call_max_retries
+            && (response.finish_reason.as_deref() == Some("length")
+                || parsed_tool_calls.iter().any(|tc| {
+                    let args = tc.function.arguments.trim();
+                    !args.is_empty() && serde_json::from_str::<Value>(args).is_err()
+                }))
         {
             state.truncated_tool_call_retries = state.truncated_tool_call_retries.saturating_add(1);
             self.emit_status(
