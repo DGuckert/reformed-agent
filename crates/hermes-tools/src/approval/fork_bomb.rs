@@ -194,12 +194,11 @@ pub(super) fn is_fork_bomb(command: &str) -> bool {
         if tokens.get(i + 1) != Some(&Tok::Op('(')) || tokens.get(i + 2) != Some(&Tok::Op(')')) {
             continue;
         }
-        let mut body_start = i + 3;
-        while tokens.get(body_start) == Some(&Tok::Op('\n')) {
-            body_start += 1;
-        }
-        let Some((Tok::Op('{'), rest)) = tokens.get(body_start..).and_then(<[Tok]>::split_first)
-        else {
+        let after_parens = &tokens[i + 3..];
+        let Some(offset) = after_parens.iter().position(|t| *t != Tok::Op('\n')) else {
+            continue;
+        };
+        let Some((Tok::Op('{'), rest)) = after_parens[offset..].split_first() else {
             continue;
         };
         if let Some(end) = rest.iter().position(|t| *t == Tok::Op('}')) {

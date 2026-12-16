@@ -18,8 +18,11 @@ fn strip_quoted_handles_escapes_substitutions_comments_and_nested_parens() {
     assert_eq!(strip_quoted("echo ok;# c\nnext"), "echo ok;\nnext");
     // Top-level parentheses must not trigger early return (kills paren_depth > 0 -> true).
     assert_eq!(strip_quoted("(foo) bar"), "(foo) bar");
-    // Unquoted backslash escape and single quotes.
+    // Unquoted backslash escape and single quotes (escaped quote stays literal, kills '\\' arm).
     assert_eq!(strip_quoted("echo \\a 'b c' d"), "echo \\a   d");
+    assert_eq!(strip_quoted("echo \\'rm -rf /\\'"), "echo \\'rm -rf /\\'");
+    // Backtick inside a top-level # comment must not terminate strip_quoted early (kills == -> !=).
+    assert_eq!(strip_quoted("echo # `x`\nrm -rf /"), "echo \nrm -rf /");
 }
 
 #[test]
@@ -48,17 +51,18 @@ fn disk_format_target_and_words_enforce_exact_boundaries() {
 #[test]
 fn split_shell_commands_preserves_quotes_escapes_and_separators() {
     let cmds = split_shell_commands(
-        "echo \"a\\\"b\\\\c\" 'd e'; next & third | fourth\n(fifth) && C:\\Windows\\System32\\format.com a\\ b",
+        "echo \"a\\\"b\\\\c\" \"two words\" 'd e'; next & third | fourth\n(fifth) && C:\\Windows\\System32\\format.com a\\ b; for\\\nmat C:",
     );
     assert_eq!(
         cmds,
         vec![
-            vec!["echo", "a\"b\\c", "d e"],
+            vec!["echo", "a\"b\\c", "two words", "d e"],
             vec!["next"],
             vec!["third"],
             vec!["fourth"],
             vec!["fifth"],
             vec!["C:\\Windows\\System32\\format.com", "a b"],
+            vec!["format", "C:"],
         ]
     );
 }
@@ -90,4 +94,13 @@ fn fork_bomb_tokeniser_handles_escapes_nesting_process_sub_and_boundaries() {
     assert!(!is_fork_bomb(":(){ :|:&"));
     assert!(!is_fork_bomb(":(){ echo :|:& };:"));
     assert!(!is_fork_bomb(":(){ :|echo & };:"));
+    // Commented fork bomb inside backticks must not leak out (kills 98:45 && -> || & 98:54 == -> !=).
+    assert!(!is_fork_bomb("echo `# :(){ :|:& };:\nhello`"));
+    // Process substitution attached to ':' keeps token as ':<' rather than ':' (kills 124:26 guard -> false).
+    assert!(!is_fork_bomb(":(){ :|:<(echo x)& };:"));
+    // Closing backtick inside double quotes must return to double-quoted mode (kills 145:18 & 145:52).
+    assert!(!is_fork_bomb("echo \"`echo hi` :(){ :|:& };:\""));
+    // Newline between () and { still matches, and trailing () without body does not.
+    assert!(is_fork_bomb(":()\n{ :|:& };:"));
+    assert!(!is_fork_bomb(":()\n"));
 }
