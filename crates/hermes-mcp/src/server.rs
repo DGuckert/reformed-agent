@@ -941,19 +941,26 @@ mod tests {
     }
 
     async fn negotiated_version(params: Value) -> Value {
-        McpServer::new(Arc::new(ToolRegistry::new()))
-            .handle_request("initialize", params)
-            .await
-            .unwrap()["protocolVersion"]
-            .clone()
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["id"], 1);
+        replies[0]["result"]["protocolVersion"].clone()
     }
 
     #[tokio::test]
     async fn initialize_echoes_each_supported_protocol_version() {
-        for version in super::SUPPORTED_PROTOCOL_VERSIONS {
+        for version in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
             assert_eq!(
                 negotiated_version(json!({"protocolVersion": version})).await,
-                *version
+                version
             );
         }
     }
