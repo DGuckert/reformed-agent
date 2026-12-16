@@ -146,6 +146,50 @@ fn repo_review_tool_profile_mode() -> RepoReviewToolProfileMode {
         .unwrap_or(RepoReviewToolProfileMode::Balanced)
 }
 
+// A report about a repository needs a plan. Reporting a value from a file does not.
+fn asks_for_repo_report(text: &str) -> bool {
+    let scope = |word: &str| {
+        matches!(
+            word.strip_suffix("-wide")
+                .or_else(|| word.strip_suffix("'s"))
+                .or_else(|| word.strip_suffix("’s"))
+                .unwrap_or(word),
+            "repo" | "repository" | "codebase"
+        )
+    };
+    let punctuation = ['.', ',', ':', ';', '?', '!'];
+    let mut words = text.split_whitespace();
+    let mut previous = "";
+    while let Some(word) = words.next() {
+        if word.trim_end_matches(punctuation) == "report" {
+            let mut subject = words
+                .clone()
+                .filter(|w| {
+                    !matches!(
+                        *w,
+                        "on" | "about"
+                            | "across"
+                            | "for"
+                            | "the"
+                            | "this"
+                            | "our"
+                            | "whole"
+                            | "entire"
+                    )
+                })
+                .map(|s| s.trim_end_matches(punctuation));
+            if scope(previous)
+                || subject.next().is_some_and(scope)
+                || (subject.next() == Some("of") && subject.next().is_some_and(scope))
+            {
+                return true;
+            }
+        }
+        previous = word;
+    }
+    false
+}
+
 fn detect_exploratory_repo_research_intent(messages: &[Message]) -> bool {
     if !detect_repo_review_intent(messages) {
         return false;
@@ -167,7 +211,6 @@ fn detect_exploratory_repo_research_intent(messages: &[Message]) -> bool {
         "analyze",
         "analysis",
         "assess",
-        "report",
         "read-only",
         "readonly",
         "deep",
@@ -176,6 +219,8 @@ fn detect_exploratory_repo_research_intent(messages: &[Message]) -> bool {
     ]
     .iter()
     .any(|needle| combined.contains(needle))
+        || asks_for_repo_report(&user)
+        || asks_for_repo_report(&objective)
 }
 
 fn exploratory_problem_solving_system_hint(messages: &[Message]) -> Option<String> {
@@ -367,4 +412,3 @@ fn history_includes_gmail_api_probe(messages: &[Message]) -> bool {
                 || content.contains("\"body\""))
     })
 }
-

@@ -21,8 +21,8 @@ mod coverage_agent_loop_part2 {
                 0
             ));
         }
+        let _verifier = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
         {
-            let _g = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
             let alpha = home.path().join("alpha");
             std::fs::create_dir_all(&alpha).unwrap();
             std::fs::write(alpha.join("claim_verifier_policy.json"), "{bad json").unwrap();

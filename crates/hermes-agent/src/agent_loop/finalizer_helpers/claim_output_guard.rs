@@ -47,7 +47,6 @@ fn detect_research_evidence_intent(messages: &[Message]) -> bool {
         "analyze",
         "analysis",
         "assess",
-        "report",
         "read-only",
         "readonly",
         "evidence",
@@ -58,6 +57,8 @@ fn detect_research_evidence_intent(messages: &[Message]) -> bool {
     ]
     .iter()
     .any(|needle| combined.contains(needle))
+        || asks_for_repo_report(&user)
+        || asks_for_repo_report(&objective)
 }
 
 fn normalize_evidence_path_token(raw: &str) -> Option<String> {
