@@ -19,9 +19,6 @@ use hermes_desktop_gateway::{Chat, ChildGateways};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::{self, Message};
 
-#[path = "support/children.rs"]
-mod children_support;
-
 const TOKEN: &str = "0123456789abcdef0123456789abcdef-children-token";
 const BIN: &str = env!("CARGO_BIN_EXE_hermes-desktop-gateway");
 /// The stem of the key variable every profile's provider reads; each profile's `.env` sets its
@@ -64,21 +61,6 @@ struct Started {
     addr: SocketAddr,
     root: tempfile::TempDir,
     keys: Arc<Mutex<Vec<String>>>,
-    children: Option<ChildGateways>,
-}
-
-impl Drop for Started {
-    /// A failed test prints how each named profile's child starts, with its standard error.
-    fn drop(&mut self) {
-        if let Some(children) = self.children.as_ref().filter(|_| std::thread::panicking()) {
-            let names = ["inbox", "research", "bare"];
-            let root = self.root.path();
-            eprintln!(
-                "{}",
-                children_support::start_reports(children, root, &names, CHILD_START)
-            );
-        }
-    }
 }
 
 /// An install whose default profile and named `inbox` and `research` profiles all use the
@@ -139,7 +121,7 @@ async fn start_running(limit: Option<usize>, at: &str, program: &Path) -> Starte
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let chat = Chat::new(loaded);
-    match children.clone() {
+    match children {
         Some(children) => tokio::spawn(hermes_desktop_gateway::serve_with_profiles(
             listener,
             TOKEN.to_string(),
@@ -156,12 +138,7 @@ async fn start_running(limit: Option<usize>, at: &str, program: &Path) -> Starte
     // isolation tests need it here as a parent's own key.
     // SAFETY: tests set only this test-only name.
     unsafe { std::env::set_var(PARENT_KEY_ENV, "parent-secret") };
-    Started {
-        addr,
-        root,
-        keys,
-        children,
-    }
+    Started { addr, root, keys }
 }
 
 /// Opens `/api/ws` with `query`; the HTTP status when the upgrade is refused.

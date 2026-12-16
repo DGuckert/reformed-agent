@@ -78,9 +78,9 @@ const ALLOWED_ENV_PREFIXES: [&str; 2] = ["LC_", "XDG_"];
 /// Whether a child keeps the variable `name`. Windows ignores the case of a name, and how it is
 /// spelt depends on what started this process: `Path` from Explorer, `SYSTEMROOT` from an MSYS
 /// shell. Without `SystemRoot` a Windows child cannot open a socket.
-fn allowed_env(name: &str) -> bool {
+fn allowed_env_for(name: &str, ignore_case: bool) -> bool {
     let same = |a: &str, b: &str| {
-        if cfg!(windows) {
+        if ignore_case {
             a.eq_ignore_ascii_case(b)
         } else {
             a == b
@@ -91,6 +91,10 @@ fn allowed_env(name: &str) -> bool {
             name.get(..prefix.len())
                 .is_some_and(|start| same(prefix, start))
         })
+}
+
+fn allowed_env(name: &str) -> bool {
+    allowed_env_for(name, cfg!(windows))
 }
 
 /// The header a parent's dial names its client's [`Origin`] in; a child (`--child`) trusts it
@@ -161,28 +165,6 @@ impl ChildGateways {
     pub fn with_start_timeout(mut self, start: Duration) -> Self {
         self.start = start;
         self
-    }
-
-    /// The command a child for `home` with token `token` runs as. Public so that the tests can
-    /// start one as this does and show why it did not report ready.
-    #[doc(hidden)]
-    pub fn command(&self, home: &Path, token: &str) -> Command {
-        let mut command = Command::new(&self.program);
-        command
-            .args([
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "0",
-                "--exit-when-stdin-closes",
-                "--child",
-            ])
-            .env_clear()
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .env("HERMES_HOME", home)
-            .env(TOKEN_ENV, token)
-            .current_dir(home);
-        command
     }
 }
 
@@ -424,8 +406,20 @@ async fn sweep(children: Weak<Children>) {
 /// ready in time is killed and reaped.
 async fn spawn(config: &ChildGateways, home: &Path) -> Result<Running, String> {
     let token = crate::new_token();
-    let mut child = config
-        .command(home, &token)
+    let mut child = Command::new(&config.program)
+        .args([
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--exit-when-stdin-closes",
+            "--child",
+        ])
+        .env_clear()
+        .envs(config.env.iter().map(|(k, v)| (k, v)))
+        .env("HERMES_HOME", home)
+        .env(TOKEN_ENV, &token)
+        .current_dir(home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -792,7 +786,7 @@ impl Forwards {
 mod tests {
     #[test]
     fn a_child_keeps_only_allowed_variables_and_on_windows_whatever_their_case() {
-        use super::allowed_env;
+        use super::{allowed_env, allowed_env_for};
         for name in [
             "PATH",
             "SystemRoot",
@@ -801,6 +795,8 @@ mod tests {
             "XDG_CONFIG_HOME",
         ] {
             assert!(allowed_env(name), "{name}");
+            assert!(allowed_env_for(name, false), "{name}");
+            assert!(allowed_env_for(name, true), "{name}");
         }
         for name in [
             "OPENAI_API_KEY",
@@ -809,10 +805,16 @@ mod tests {
             "XDG",
             "PATHS",
             "\u{e9}LC_ALL",
+            "aa\u{e9}",
+            "aaa\u{e9}",
         ] {
             assert!(!allowed_env(name), "{name}");
+            assert!(!allowed_env_for(name, false), "{name}");
+            assert!(!allowed_env_for(name, true), "{name}");
         }
         for name in ["Path", "SYSTEMROOT", "WINDIR", "lc_all", "Xdg_Data_Home"] {
+            assert!(allowed_env_for(name, true), "{name}");
+            assert!(!allowed_env_for(name, false), "{name}");
             assert_eq!(allowed_env(name), cfg!(windows), "{name}");
         }
     }
