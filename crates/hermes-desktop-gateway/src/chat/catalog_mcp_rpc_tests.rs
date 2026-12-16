@@ -8,9 +8,7 @@ use hermes_config::{GatewayConfig, McpServerEntry, PlatformConfig};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use super::catalog_mcp_rpc::{
-    is_plugin_slug, redact_endpoint_url, reply_save_failed_event, sanitize_reason,
-};
+use super::catalog_mcp_rpc::{redact_endpoint_url, reply_save_failed_event, sanitize_reason};
 use super::{Chat, Conn, INVALID_PARAMS};
 
 fn test_chat(cfg: GatewayConfig) -> Arc<Chat> {
@@ -26,9 +24,22 @@ fn test_conn() -> (Conn, mpsc::UnboundedReceiver<super::Outgoing>) {
 async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
     let home = tempfile::tempdir().unwrap();
     let plugins_dir = home.path().join("plugins");
-    std::fs::create_dir_all(plugins_dir.join("memory")).unwrap();
-    std::fs::create_dir_all(plugins_dir.join("custom_plugin")).unwrap();
-    std::fs::create_dir_all(plugins_dir.join("bad name!")).unwrap();
+    for (folder, name) in [
+        ("memory", "memory"),
+        ("my.plugin", "custom_plugin"),
+        ("disabled", "hidden"),
+        ("empty", ""),
+    ] {
+        let path = plugins_dir.join(folder);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join("plugin.yaml"),
+            format!("name: '{name}'\nversion: '1'\ndescription: demo\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(plugins_dir.join("disabled/.disabled"), "").unwrap();
+    std::fs::create_dir_all(plugins_dir.join("incomplete")).unwrap();
     std::fs::write(plugins_dir.join("not_a_dir.txt"), "hi").unwrap();
 
     let cfg = GatewayConfig {
@@ -51,7 +62,8 @@ async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
         .map(|e| e["id"].as_str().unwrap())
         .collect();
     assert!(ids.contains(&"custom_plugin"));
-    assert!(!ids.contains(&"bad name!"));
+    assert!(!ids.contains(&"incomplete"));
+    assert!(!ids.contains(&"hidden"));
     assert!(!ids.contains(&"not_a_dir.txt"));
     let mem = all["entries"]
         .as_array()
@@ -132,13 +144,26 @@ async fn plugins_catalog_lookup_merges_installed_filters_and_enforces_bounds() {
         .unwrap();
     assert_eq!(by_title["entries"][0]["id"], "mcp");
 
-    assert!(!is_plugin_slug(""));
-    assert!(is_plugin_slug("a-b_1"));
-    assert!(is_plugin_slug(&"p".repeat(64)));
-    assert!(!is_plugin_slug(&"p".repeat(65)));
-    assert!(!is_plugin_slug("bad name!"));
-
-    // Invalid params rejected with INVALID_PARAMS
+    let req = super::Request {
+        chat: Arc::clone(&chat),
+        conn: test_conn().0,
+        params: Default::default(),
+    };
+    let error = super::catalog_mcp_rpc::plugins_catalog_lookup(req, 1)
+        .await
+        .unwrap_err();
+    assert_eq!(error.1, "Plugin directory entry limit exceeded");
+    let path = plugins_dir.join("my.plugin/plugin.yaml");
+    std::fs::write(path, "name: my.plugin\nversion: '1'\ndescription: demo\n").unwrap();
+    let dotted = chat
+        .call(
+            &conn,
+            "plugins.catalog.lookup",
+            json!({"query":"MY.PLUGIN", "installed_only":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dotted["entries"][0]["id"], "my.plugin");
     for bad in [
         json!({"query": 42}),
         json!({"query": "a".repeat(129)}),
@@ -222,7 +247,27 @@ async fn connectors_catalog_and_list_report_policy_without_exposing_secrets() {
         .call(&conn, "connectors.catalog", Value::Null)
         .await
         .unwrap();
-    assert_eq!(all_cat["total"], 12);
+    assert_eq!(all_cat["total"], 21);
+    let ids: Vec<_> = all_cat["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    for id in [
+        "api_server",
+        "bluebubbles",
+        "dingtalk",
+        "feishu",
+        "qqbot",
+        "sms",
+        "wecom",
+        "wecom_callback",
+        "weixin",
+    ] {
+        assert!(ids.contains(&id));
+    }
 
     let listed = chat
         .call(&conn, "connectors.list", Value::Null)
@@ -242,6 +287,28 @@ async fn connectors_catalog_and_list_report_policy_without_exposing_secrets() {
     assert_eq!(listed["connectors"][1]["has_webhook"], true);
     assert_eq!(listed["connectors"][1]["require_mention"], true);
     assert_eq!(listed["connectors"][1]["group_sessions_per_user"], true);
+    let mut cfg = GatewayConfig::default();
+    for (id, key) in [
+        ("api_server", "auth_token"),
+        ("homeassistant", "long_lived_token"),
+        ("matrix", "access_token"),
+        ("sms", "auth_token"),
+        ("ntfy", "token"),
+        ("webhook", "secret"),
+    ] {
+        let mut platform = PlatformConfig::default();
+        platform.extra.insert(key.into(), json!("private-fixture"));
+        cfg.platforms.insert(id.into(), platform);
+    }
+    let result = test_chat(cfg)
+        .call(&conn, "connectors.list", Value::Null)
+        .await
+        .unwrap();
+    for i in 0..5 {
+        assert_eq!(result["connectors"][i]["has_token"], true);
+    }
+    assert_eq!(result["connectors"][5]["has_webhook"], true);
+    assert!(!result.to_string().contains("private-fixture"));
 }
 
 #[tokio::test]
@@ -253,8 +320,21 @@ async fn mcp_servers_status_sorts_entries_and_redacts_headers_and_urls() {
     );
     headers.insert("X-Tenant".to_string(), "tenant-secret".to_string());
 
+    let legacy = format!(
+        "https://{}:{}@legacy.example.test/private-path?key=leak#frag",
+        "alice", "demo"
+    );
     let cfg = GatewayConfig {
         mcp_servers: vec![
+            McpServerEntry {
+                name: legacy.clone(),
+                url: Some(legacy),
+                ..McpServerEntry::default()
+            },
+            McpServerEntry {
+                name: "token=hidden".into(),
+                ..McpServerEntry::default()
+            },
             McpServerEntry {
                 name: "zebra-http".to_string(),
                 command: None,
@@ -297,27 +377,55 @@ async fn mcp_servers_status_sorts_entries_and_redacts_headers_and_urls() {
     assert!(!raw.contains("key=leak"));
     assert!(!raw.contains("hidden"));
 
-    assert_eq!(status["server_count"], 2);
+    assert!(!raw.contains("private-path"));
+    assert!(!raw.contains("frag"));
+    assert_eq!(status["server_count"], 4);
+    assert_eq!(
+        status["servers"][1]["name"],
+        "https://legacy.example.test #2"
+    );
+    assert_eq!(
+        status["servers"][1]["endpoint"],
+        "https://legacy.example.test"
+    );
+    assert_eq!(status["servers"][2]["name"], "[redacted] #3");
     assert_eq!(status["servers"][0]["name"], "alpha-stdio");
     assert_eq!(status["servers"][0]["transport"], "stdio");
     assert_eq!(status["servers"][0]["endpoint"], "npx");
     assert_eq!(status["servers"][0]["header_count"], 0);
-    assert_eq!(status["servers"][1]["name"], "zebra-http");
-    assert_eq!(status["servers"][1]["transport"], "http");
+    assert_eq!(status["servers"][3]["name"], "zebra-http");
+    assert_eq!(status["servers"][3]["transport"], "http");
     assert_eq!(
-        status["servers"][1]["endpoint"],
-        "https://mcp.example.test:8443/v1/sse"
+        status["servers"][3]["endpoint"],
+        "https://mcp.example.test:8443"
     );
     assert_eq!(
-        status["servers"][1]["header_names"],
+        status["servers"][3]["header_names"],
         json!(["Authorization", "X-Tenant"])
     );
-    assert_eq!(status["servers"][1]["header_count"], 2);
-    assert_eq!(status["servers"][1]["headers_redacted"], true);
-    assert_eq!(status["servers"][1]["supports_parallel_tool_calls"], true);
-    assert_eq!(status["servers"][1]["keepalive_interval"], 30);
+    assert_eq!(status["servers"][3]["header_count"], 2);
+    assert_eq!(status["servers"][3]["headers_redacted"], true);
+    assert_eq!(status["servers"][3]["supports_parallel_tool_calls"], true);
+    assert_eq!(status["servers"][3]["keepalive_interval"], 30);
 
     assert_eq!(redact_endpoint_url("not a url"), "[invalid-url]");
+    assert_eq!(
+        redact_endpoint_url("ws://example.test/key"),
+        "[invalid-url]"
+    );
+    let label = super::catalog_mcp_rpc::server_label;
+    assert_ne!(
+        label("https://example.test/a", 0),
+        label("https://example.test/b", 1)
+    );
+}
+
+#[tokio::test]
+async fn cancelled_discovery_has_a_stable_rpc_error() {
+    let task = tokio::spawn(std::future::pending::<()>());
+    task.abort();
+    let error = super::catalog_mcp_rpc::discovery_failure(task.await.unwrap_err());
+    assert_eq!(error, (-32603, "Plugin discovery failed".into()));
 }
 
 #[test]

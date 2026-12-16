@@ -3,7 +3,6 @@
 //! status (`mcp.servers.status`), and the structured `reply.save_failed` event.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use hermes_config::{McpServerEntry, PlatformConfig};
 use serde_json::{json, Map, Value};
@@ -18,7 +17,7 @@ const MAX_REASON_LEN: usize = 256;
 /// Methods served by this area.
 pub(super) const METHODS: &[(&str, Handler)] = &[
     ("plugins.catalog.lookup", |r| {
-        ready(plugins_catalog_lookup(&r))
+        Box::pin(plugins_catalog_lookup(r, MAX_PLUGIN_ENTRIES))
     }),
     ("connectors.catalog", |r| ready(connectors_catalog(&r))),
     ("connectors.list", |r| ready(connectors_list(&r))),
@@ -77,17 +76,26 @@ const PLUGIN_CATALOG: &[(&str, &str, &str, &str)] = &[
 ];
 
 const CONNECTOR_CATALOG: &[(&str, &str, &str)] = &[
+    ("api_server", "API Server", "automation"),
+    ("bluebubbles", "BlueBubbles", "messaging"),
+    ("dingtalk", "DingTalk", "messaging"),
     ("discord", "Discord", "messaging"),
     ("email", "Email", "messaging"),
+    ("feishu", "Feishu", "messaging"),
     ("homeassistant", "Home Assistant", "automation"),
     ("matrix", "Matrix", "messaging"),
     ("mattermost", "Mattermost", "messaging"),
     ("ntfy", "ntfy", "notifications"),
+    ("qqbot", "QQBot", "messaging"),
     ("signal", "Signal", "messaging"),
     ("slack", "Slack", "messaging"),
+    ("sms", "SMS", "messaging"),
     ("teams", "Microsoft Teams", "messaging"),
     ("telegram", "Telegram", "messaging"),
     ("webhook", "Webhook", "automation"),
+    ("wecom", "WeCom", "messaging"),
+    ("wecom_callback", "WeCom Callback", "messaging"),
+    ("weixin", "Weixin", "messaging"),
     ("whatsapp", "WhatsApp", "messaging"),
 ];
 
@@ -141,29 +149,7 @@ fn parse_bool_flag(params: &Map<String, Value>, key: &str) -> Result<bool, RpcEr
         .ok_or_else(|| invalid(format!("{key} must be a boolean")))
 }
 
-pub(super) fn is_plugin_slug(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-fn installed_plugins(home: &Path) -> Vec<String> {
-    std::fs::read_dir(home.join("plugins"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-            if !meta.file_type().is_dir() {
-                return None;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            is_plugin_slug(&name).then_some(name)
-        })
-        .collect()
-}
+const MAX_PLUGIN_ENTRIES: usize = 4096;
 
 struct PluginRow {
     id: String,
@@ -174,11 +160,9 @@ struct PluginRow {
     builtin: bool,
 }
 
-fn plugins_catalog_lookup(req: &Request) -> Result<Value, RpcError> {
-    let query = parse_query(&req.params)?;
-    let limit = parse_limit(&req.params)?;
-    let installed_only = parse_bool_flag(&req.params, "installed_only")?;
-
+fn plugin_rows(
+    plugins: Vec<hermes_agent::plugins::DiscoveredPlugin>,
+) -> BTreeMap<String, PluginRow> {
     let mut rows: BTreeMap<String, PluginRow> = BTreeMap::new();
     for &(id, title, category, description) in PLUGIN_CATALOG {
         rows.insert(
@@ -193,7 +177,11 @@ fn plugins_catalog_lookup(req: &Request) -> Result<Value, RpcError> {
             },
         );
     }
-    for name in installed_plugins(&req.chat.home) {
+    for plugin in plugins {
+        let name = plugin.manifest.name;
+        if name.is_empty() || name.len() > MAX_QUERY_LEN || name.chars().any(char::is_control) {
+            continue;
+        }
         rows.entry(name.clone())
             .and_modify(|row| row.installed = true)
             .or_insert(PluginRow {
@@ -206,7 +194,32 @@ fn plugins_catalog_lookup(req: &Request) -> Result<Value, RpcError> {
             });
     }
 
-    let matched: Vec<Value> = rows
+    rows
+}
+
+pub(super) fn discovery_failure(_: tokio::task::JoinError) -> RpcError {
+    (-32603, "Plugin discovery failed".into())
+}
+
+pub(super) async fn plugins_catalog_lookup(
+    req: Request,
+    scan_limit: usize,
+) -> Result<Value, RpcError> {
+    let query = parse_query(&req.params)?;
+    let limit = parse_limit(&req.params)?;
+    let installed_only = parse_bool_flag(&req.params, "installed_only")?;
+
+    let home = req.chat.home.clone();
+    let (plugins, incomplete) = tokio::task::spawn_blocking(move || {
+        hermes_agent::PluginManager::discover_plugins_bounded(&home, scan_limit)
+    })
+    .await
+    .map_err(discovery_failure)?;
+    // Never return a filesystem-order subset with a misleading total.
+    if incomplete {
+        return Err((-32603, "Plugin directory entry limit exceeded".into()));
+    }
+    let matched: Vec<Value> = plugin_rows(plugins)
         .into_values()
         .filter(|row| !installed_only || row.installed)
         .filter(|row| {
@@ -267,11 +280,27 @@ fn connectors_catalog(req: &Request) -> Result<Value, RpcError> {
 }
 
 fn connector_policy_row(id: &str, cfg: &PlatformConfig) -> Value {
+    let extra = |key: &str| {
+        cfg.extra
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    let has_token = cfg.token.as_deref().is_some_and(|t| !t.trim().is_empty())
+        || extra("token")
+        || (matches!(id, "api_server" | "sms") && extra("auth_token"))
+        || (id == "matrix" && extra("access_token"))
+        || (id == "homeassistant" && extra("long_lived_token"));
+    let has_webhook = cfg
+        .webhook_url
+        .as_deref()
+        .is_some_and(|u| !u.trim().is_empty())
+        || (id == "webhook" && (has_token || extra("secret")));
     json!({
         "id": id,
         "enabled": cfg.enabled,
-        "has_token": cfg.token.as_deref().is_some_and(|t| !t.trim().is_empty()),
-        "has_webhook": cfg.webhook_url.as_deref().is_some_and(|u| !u.trim().is_empty()),
+        "has_token": has_token,
+        "has_webhook": has_webhook,
         "require_mention": cfg.require_mention,
         "group_sessions_per_user": cfg.group_sessions_per_user,
         "unauthorized_dm_behavior": format!("{:?}", cfg.unauthorized_dm_behavior).to_ascii_lowercase(),
@@ -297,17 +326,26 @@ fn connectors_list(req: &Request) -> Result<Value, RpcError> {
 }
 
 pub(super) fn redact_endpoint_url(raw: &str) -> String {
-    let Ok(mut parsed) = url::Url::parse(raw.trim()) else {
-        return "[invalid-url]".to_string();
-    };
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    parsed.to_string()
+    match url::Url::parse(raw.trim()) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => url.origin().ascii_serialization(),
+        _ => "[invalid-url]".to_string(),
+    }
 }
 
-fn mcp_server_row(entry: &McpServerEntry) -> Value {
+pub(super) fn server_label(name: &str, index: usize) -> String {
+    if name.contains("://") {
+        return format!("{} #{}", redact_endpoint_url(name), index + 1);
+    }
+    if name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._ ".contains(&b))
+    {
+        return name.to_owned();
+    }
+    format!("[redacted] #{}", index + 1)
+}
+
+fn mcp_server_row((index, entry): (usize, &McpServerEntry)) -> Value {
     let (transport, endpoint) = match entry.url.as_deref() {
         Some(raw_url) => ("http", Some(redact_endpoint_url(raw_url))),
         None => (
@@ -321,7 +359,7 @@ fn mcp_server_row(entry: &McpServerEntry) -> Value {
     };
     let header_names: Vec<&str> = entry.headers.keys().map(String::as_str).collect();
     json!({
-        "name": entry.name,
+        "name": server_label(&entry.name, index),
         "transport": transport,
         "endpoint": endpoint,
         "header_names": header_names,
@@ -335,7 +373,11 @@ fn mcp_server_row(entry: &McpServerEntry) -> Value {
 fn mcp_servers_status(req: &Request) -> Result<Value, RpcError> {
     let mut entries: Vec<&McpServerEntry> = req.chat.config.mcp_servers.iter().collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
-    let servers: Vec<Value> = entries.into_iter().map(mcp_server_row).collect();
+    let servers: Vec<Value> = entries
+        .into_iter()
+        .enumerate()
+        .map(mcp_server_row)
+        .collect();
     Ok(json!({
         "tool_mode": format!("{:?}", req.chat.config.mcp_tool_mode).to_ascii_lowercase(),
         "server_count": servers.len(),

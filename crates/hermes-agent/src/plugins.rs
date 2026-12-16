@@ -569,7 +569,9 @@ impl PluginManager {
             cwd,
             enable_project_plugins,
             plugin_provenance::strict(),
+            usize::MAX,
         )
+        .0
     }
 
     /// Discover plugins using runtime defaults.
@@ -577,6 +579,15 @@ impl PluginManager {
     /// Project-local plugins are included when
     /// `HERMES_ENABLE_PROJECT_PLUGINS` is enabled.
     pub fn discover_plugins_runtime_default(hermes_dir: &Path) -> Vec<DiscoveredPlugin> {
+        Self::discover_plugins_bounded(hermes_dir, usize::MAX).0
+    }
+
+    /// Runtime discovery with a shared directory entry limit across roots.
+    /// The flag means the scan stopped early. Partial results are unordered.
+    pub fn discover_plugins_bounded(
+        hermes_dir: &Path,
+        limit: usize,
+    ) -> (Vec<DiscoveredPlugin>, bool) {
         let enable_project_plugins = std::env::var("HERMES_ENABLE_PROJECT_PLUGINS")
             .ok()
             .is_some_and(|v| {
@@ -586,7 +597,13 @@ impl PluginManager {
                 )
             });
         let cwd = std::env::current_dir().ok();
-        Self::discover_plugins_with_options(hermes_dir, cwd.as_deref(), enable_project_plugins)
+        discover_with_policy(
+            hermes_dir,
+            cwd.as_deref(),
+            enable_project_plugins,
+            plugin_provenance::strict(),
+            limit,
+        )
     }
 }
 
@@ -596,7 +613,8 @@ fn discover_with_policy(
     cwd: Option<&Path>,
     enable_project_plugins: bool,
     strict: bool,
-) -> Vec<DiscoveredPlugin> {
+    mut remaining: usize,
+) -> (Vec<DiscoveredPlugin>, bool) {
     let mut discovered = Vec::new();
     let record = plugin_provenance::load(hermes_dir);
     let mut roots = vec![(hermes_dir.join("plugins"), PluginDiscoverySource::User)];
@@ -612,9 +630,18 @@ fn discover_with_policy(
         }
     }
     for (root, source) in roots {
-        scan_plugin_root(&root, source, &record, strict, &mut discovered);
+        if scan_plugin_root(
+            &root,
+            source,
+            &record,
+            strict,
+            &mut discovered,
+            &mut remaining,
+        ) {
+            return (discovered, true);
+        }
     }
-    discovered
+    (discovered, false)
 }
 
 /// The warning for a plugin about to load or be refused, if one is due: every
@@ -669,16 +696,19 @@ fn scan_plugin_root(
     record: &LoadedRecord,
     strict: bool,
     discovered: &mut Vec<DiscoveredPlugin>,
-) {
-    if !plugins_dir.exists() {
-        return;
-    }
-
-    let Ok(entries) = std::fs::read_dir(plugins_dir) else {
-        return;
+    remaining: &mut usize,
+) -> bool {
+    let Ok(mut entries) = std::fs::read_dir(plugins_dir) else {
+        return false;
     };
 
-    for entry in entries.filter_map(|e| e.ok()) {
+    // Count unreadable entries too. Probe one more entry only to detect overflow.
+    for entry in entries
+        .by_ref()
+        .take(*remaining)
+        .inspect(|_| *remaining -= 1)
+        .flatten()
+    {
         let path = entry.path();
         if !plugin_provenance::plain_dir(&path) {
             continue;
@@ -763,6 +793,7 @@ fn scan_plugin_root(
             }
         }
     }
+    entries.next().is_some()
 }
 
 impl Default for PluginManager {
@@ -1102,7 +1133,7 @@ description: Fixture plugin
             assert_eq!(states(found), expected);
         }
         // With the strict setting only recorded, unchanged plugins load.
-        let found = discover_with_policy(home.path(), None, false, true);
+        let (found, _) = discover_with_policy(home.path(), None, false, true, usize::MAX);
         assert_eq!(
             states(found),
             vec![("pinned".to_string(), PluginState::Verified)]
@@ -1144,7 +1175,11 @@ description: Fixture plugin
         assert!(found
             .iter()
             .all(|plugin| matches!(plugin.provenance.state, PluginState::RecordUnreadable(_))));
-        assert!(discover_with_policy(home.path(), None, false, true).is_empty());
+        assert!(
+            discover_with_policy(home.path(), None, false, true, usize::MAX)
+                .0
+                .is_empty()
+        );
     }
 
     #[test]
