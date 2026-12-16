@@ -1001,6 +1001,8 @@
     }
 
     const STREAM_UNREPRESENTABLE_ARGUMENT: &str = r#"{"value":1e999}"#;
+    const PARTIAL_TOOL_TEXT: &str =
+        r#"Partial. <tool_call name="fixture_tool"><argument name="value">hi</argument></tool_call>"#;
 
     #[derive(Clone, Copy)]
     enum StreamRetryScenario {
@@ -1024,7 +1026,8 @@
         BufferedContextTail { text: &'static str, finish: bool },
         MalformedToolArgs,
         TruncatedToolArguments,
-        ExplicitLength,
+        ExplicitLength(&'static str),
+        TextAtTokenLimit,
         InvalidArgumentBatch,
         SlowStream,
         SlowRetry,
@@ -1395,11 +1398,15 @@
                     )),
                     Ok(stream_chunk_finish("tool_calls")),
                 ],
-                StreamRetryScenario::ExplicitLength => vec![
+                StreamRetryScenario::TextAtTokenLimit => vec![
+                    Ok(stream_chunk_content(PARTIAL_TOOL_TEXT)),
+                    Ok(stream_chunk_finish("max_tokens")),
+                ],
+                StreamRetryScenario::ExplicitLength(reason) => vec![
                     Ok(stream_chunk_content("The reply was cut short.")),
                     Ok(stream_chunk_tool_name(0, "truncated-fixture", "fixture_tool")),
                     Ok(stream_chunk_tool_args(0, r#"{"value":"looks complete"}"#)),
-                    Ok(stream_chunk_finish("length")),
+                    Ok(stream_chunk_finish(reason)),
                 ],
                 StreamRetryScenario::TruncatedToolArguments if attempt == 1 => vec![
                     Ok(stream_chunk_tool_name(
@@ -2183,7 +2190,14 @@
 
     #[tokio::test]
     async fn streaming_never_runs_calls_after_an_explicit_length_limit() {
-        assert_stream_retry(StreamRetryScenario::ExplicitLength).await;
+        for reason in ["length", "max_tokens"] {
+            assert_stream_retry(StreamRetryScenario::ExplicitLength(reason)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_keeps_text_at_the_token_limit_out_of_tool_dispatch() {
+        assert_stream_retry(StreamRetryScenario::TextAtTokenLimit).await;
     }
 
     async fn assert_stream_retry(scenario: StreamRetryScenario) {
@@ -2235,6 +2249,16 @@
             .await
             .unwrap();
         assert!(result.finished_naturally && !result.interrupted);
+        if matches!(scenario, StreamRetryScenario::TextAtTokenLimit) {
+            assert_eq!(*provider.calls.lock().unwrap(), 1);
+            assert!(executed.lock().unwrap().is_empty());
+            assert!(notices.lock().unwrap().is_empty());
+            assert_eq!(
+                result.messages.last().and_then(|row| row.content.as_deref()),
+                Some(PARTIAL_TOOL_TEXT)
+            );
+            return;
+        }
         assert_eq!(
             notices.lock().unwrap().as_slice(),
             ["Truncated tool arguments — retrying (1/1)"]
@@ -2247,7 +2271,7 @@
                     .flatten()
                     .all(|call| call.id != "truncated-fixture")
         }));
-        if matches!(scenario, StreamRetryScenario::ExplicitLength) {
+        if matches!(scenario, StreamRetryScenario::ExplicitLength(_)) {
             assert_eq!(*provider.calls.lock().unwrap(), 2);
             assert!(executed.lock().unwrap().is_empty());
             assert_eq!(

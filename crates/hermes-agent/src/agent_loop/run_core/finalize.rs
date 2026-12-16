@@ -8,12 +8,15 @@ impl AgentLoop {
         mode: &RunMode,
         assistant_msg: &Message,
         history_includes_tool: bool,
+        partial: bool,
     ) -> Option<AgentResult> {
-        if self.maybe_retry_codex_ack(state, assistant_msg, history_includes_tool) {
+        // Partial text is for display. Treating it as a finished answer can
+        // trigger repeated rewrites of the very same interrupted tool markup.
+        if !partial && self.maybe_retry_codex_ack(state, assistant_msg, history_includes_tool) {
             return None;
         }
         Self::restore_fallback_visible_text(state, assistant_msg);
-        if self.maybe_retry_finalizers(state, assistant_msg) {
+        if !partial && self.maybe_retry_finalizers(state, assistant_msg) {
             return None;
         }
         state.reset_finalizer_retries();

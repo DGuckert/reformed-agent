@@ -63,7 +63,12 @@ impl AgentLoop {
             .get_messages()
             .iter()
             .any(|m| m.role == MessageRole::Tool);
-        let (assistant_msg, parsed_tool_calls) = self.record_assistant_message(state, &response);
+        let partial = matches!(
+            response.finish_reason.as_deref(),
+            Some("length" | "max_tokens" | "incomplete" | "content_filter" | "failed" | "cancelled")
+        );
+        let (assistant_msg, parsed_tool_calls) =
+            self.record_assistant_message(state, &response, partial);
         if mode.is_streaming()
             && self.maybe_retry_truncated_tool_calls(state, &response, &parsed_tool_calls)
         {
@@ -82,7 +87,7 @@ impl AgentLoop {
         );
         if tool_calls.is_empty() {
             return self
-                .handle_no_tool_calls_turn(state, mode, &assistant_msg, history_includes_tool)
+                .handle_no_tool_calls_turn(state, mode, &assistant_msg, history_includes_tool, partial)
                 .await
                 .map(Ok);
         }
@@ -107,14 +112,12 @@ impl AgentLoop {
         &self,
         state: &mut RunLoopState,
         response: &LlmResponse,
+        partial: bool,
     ) -> (Message, Vec<ToolCall>) {
         // A provider can keep partial text for display after dropping its
         // unfinished calls. Never turn that text back into executable calls.
         let mut message = response.message.clone();
-        let (assistant_msg, parsed_tool_calls, parsed_textual) = if matches!(
-            response.finish_reason.as_deref(),
-            Some("length" | "incomplete" | "content_filter" | "failed" | "cancelled")
-        ) {
+        let (assistant_msg, parsed_tool_calls, parsed_textual) = if partial {
             message.tool_calls = None;
             (message, Vec::new(), false)
         } else {
@@ -232,7 +235,7 @@ impl AgentLoop {
                 .tool_calls
                 .as_ref()
                 .is_some_and(|c| !c.is_empty())
-            && (response.finish_reason.as_deref() == Some("length")
+            && (matches!(response.finish_reason.as_deref(), Some("length" | "max_tokens"))
                 || parsed_tool_calls.iter().any(|tc| {
                     let args = tc.function.arguments.trim();
                     !args.is_empty() && serde_json::from_str::<Value>(args).is_err()
