@@ -232,18 +232,16 @@ fn file_identity_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsEr
 
 /// Fallback for filesystems without `FileIdInfo`.
 fn file_index_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsError> {
-    let mut fallback = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
-    // SAFETY: `file` is a valid open handle and `fallback` is writable storage.
-    let ok = unsafe {
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        GetFileInformationByHandle(file.as_raw_handle() as _, fallback.as_mut_ptr())
-    };
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    // SAFETY: `file` is a valid open handle and `info` is writable storage.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) };
     if ok == 0 {
         return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
     }
-    // SAFETY: `GetFileInformationByHandle` succeeded and initialized `fallback`.
+    // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let info = unsafe { fallback.assume_init() };
+    let info = unsafe { info.assume_init() };
     Ok(RestoredFileId {
         volume: u64::from(info.dwVolumeSerialNumber),
         file_id: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
