@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn checkpoint_budget_does_not_trust_saved_token_counts() {
+    let route = CompactionRouteKey::try_new("a", "b").unwrap();
+    let policy = CompactionCheckpointPolicy::try_new(4, 10).unwrap();
+    let mut checkpoint = policy.create_checkpoint(route.clone(), "🦀", 0).unwrap();
+    assert_eq!(checkpoint.summary_tokens, 4);
+    checkpoint.summary_tokens = 1;
+    checkpoint.summary.push('x');
+    let over = CompactionPolicyError::TokenBudgetExceeded { used: 5, limit: 4 };
+    assert_eq!(policy.validate_reuse(&checkpoint, &route), Err(over));
+    assert!(policy.create_checkpoint(route, "🦀x", 1).is_err());
+}
+
+#[test]
+fn poisoned_meter_recovers_without_partial_updates_on_overflow() {
+    let meter = PromptCacheRefreshMeter::new(true);
+    let sample = CacheRefreshSample {
+        cache_read_tokens: 3,
+        cache_write_tokens: 2,
+        cost_usd: f64::MAX,
+    };
+    assert!(matches!(
+        meter.record("a", " ", sample),
+        Err(CompactionPolicyError::InvalidRouteKey { field: "model", .. })
+    ));
+    assert!(std::panic::catch_unwind(|| {
+        let _guard = meter.entries.lock().unwrap();
+        panic!("poison test");
+    })
+    .is_err());
+    assert_eq!(meter.record("a", "b", sample), Ok(true));
+    let before = meter.snapshot();
+    assert_eq!(before[0].stats.cost_usd, f64::MAX);
+    assert!(matches!(
+        meter.record("a", "b", sample),
+        Err(CompactionPolicyError::InvalidCost { .. })
+    ));
+    assert_eq!(meter.snapshot(), before);
+    assert_eq!(meter.reset(), 1);
+    assert!(meter.snapshot().is_empty());
+}
+
+#[test]
 fn route_key_normalizes_and_enforces_exact_length_and_control_bounds() {
     let key = CompactionRouteKey::try_new(" Anthropic ", " Managed/Pro ").expect("valid key");
     assert_eq!(key.provider, "anthropic");

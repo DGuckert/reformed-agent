@@ -31,6 +31,24 @@ use serde_json::Value;
 
 use crate::agent_loop::{is_unauthorized_error, OAuthRefresher};
 
+// One-hour pricing changes only the write component of an estimate.
+fn refresh_cost(plan: &KeepAlivePlan, usage: &UsageStats, model: &str) -> Option<f64> {
+    let base = (plan.cost)(usage, model)?;
+    if plan.write_price_factor == 1.0
+        || usage.cache_write_tokens == 0
+        || usage.estimated_cost.is_some()
+    {
+        return Some(base);
+    }
+    let writes = UsageStats {
+        prompt_tokens: usage.cache_write_tokens,
+        total_tokens: usage.cache_write_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        ..UsageStats::default()
+    };
+    Some(base + (plan.cost)(&writes, model)? * (plan.write_price_factor - 1.0))
+}
+
 /// Smallest cached prefix worth a keep-alive. Below the provider's minimum
 /// cacheable size nothing is cached at all.
 pub const MIN_CACHED_PREFIX_TOKENS: u64 = 1_024;
@@ -53,6 +71,7 @@ pub struct CachedRequest {
     /// with 401 renews the credential it sent.
     pub(crate) provider_name: String,
     pub(crate) oauth: OAuthRefresher,
+    pub(crate) meter: Arc<crate::compaction_route_meter::PromptCacheRefreshMeter>,
 }
 
 /// Limits for one idle stretch.
@@ -260,7 +279,18 @@ pub(crate) async fn warm(
         // Each ping counts at its worst case, so the cap holds whatever the
         // estimate of its actual usage says.
         spent += worst;
-        let cost = (plan.cost)(&usage, &request.model).unwrap_or(worst);
+        let cost = refresh_cost(plan, &usage, &request.model).unwrap_or(worst);
+        let sample = crate::compaction_route_meter::CacheRefreshSample {
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cost_usd: cost,
+        };
+        if let Err(error) = request
+            .meter
+            .record(&request.provider_name, &request.model, sample)
+        {
+            tracing::warn!(%error, "could not record prompt cache refresh");
+        }
         tracing::info!(
             session = %session_id,
             ping,

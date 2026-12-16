@@ -32,6 +32,7 @@ pub struct AgentLoop {
     lsp_context: LspContextConfig,
     /// Rolling per-route performance state for online smart-routing adaptation.
     route_learning: Arc<Mutex<HashMap<String, RouteLearningStats>>>,
+    cache_refresh_meter: Arc<crate::compaction_route_meter::PromptCacheRefreshMeter>,
     /// What earlier runs of this session spent (USD, as `f64` bits), set by
     /// the front end with [`AgentLoop::set_session_spent_usd`]; the cost
     /// guard counts it against `max_cost_usd`.

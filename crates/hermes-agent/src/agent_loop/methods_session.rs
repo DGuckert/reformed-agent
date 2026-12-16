@@ -1,7 +1,72 @@
 /// The tool whose late result carries recovered sub-agent results.
 const RECOVERED_RESULTS_TOOL: &str = "delegate_task";
+const PINNED_SUMMARY: &str = "reformed_pinned_summary";
 
 impl AgentLoop {
+    fn checkpoint_route(
+        &self,
+    ) -> Result<crate::compaction_route_meter::CompactionRouteKey, AgentError> {
+        let (provider, model) = self.extract_provider_and_model(&self.config.model);
+        let provider = crate::provider_profiles::normalize_runtime_provider_name(&provider);
+        crate::compaction_route_meter::CompactionRouteKey::try_new(&provider, model)
+            .map_err(|e| AgentError::Config(e.to_string()))
+    }
+
+    /// Opt in on each save. Pass the result to `persist_session_after_compression`.
+    /// Keep the original messages until this succeeds. The default byte budget
+    /// can reject a long summary. Resume a pinned session on its original route.
+    /// Only generated summaries are pinned to the configured session provider and model.
+    /// Ordinary history stays portable. Both run modes check pins before sending any messages.
+    pub fn checkpoint_messages(
+        &self,
+        mut messages: Vec<Message>,
+    ) -> Result<Vec<Message>, AgentError> {
+        use crate::compaction_route_meter::CompactionCheckpointPolicy;
+        for msg in &mut messages {
+            if msg.role == MessageRole::System
+                && msg.name.as_deref() == Some(crate::context::SUMMARY_NAME)
+            {
+                let summary = msg.content.as_deref().unwrap_or_default();
+                let checkpoint = CompactionCheckpointPolicy::default()
+                    .create_checkpoint(self.checkpoint_route()?, summary, 0)
+                    .map_err(|e| AgentError::Config(e.to_string()))?;
+                msg.content = Some(
+                    serde_json::to_string(&checkpoint)
+                        .map_err(|e| AgentError::Config(e.to_string()))?,
+                );
+                msg.name = Some(PINNED_SUMMARY.into());
+            }
+        }
+        Ok(messages)
+    }
+
+    fn restore_checkpoints(
+        &self,
+        messages: &mut [Message],
+    ) -> Result<Vec<(String, Message)>, AgentError> {
+        use crate::compaction_route_meter::{CompactionCheckpoint, CompactionCheckpointPolicy};
+        let mut pins = Vec::new();
+        for msg in messages {
+            if msg.role == MessageRole::System && msg.name.as_deref() == Some(PINNED_SUMMARY) {
+                let checkpoint: CompactionCheckpoint =
+                    serde_json::from_str(msg.content.as_deref().unwrap_or_default())
+                        .map_err(|_| AgentError::Config("Invalid compaction checkpoint".into()))?;
+                CompactionCheckpointPolicy::default()
+                    .validate_reuse(&checkpoint, &self.checkpoint_route()?)
+                    .map_err(|e| AgentError::Config(e.to_string()))?;
+                let mut summary = Message::system(checkpoint.summary.clone());
+                summary.name = Some(crate::context::SUMMARY_NAME.into());
+                pins.push((checkpoint.summary, std::mem::replace(msg, summary)));
+            }
+        }
+        Ok(pins)
+    }
+
+    /// Enable with `set_enabled(true)`. Clones share this meter.
+    pub fn cache_refresh_meter(&self) -> &crate::compaction_route_meter::PromptCacheRefreshMeter {
+        &self.cache_refresh_meter
+    }
+
     /// Populate [`AgentConfig::stored_system_prompt`] from SQLite (`sessions.system_prompt`) for session continuation.
     ///
     /// Call before [`AgentLoop::run`] when resuming a gateway/CLI session so Anthropic prefix cache matches Python.
@@ -269,6 +334,7 @@ impl AgentLoop {
             code_index,
             lsp_context,
             route_learning,
+            cache_refresh_meter: Arc::default(),
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
@@ -323,6 +389,7 @@ impl AgentLoop {
             code_index,
             lsp_context,
             route_learning,
+            cache_refresh_meter: Arc::default(),
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
@@ -610,6 +677,7 @@ impl AgentLoop {
             code_index: self.code_index.clone(),
             lsp_context: self.lsp_context.clone(),
             route_learning: self.route_learning.clone(),
+            cache_refresh_meter: self.cache_refresh_meter.clone(),
             session_spent_usd: std::sync::atomic::AtomicU64::new(
                 self.session_spent_usd.load(Ordering::Relaxed),
             ),

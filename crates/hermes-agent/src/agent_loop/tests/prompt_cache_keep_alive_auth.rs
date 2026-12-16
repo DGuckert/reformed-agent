@@ -113,6 +113,7 @@
             sent_at: tokio::time::Instant::now(),
             provider_name: "anthropic".to_string(),
             oauth: agent.oauth_refresher(),
+            meter: agent.cache_refresh_meter.clone(),
         }
     }
 

@@ -78,7 +78,7 @@ pub struct CompactionRouteKey {
 }
 
 impl CompactionRouteKey {
-    /// Builds a normalized, validated route key.
+    /// Builds a normalised, validated route key.
     pub fn try_new(provider: &str, route: &str) -> Result<Self, CompactionPolicyError> {
         Ok(Self {
             provider: normalize_component(provider, "provider")?,
@@ -135,7 +135,8 @@ impl CompactionCheckpointPolicy {
         })
     }
 
-    /// Creates a route-pinned checkpoint if the summary fits within policy budgets.
+    /// Without the route's tokenizer, budget one token per UTF-8 byte.
+    /// This can reject text that a specific tokenizer would fit.
     pub fn create_checkpoint(
         &self,
         route_key: CompactionRouteKey,
@@ -143,6 +144,7 @@ impl CompactionCheckpointPolicy {
         summary_tokens: u64,
     ) -> Result<CompactionCheckpoint, CompactionPolicyError> {
         let summary_chars = summary.chars().count();
+        let summary_tokens = summary_tokens.max(summary.len() as u64);
         self.check_budgets(summary_tokens, summary_chars)?;
         Ok(CompactionCheckpoint {
             route_key,
@@ -167,7 +169,9 @@ impl CompactionCheckpointPolicy {
         }
         let actual_chars = checkpoint.summary.chars().count();
         self.check_budgets(
-            checkpoint.summary_tokens,
+            checkpoint
+                .summary_tokens
+                .max(checkpoint.summary.len() as u64),
             actual_chars.max(checkpoint.summary_chars),
         )
     }
@@ -200,7 +204,7 @@ pub struct CacheMeterKey {
     pub model: String,
 }
 
-/// Accumulated prompt-cache refresh counts, tokens, and USD cost for one key.
+/// Accumulated prompt-cache refresh counts, tokens and USD cost for one key.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CacheRefreshStats {
     pub refreshes: u64,
@@ -273,6 +277,10 @@ impl PromptCacheRefreshMeter {
         };
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let stats = guard.entry(key).or_default();
+        let cost_usd = stats.cost_usd + sample.cost_usd;
+        if !cost_usd.is_finite() {
+            return Err(CompactionPolicyError::InvalidCost { cost_usd });
+        }
         stats.refreshes = stats.refreshes.saturating_add(1);
         stats.cache_write_tokens = stats
             .cache_write_tokens
@@ -280,7 +288,7 @@ impl PromptCacheRefreshMeter {
         stats.cache_read_tokens = stats
             .cache_read_tokens
             .saturating_add(sample.cache_read_tokens);
-        stats.cost_usd += sample.cost_usd;
+        stats.cost_usd = cost_usd;
         Ok(true)
     }
 

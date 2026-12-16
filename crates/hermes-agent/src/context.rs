@@ -18,7 +18,7 @@ pub mod tool_result_prune;
 
 /// Number of recent messages to preserve during compression.
 const DEFAULT_RECENT_MESSAGES: usize = 4;
-const SUMMARY_NAME: &str = "reformed_context_summary";
+pub(crate) const SUMMARY_NAME: &str = "reformed_context_summary";
 const MEMORY_ENTRY_DELIMITER: &str = "\n§\n";
 const MEMORY_CHAR_LIMIT: usize = 2200;
 const USER_CHAR_LIMIT: usize = 1375;

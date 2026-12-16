@@ -1,13 +1,26 @@
 impl AgentLoop {
     async fn run_unified(
         &self,
-        messages: Vec<Message>,
+        mut messages: Vec<Message>,
         tools: Option<Vec<ToolSchema>>,
         mode: RunMode,
     ) -> Result<AgentResult, AgentError> {
+        let pins = self.restore_checkpoints(&mut messages)?;
         let mut state = self.init_run_state(messages, tools, &mode).await;
-        let result = self.run_unified_loop(&mut state, &mode).await;
+        let mut result = self.run_unified_loop(&mut state, &mode).await;
         mode.unmute_if_muted();
+        // A normal save of a resumed run must preserve unchanged checkpoints.
+        if let Ok(run) = &mut result {
+            for (text, pinned) in pins {
+                if let Some(msg) = run.messages.iter_mut().find(|msg| {
+                    msg.role == MessageRole::System
+                        && msg.name.as_deref() == Some(crate::context::SUMMARY_NAME)
+                        && msg.content.as_deref() == Some(&text)
+                }) {
+                    *msg = pinned;
+                }
+            }
+        }
         result
     }
 

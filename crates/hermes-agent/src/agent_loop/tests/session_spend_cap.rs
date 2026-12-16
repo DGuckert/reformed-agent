@@ -76,6 +76,44 @@ fn capped_haiku_agent(cap: f64) -> (AgentLoop, Arc<SixMilliDollarHaiku>, tempfil
     (agent, provider, home)
 }
 
+#[tokio::test]
+async fn compaction_route_meter_checks_saved_summaries_before_provider_calls() {
+    let (mut agent, provider, home) = capped_haiku_agent(1.0);
+    assert!(!agent.cache_refresh_meter().is_enabled());
+    let store = crate::SessionPersistence::new(home.path());
+    let mut summary = Message::system("earlier conversation");
+    summary.name = Some(crate::context::SUMMARY_NAME.into());
+    let original = vec![summary, Message::user("resume")];
+    let pinned = agent.checkpoint_messages(original.clone()).unwrap();
+    store
+        .persist_session_after_compression("pinned", &[], &pinned, None, None, None)
+        .unwrap();
+    let saved = store.load_session("pinned").unwrap();
+    let mut restored = saved.clone();
+    agent.restore_checkpoints(&mut restored).unwrap();
+    assert_eq!(restored, original);
+    let mut damaged = saved.clone();
+    damaged[0].content = None;
+    assert!(agent.run(damaged, None).await.is_err());
+    agent.config.model = "openai:other".into();
+    assert!(
+        matches!(agent.run(saved, None).await, Err(AgentError::Config(msg)) if msg.contains("route mismatch"))
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    agent.restore_checkpoints(&mut restored).unwrap();
+    assert_eq!(restored, original);
+    agent.config.model = " ".into();
+    assert!(agent.checkpoint_messages(original).is_err());
+    assert!(agent.restore_checkpoints(&mut pinned.clone()).is_err());
+    agent.config.model = "anthropic:claude-haiku-5-5".into();
+    let resumed = agent.run(pinned.clone(), None).await.unwrap();
+    assert!(resumed.messages.contains(&pinned[0]));
+    agent.config.model = "codex:demo".into();
+    let alias = agent.checkpoint_route().unwrap();
+    agent.config.model = "openai-codex:demo".into();
+    assert_eq!(alias, agent.checkpoint_route().unwrap());
+}
+
 fn tripped(result: &AgentResult) -> bool {
     result.messages.iter().any(|m| {
         m.content

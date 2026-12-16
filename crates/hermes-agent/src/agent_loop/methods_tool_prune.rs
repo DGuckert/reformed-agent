@@ -126,6 +126,7 @@ impl AgentLoop {
                 sent_at,
                 provider_name: target.provider_name.clone(),
                 oauth: self.oauth_refresher(),
+                meter: self.cache_refresh_meter.clone(),
             },
         );
     }

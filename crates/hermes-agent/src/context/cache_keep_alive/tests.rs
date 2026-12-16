@@ -78,7 +78,8 @@ fn request(provider: Arc<CacheProvider>, model: &str, extra_body: Option<Value>)
         extra_body,
         usage: usage(0, 50_000),
         sent_at: tokio::time::Instant::now(),
-        provider_name: String::new(),
+        meter: Arc::default(),
+        provider_name: "anthropic".into(),
         oauth: OAuthRefresher {
             tokens_path: std::path::PathBuf::new(),
             runtime_providers: HashMap::new(),
@@ -97,6 +98,47 @@ fn plan(max_pings: u32, max_idle_minutes: u64, max_cost_usd: Option<f64>) -> Kee
         cost: Arc::new(|u, _| Some(u.prompt_tokens as f64 / 1_000_000.0)),
         write_price_factor: 1.0,
     }
+}
+
+#[test]
+fn hourly_premium_applies_only_to_estimated_writes() {
+    let mut plan = plan(1, 60, None);
+    plan.write_price_factor = 1.6;
+    plan.cost = Arc::new(|u, _| Some(u.estimated_cost.unwrap_or(u.prompt_tokens as f64)));
+    let mut mixed = usage(5000, 300);
+    assert_eq!(refresh_cost(&plan, &mixed, "test"), Some(5490.0));
+    mixed.estimated_cost = Some(1.0);
+    assert_eq!(refresh_cost(&plan, &mixed, "test"), Some(1.0));
+    assert_eq!(refresh_cost(&plan, &usage(5000, 0), "test"), Some(5010.0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn meter_key_failure_does_not_abort_warming() {
+    let mut req = request(CacheProvider::new(5000, 0), "claude-test", None);
+    req.provider_name.clear();
+    let meter = req.meter.clone();
+    meter.set_enabled(true);
+    assert_eq!(
+        warm("bad-key", req, &plan(1, 60, None)).await,
+        KeepAliveStop::PingsSpent
+    );
+    assert!(meter.snapshot().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cache_refresh_meter_records_only_replies_with_usage() {
+    let req = request(CacheProvider::new(5000, 300), "claude-test", None);
+    let meter = req.meter.clone();
+    meter.set_enabled(true);
+    warm("meter", req, &plan(1, 60, None)).await;
+    let rows = meter.snapshot();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key.provider, "anthropic");
+    assert_eq!(rows[0].key.model, "claude-test");
+    assert_eq!(rows[0].stats.refreshes, 1);
+    assert_eq!(rows[0].stats.cache_read_tokens, 5000);
+    assert_eq!(rows[0].stats.cache_write_tokens, 300);
+    assert_eq!(rows[0].stats.cost_usd, 5310.0 / 1_000_000.0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -171,12 +213,11 @@ async fn a_reply_without_usage_stops_after_one_ping() {
         calls: Mutex::new(Vec::new()),
         usage: None,
     });
-    let stop = warm(
-        "ka-no-usage",
-        request(provider.clone(), "claude-test", None),
-        &plan(3, 60, None),
-    )
-    .await;
+    let req = request(provider.clone(), "claude-test", None);
+    let meter = req.meter.clone();
+    meter.set_enabled(true);
+    let stop = warm("ka-no-usage", req, &plan(3, 60, None)).await;
+    assert!(meter.snapshot().is_empty());
     assert_eq!(stop, KeepAliveStop::RequestFailed);
     assert_eq!(provider.calls().len(), 1);
 }
