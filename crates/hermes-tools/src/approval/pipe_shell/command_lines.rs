@@ -34,7 +34,7 @@
 //! `if [[ c ]] cmd`, `while c { cmd }`) are not modelled. Hardline patterns
 //! still match the lines that are read.
 //!
-//! Out of scope: wrappers outside `WRAPPERS` (`nice`, `timeout`, `xargs`),
+//! Out of scope: wrappers outside `WRAPPERS` (such as `xargs`),
 //! `su -c` and code a shell reads from a here-document.
 
 mod env_split;
@@ -217,6 +217,11 @@ pub(in crate::approval) struct Lines {
 pub(in crate::approval) fn command_lines(command: &str) -> Result<Lines, &'static str> {
     let mut out = Lines::default();
     read(command, 0, false, &mut out)?;
+    // POSIX escapes the CR but keeps the newline. Also check the command
+    // a launcher would run after converting CRLF to LF.
+    if command.contains("\\\r\n") {
+        read(&command.replace("\\\r\n", "\\\n"), 0, false, &mut out)?;
+    }
     Ok(out)
 }
 

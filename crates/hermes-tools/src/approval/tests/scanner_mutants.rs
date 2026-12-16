@@ -3,6 +3,25 @@ fn is_fork_bomb(command: &str) -> bool {
 }
 
 #[test]
+fn launcher_options_keep_the_program_and_its_operands() {
+    for launcher in ["nice", "nice -n 4", "timeout 2", "timeout -s TERM 2"] {
+        let ask = |args: &str| {
+            pipe_shell::command_lines::command_lines(&format!("{launcher} {args}"))
+                .unwrap()
+                .ask
+        };
+        assert_eq!(ask("format report.txt"), None, "{launcher}");
+        assert_eq!(ask("format X:"), Some("disk formatting"), "{launcher}");
+    }
+}
+
+#[test]
+fn posix_crlf_retains_the_second_command() {
+    let parsed = pipe_shell::command_lines::command_lines("echo ok \\\r\nprintf next").unwrap();
+    assert!(parsed.lines.iter().any(|line| line == "printf next"));
+}
+
+#[test]
 fn disk_format_targets_are_checked_as_words() {
     for inert in [
         "format 1:",
