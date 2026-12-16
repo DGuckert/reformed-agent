@@ -325,6 +325,7 @@ fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
             ("GH_TOKEN", "ghp-secret"),
             ("TELEGRAM_BOT_TOKEN", "bot-secret"),
             ("HERMES_GATEWAY_TOKEN", "gateway-secret"),
+            ("REFORMED_SUPERVISOR_TOKEN", "supervisor-secret"),
         ],
         true,
     );
@@ -339,6 +340,7 @@ fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
     assert!(!env.contains_key("GH_TOKEN"));
     assert!(!env.contains_key("TELEGRAM_BOT_TOKEN"));
     assert!(!env.contains_key("HERMES_GATEWAY_TOKEN"));
+    assert!(!env.contains_key("REFORMED_SUPERVISOR_TOKEN"));
 }
 
 #[test]

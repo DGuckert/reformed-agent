@@ -3,12 +3,17 @@ use std::path::{Path, PathBuf};
 /// The default profile's home: the current home, or its grandparent when the current home is
 /// itself a profile's folder `<root>/profiles/<name>`.
 pub fn profiles_root() -> PathBuf {
-    let current = hermes_config::hermes_home();
-    match current.parent() {
+    root_of_home(&hermes_config::hermes_home())
+}
+
+/// The default profile's home for `home`: `home` itself, or its grandparent when `home` is a
+/// profile's folder `<root>/profiles/<name>`.
+pub fn root_of_home(home: &Path) -> PathBuf {
+    match home.parent() {
         Some(parent) if parent.file_name() == Some("profiles".as_ref()) => {
             parent.parent().unwrap_or(parent).to_path_buf()
         }
-        _ => current,
+        _ => home.to_path_buf(),
     }
 }
 

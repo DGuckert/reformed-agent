@@ -124,7 +124,7 @@ hermes gateway status       # Check default service status
 hermes gateway status --system         # Linux only: inspect the system service explicitly
 ```
 
-Each profile runs its own gateway. `reformed gateway migrate --multiplex --dry-run` checks, without changing anything, whether your profiles could share the default profile's gateway, for example whether two of them hold the same bot token; see [Profiles](/user-guide/profiles#one-gateway-for-several-profiles).
+Each profile runs its own gateway, either on its own or, with `gateway.multiplex_profiles: true`, started and watched by the default profile's gateway. `reformed gateway migrate --multiplex --dry-run` checks, without changing anything, whether your profiles could share the default profile's gateway, for example whether two of them hold the same bot token; see [Profiles](/user-guide/profiles#one-gateway-for-several-profiles).
 
 ## Chat Commands (Inside Messaging)
 

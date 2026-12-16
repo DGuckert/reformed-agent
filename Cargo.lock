@@ -2935,6 +2935,7 @@ dependencies = [
  "hermes-config",
  "hermes-core",
  "hermes-cron",
+ "hermes-environments",
  "hermes-intelligence",
  "hermes-tools",
  "hmac 0.12.1",

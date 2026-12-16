@@ -3,6 +3,7 @@ type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 include!("gateway_command/desktop.rs");
 include!("gateway_command/migrate.rs");
+include!("gateway_command/supervise.rs");
 
 /// Ctrl+C, or on Unix the SIGTERM `reformed gateway stop` sends. Listening starts on the call, not
 /// when the future is first polled, so a signal sent as soon as the run reports ready is not met
@@ -77,6 +78,16 @@ async fn run_gateway(
     yes: bool,
     _deep: bool,
 ) -> Result<(), AgentError> {
+    let home = hermes_state_root(&cli);
+    let action_here = action.as_deref();
+    if let Some(done) = supervised_profile_action(
+        &home,
+        action_here,
+        supervisor_is_live,
+        &mut std::io::stdout(),
+    ) {
+        return done.map_err(|err| AgentError::Io(err.to_string()));
+    }
     let config =
         load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
 
@@ -340,7 +351,9 @@ async fn run_gateway(
             // Listen before `gateway stop` can find this process through the pid file or ensure
             // can report it ready through the socket: a SIGTERM sent before the listeners exist
             // takes the default action and leaves the socket and state file behind.
-            let shutdown = gateway_shutdown_signal();
+            let token = hermes_gateway::multiplex::supervisor_token();
+            let shutdown = gateway_shutdown_signal()
+                .map(|signal| or_supervisor_gone(signal, token.clone(), std::io::stdin()));
             let own_pid = std::process::id();
             write_gateway_pid(&pid_path, own_pid)?;
             // Ready for the desktop only now, so `gateway stop` can stop what ensure reports.
@@ -364,8 +377,13 @@ async fn run_gateway(
                         .await;
                 }
             });
+            let supervisor =
+                profile_supervisor_for(&home, &config, token.is_some(), std::env::current_exe)
+                    .map_err(|err| AgentError::Io(format!("Multi-profile gateway: {err}")))?;
             println!("Gateway runtime initialized with context-aware model/provider routing.");
             println!("Gateway is ready. Press Ctrl+C to stop.");
+            announce_ready_to_supervisor(token.as_deref(), &mut std::io::stdout())
+                .map_err(|err| AgentError::Io(err.to_string()))?;
             #[cfg(windows)]
             let shutdown = shutdown.map(|signal| async {
                 let stop = desktop.as_ref().map(|runtime| runtime.stop_requested());
@@ -383,6 +401,9 @@ async fn run_gateway(
                 runtime.stop_serving();
             }
             println!("\nShutting down gateway...");
+            if let Some(supervisor) = supervisor {
+                supervisor.stop().await;
+            }
             cron_scheduler.stop().await;
             let _ = stop_idle_browser_sweep.send(());
             for task in &sidecar_tasks {
@@ -482,6 +503,12 @@ async fn run_gateway(
                 other
             );
         }
+    }
+    if action_here == Some("status") {
+        print!(
+            "{}",
+            supervised_children_report(&home, supervisor_is_live).unwrap_or_default()
+        );
     }
     Ok(())
 }

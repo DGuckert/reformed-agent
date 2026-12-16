@@ -132,6 +132,7 @@ fn duplicate_tokens_are_blockers_that_name_profiles_and_keys_but_never_values() 
         )
     };
     assert_eq!(plan.blockers, [blocker("solo"), blocker("work")]);
+    assert_eq!(plan.colliding, ["solo", "work"]);
     assert!(plan.unresolved.is_empty(), "{:?}", plan.unresolved);
     assert_eq!(plan.status(), PlanStatus::Blocked);
     assert_eq!(plan.status().exit_code(), 4);
@@ -484,4 +485,18 @@ fn planning_writes_nothing_under_the_home() {
     assert_eq!(plan.status(), PlanStatus::Blocked);
     let _ = (plan.render(), plan.to_json());
     assert_eq!(snapshot(root), before);
+}
+
+#[test]
+fn a_profile_sharing_two_credentials_is_listed_as_colliding_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let env = format!("TELEGRAM_BOT_TOKEN={TOKEN}\nDISCORD_BOT_TOKEN=shared-discord\n");
+    fs::write(root.join(".env"), &env).unwrap();
+    profile(root, "work", "", &env);
+    profile(root, "own", "", "TELEGRAM_BOT_TOKEN=another-token\n");
+
+    let plan = plan(root);
+    assert_eq!(plan.blockers.len(), 2, "{:?}", plan.blockers);
+    assert_eq!(plan.colliding, ["work"]);
 }

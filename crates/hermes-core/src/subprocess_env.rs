@@ -180,6 +180,9 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "OP_CONNECT_TOKEN",
     "OP_SERVICE_ACCOUNT_TOKEN",
     "OP_SESSION",
+    // A supervised gateway's mark and its readiness proof: its tools are not its supervisor's
+    // children.
+    "REFORMED_SUPERVISOR_TOKEN",
     "SLACK_APP_TOKEN",
     "SLACK_BOT_TOKEN",
     "SLACK_SIGNING_SECRET",

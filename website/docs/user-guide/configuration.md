@@ -1443,7 +1443,7 @@ The `gateway:` section in the default profile's `config.yaml` describes serving 
 
 ```yaml
 gateway:
-  multiplex_profiles: false   # default; true asks the default profile's gateway to serve every profile
+  multiplex_profiles: false   # default; true makes the default profile's gateway run every profile's gateway
   profile_routes:             # chats on the default profile's bots to send to another profile
     - name: work-channel
       platform: discord
@@ -1453,8 +1453,8 @@ gateway:
 
 A named profile can opt out with `gateway.standalone: true` in its own `config.yaml`.
 
-:::note Not active yet
-The gateway does not act on these settings yet: it still serves one profile a process, whatever `multiplex_profiles` says. So far only `reformed gateway migrate --multiplex --dry-run` reads them, to check whether your profiles could share one gateway. See [Profiles: one gateway for several profiles](/user-guide/profiles#one-gateway-for-several-profiles).
+:::note What is active
+`multiplex_profiles` and `standalone` are acted on: with `multiplex_profiles: true`, the default profile's `reformed gateway run` starts and watches one gateway process for each other profile, each with its own environment. `profile_routes` is not acted on yet; only `reformed gateway migrate --multiplex --dry-run` checks it. See [Profiles: one gateway for several profiles](/user-guide/profiles#one-gateway-for-several-profiles).
 :::
 
 A route matches when every field it sets (`user_id`, `thread_id`, `chat_id`, `guild_id`) equals the message's; the most specific route wins (`user_id` outranks `thread_id`, which outranks `chat_id`, then `guild_id`). Write numeric IDs as quoted strings. `bot_profile` names the profile whose bot must have received the message; leave it out for the default profile's bots. A wrongly typed value in `gateway:` reads as unset and does not stop the rest of `config.yaml` loading.
