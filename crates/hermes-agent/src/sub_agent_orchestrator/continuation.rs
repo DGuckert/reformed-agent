@@ -269,7 +269,7 @@ pub enum SubAgentResumeError {
     BudgetExhausted(#[from] SubAgentBudgetViolation),
     #[error("continuation storage error: {0}")]
     Storage(String),
-    #[error("continuation '{0}' is currently locked by another resume operation")]
+    #[error("continuation '{0}' is currently locked by another operation")]
     Busy(String),
     #[error("subagent continuation was cancelled: {reason}")]
     Cancelled { reason: String },
@@ -302,7 +302,7 @@ fn continuation_path(
     Ok(continuation_dir(hermes_home).join(format!("{valid}.json")))
 }
 
-/// Atomically writes `record` into an owner-only continuation directory.
+/// Atomically writes `record`, returning `Busy` if a save, stop or resume holds the lock.
 pub fn save_continuation(
     hermes_home: &Path,
     record: &SubAgentContinuationRecord,
@@ -314,15 +314,9 @@ pub fn save_continuation(
     }
     record.budget.validate()?;
     record.usage.validate()?;
-    let path = continuation_path(hermes_home, &record.sub_agent_id)?;
-    let record = continuation_cancel::preserve_existing_cancellation(&path, record);
-    hermes_config::create_dir_owner_only(&continuation_dir(hermes_home))
-        .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
-    let body = serde_json::to_vec_pretty(record.as_ref())
-        .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
-    hermes_config::atomic_write_owner_only(&path, &body)
-        .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
-    Ok(path)
+    let lock = ContinuationLock::acquire(hermes_home, &record.sub_agent_id)?;
+    let record = continuation_cancel::preserve_existing_cancellation(&lock.path, record);
+    lock.persist(&record)
 }
 
 /// Loads, identity-binds and validates a persisted continuation record.
@@ -448,24 +442,31 @@ fn map_lock_err(sub_agent_id: &str, err: std::fs::TryLockError) -> SubAgentResum
 
 struct ContinuationLock {
     _file: std::fs::File,
+    path: PathBuf,
 }
 
 impl ContinuationLock {
     fn acquire(hermes_home: &Path, sub_agent_id: &str) -> Result<Self, SubAgentResumeError> {
-        let valid = validate_sub_agent_id(sub_agent_id)?;
-        let dir = continuation_dir(hermes_home);
-        hermes_config::create_dir_owner_only(&dir)
+        let path = continuation_path(hermes_home, sub_agent_id)?;
+        hermes_config::create_dir_owner_only(&continuation_dir(hermes_home))
             .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
-        let path = dir.join(format!("{valid}.lock"));
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)
+            .open(path.with_extension("lock"))
             .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
-        file.try_lock().map_err(|e| map_lock_err(valid, e))?;
-        Ok(Self { _file: file })
+        file.try_lock().map_err(|e| map_lock_err(sub_agent_id, e))?;
+        Ok(Self { _file: file, path })
+    }
+
+    fn persist(self, record: &SubAgentContinuationRecord) -> Result<PathBuf, SubAgentResumeError> {
+        let body = serde_json::to_vec_pretty(record)
+            .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
+        hermes_config::atomic_write_owner_only(&self.path, &body)
+            .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
+        Ok(self.path)
     }
 }
 
@@ -479,7 +480,7 @@ pub fn revalidate_and_persist_resume(
     operator_acknowledged_non_idempotent: bool,
     now: Timestamp,
 ) -> Result<ResumedSubAgentPlan, SubAgentResumeError> {
-    let _lock = ContinuationLock::acquire(hermes_home, sub_agent_id)?;
+    let lock = ContinuationLock::acquire(hermes_home, sub_agent_id)?;
     let record = load_continuation(hermes_home, sub_agent_id)?;
     let plan = revalidate_subagent_resume(
         &record,
@@ -487,6 +488,6 @@ pub fn revalidate_and_persist_resume(
         operator_acknowledged_non_idempotent,
         now,
     )?;
-    save_continuation(hermes_home, &plan.updated_record)?;
+    lock.persist(&plan.updated_record)?;
     Ok(plan)
 }

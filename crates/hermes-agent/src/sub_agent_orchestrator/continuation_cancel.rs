@@ -9,8 +9,8 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use super::{
-    continuation_dir, load_continuation, save_continuation, ContinuationLock,
-    SubAgentContinuationRecord, SubAgentResumeError,
+    continuation_dir, load_continuation, ContinuationLock, SubAgentContinuationRecord,
+    SubAgentResumeError,
 };
 
 /// Preserves an existing on-disk `cancelled_reason` tombstone if a late
@@ -54,6 +54,20 @@ pub fn supersede_continuations_for_session_report(
     parent_session_id: &str,
     reason: &str,
 ) -> Result<SessionCancellationReport, SubAgentResumeError> {
+    supersede_with_lock(
+        hermes_home,
+        parent_session_id,
+        reason,
+        ContinuationLock::acquire,
+    )
+}
+
+fn supersede_with_lock(
+    hermes_home: &Path,
+    parent_session_id: &str,
+    reason: &str,
+    acquire: impl Fn(&Path, &str) -> Result<ContinuationLock, SubAgentResumeError>,
+) -> Result<SessionCancellationReport, SubAgentResumeError> {
     let dir = continuation_dir(hermes_home);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -63,6 +77,9 @@ pub fn supersede_continuations_for_session_report(
         Err(err) => return Err(SubAgentResumeError::Storage(err.to_string())),
     };
     let mut report = SessionCancellationReport::default();
+    let pending = |record: &SubAgentContinuationRecord| {
+        record.parent_session_id == parent_session_id && record.cancelled_reason.is_none()
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(stem) = path
@@ -75,11 +92,10 @@ pub fn supersede_continuations_for_session_report(
         let Ok(candidate) = load_continuation(hermes_home, stem) else {
             continue;
         };
-        if candidate.parent_session_id != parent_session_id || candidate.cancelled_reason.is_some()
-        {
+        if !pending(&candidate) {
             continue;
         }
-        let _lock = match ContinuationLock::acquire(hermes_home, stem) {
+        let lock = match acquire(hermes_home, stem) {
             Ok(lock) => lock,
             Err(SubAgentResumeError::Busy(_)) => {
                 report.pending_locked_ids.push(stem.to_string());
@@ -88,8 +104,11 @@ pub fn supersede_continuations_for_session_report(
             Err(err) => return Err(err),
         };
         let mut locked = load_continuation(hermes_home, stem)?;
+        if !pending(&locked) {
+            continue;
+        }
         locked.cancelled_reason = Some(reason.to_string());
-        save_continuation(hermes_home, &locked)?;
+        lock.persist(&locked)?;
         report.superseded_ids.push(stem.to_string());
     }
     report.superseded_ids.sort();
@@ -100,16 +119,18 @@ pub fn supersede_continuations_for_session_report(
 /// Marks every pending continuation record belonging to `parent_session_id` as
 /// cancelled with `reason`, preventing automatic or delayed resumption after a
 /// session stop. Returns the number of newly superseded records.
+/// Returns `Busy` after cancelling available children if any locks remain held.
 pub fn supersede_continuations_for_session(
     hermes_home: &Path,
     parent_session_id: &str,
     reason: &str,
 ) -> Result<usize, SubAgentResumeError> {
-    Ok(
-        supersede_continuations_for_session_report(hermes_home, parent_session_id, reason)?
-            .superseded_ids
-            .len(),
-    )
+    let report =
+        supersede_continuations_for_session_report(hermes_home, parent_session_id, reason)?;
+    if let Some(id) = report.pending_locked_ids.into_iter().next() {
+        return Err(SubAgentResumeError::Busy(id));
+    }
+    Ok(report.superseded_ids.len())
 }
 
 #[cfg(test)]
@@ -124,8 +145,8 @@ mod tests {
 
     use super::*;
     use crate::sub_agent_orchestrator::continuation::{
-        revalidate_and_persist_resume, SubAgentBudgetUsage, SubAgentExecutionBudget,
-        CONTINUATION_SCHEMA_VERSION,
+        revalidate_and_persist_resume, save_continuation, SubAgentBudgetUsage,
+        SubAgentExecutionBudget, CONTINUATION_SCHEMA_VERSION,
     };
 
     fn test_authority() -> ExecutionAuthority {
@@ -255,6 +276,70 @@ mod tests {
     }
 
     #[test]
+    fn late_write_obeys_the_lock_held_by_a_stop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paused_at = "2026-12-15T01:00:00Z".parse().unwrap();
+        let mut record = make_record("child", "parent", paused_at);
+        save_continuation(tmp.path(), &record).unwrap();
+        let held = ContinuationLock::acquire(tmp.path(), "child").unwrap();
+        record.usage.iterations_completed = 3;
+        let save = std::thread::scope(|scope| {
+            scope
+                .spawn(|| save_continuation(tmp.path(), &record))
+                .join()
+                .unwrap()
+        });
+        assert!(matches!(save, Err(SubAgentResumeError::Busy(ref id)) if id == "child"));
+        let mut stopped = load_continuation(tmp.path(), "child").unwrap();
+        assert_eq!(stopped.usage.iterations_completed, 0);
+        stopped.cancelled_reason = Some("stop".into());
+        held.persist(&stopped).unwrap();
+        save_continuation(tmp.path(), &record).unwrap();
+        record.cancelled_reason = stopped.cancelled_reason;
+        assert_eq!(load_continuation(tmp.path(), "child").unwrap(), record);
+    }
+
+    #[test]
+    fn stop_skips_children_reparented_or_cancelled_before_lock_acquisition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paused_at = "2026-12-15T01:00:00Z".parse().unwrap();
+        for id in ["moved", "stopped"] {
+            save_continuation(tmp.path(), &make_record(id, "parent", paused_at)).unwrap();
+        }
+        let moved = make_record("moved", "other", paused_at);
+        let mut stopped = make_record("stopped", "parent", paused_at);
+        stopped.cancelled_reason = Some("earlier stop".into());
+
+        let report = supersede_with_lock(tmp.path(), "parent", "stop", |home, id| {
+            // Commit the competing save after the scan, before Stop takes the lock.
+            save_continuation(home, if id == "moved" { &moved } else { &stopped })?;
+            ContinuationLock::acquire(home, id)
+        })
+        .unwrap();
+
+        assert_eq!(report, SessionCancellationReport::default());
+        assert_eq!(load_continuation(tmp.path(), "moved").unwrap(), moved);
+        assert_eq!(load_continuation(tmp.path(), "stopped").unwrap(), stopped);
+    }
+
+    #[test]
+    fn count_only_cancellation_reports_a_busy_child() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paused_at = "2026-12-15T01:00:00Z".parse().unwrap();
+        save_continuation(tmp.path(), &make_record("child", "parent", paused_at)).unwrap();
+        let held = ContinuationLock::acquire(tmp.path(), "child").unwrap();
+        assert!(matches!(
+            supersede_continuations_for_session(tmp.path(), "parent", "stop"),
+            Err(SubAgentResumeError::Busy(id)) if id == "child"
+        ));
+        drop(held);
+        assert_eq!(
+            supersede_continuations_for_session(tmp.path(), "parent", "retry").unwrap(),
+            1
+        );
+    }
+
+    #[test]
     fn supersede_report_cancels_available_children_while_reporting_locked_busy_child() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let paused_at: Timestamp = "2026-12-15T01:00:00Z".parse().expect("ts");
@@ -321,8 +406,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let paused_at: Timestamp = "2026-12-15T01:00:00Z".parse().expect("ts");
         save_continuation(tmp.path(), &make_record("child-err", "sess-err", paused_at)).unwrap();
-        std::fs::create_dir(continuation_dir(tmp.path()).join("child-err.lock"))
-            .expect("create blocking directory at lock path");
+        let lock = continuation_dir(tmp.path()).join("child-err.lock");
+        std::fs::remove_file(&lock).expect("remove the fixture's idle lock file");
+        std::fs::create_dir(lock).expect("create blocking directory at lock path");
         let err = supersede_continuations_for_session_report(tmp.path(), "sess-err", "stop")
             .expect_err("directory at lock path must return storage error");
         assert!(matches!(err, SubAgentResumeError::Storage(_)));
