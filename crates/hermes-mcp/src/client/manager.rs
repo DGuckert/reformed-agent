@@ -97,12 +97,7 @@ fn make_managed_client(
     client: McpClient,
     tool_registry: &ToolRegistry,
 ) -> ManagedMcpClient {
-    let cached_tools: Vec<ToolSchema> = client
-        .cached_tools()
-        .iter()
-        .filter(|tool| client.config.allows_tool(&tool.name))
-        .cloned()
-        .collect();
+    let cached_tools = client.cached_tools().to_vec();
     let cached_resources = client.cached_resources().to_vec();
     let supports_resources = client.supports_resources();
     let supports_prompts = client.supports_prompts();
@@ -170,7 +165,7 @@ fn register_mcp_tools_in_registry(
     let mut seen = HashSet::new();
     let mut registered = Vec::new();
     for tool in tools {
-        if !config.allows_tool(&tool.name) {
+        if !config.allows_tool_on(Some(server_name), &tool.name) {
             debug!(
                 "Skipping MCP tool '{}' on '{}' (filtered by server tool policy)",
                 tool.name, server_name
@@ -302,8 +297,9 @@ impl McpManager {
     ///
     /// Creates an `McpClient`, connects it, and registers the discovered
     /// tools in the shared tool registry with names prefixed by the server
-    /// name (e.g. `"server_name__tool_name"`).
+    /// name (e.g. `"mcp_server_name_tool_name"`).
     pub async fn connect(&mut self, name: &str, config: McpServerConfig) -> Result<(), McpError> {
+        let config = config.with_server_name(name);
         info!("Connecting to MCP server: {}", name);
         let issues = validate_mcp_server_config(name, &config);
         if !issues.is_empty() {
@@ -359,6 +355,7 @@ impl McpManager {
         config: McpServerConfig,
         transport: Box<dyn McpTransport>,
     ) -> Result<(), McpError> {
+        let config = config.with_server_name(name);
         self.close_replaced(name).await;
         let mut client = McpClient::new(config);
         client.finish_connect_with_transport(transport).await?;
@@ -397,7 +394,9 @@ impl McpManager {
                 continue;
             }
 
-            let config = config.with_interactive_oauth_suppressed();
+            let config = config
+                .with_server_name(&name)
+                .with_interactive_oauth_suppressed();
             let sampling_config = self.sampling_config.clone();
             let sampling_callback = self.sampling_callback.clone();
             tasks.spawn(async move {
@@ -406,11 +405,7 @@ impl McpManager {
                 let result = client.connect().await;
                 match result {
                     Ok(()) => {
-                        let tool_count = client
-                            .cached_tools()
-                            .iter()
-                            .filter(|tool| client.config.allows_tool(&tool.name))
-                            .count();
+                        let tool_count = client.cached_tools().len();
                         (
                             index,
                             McpDiscoveryReport {
@@ -559,14 +554,9 @@ impl McpManager {
             .clients
             .get_mut(server_name)
             .ok_or_else(|| McpError::ServerNotFound(server_name.to_string()))?;
-        let (tools, supports_resources, supports_prompts): (Vec<ToolSchema>, bool, bool) = {
+        let (tools, supports_resources, supports_prompts) = {
             let mut client = managed.client.lock().await;
-            let tools = client
-                .list_tools()
-                .await?
-                .into_iter()
-                .filter(|tool| managed.config.allows_tool(&tool.name))
-                .collect();
+            let tools = client.list_tools().await?;
             (tools, client.supports_resources(), client.supports_prompts())
         };
         deregister_mcp_tools(

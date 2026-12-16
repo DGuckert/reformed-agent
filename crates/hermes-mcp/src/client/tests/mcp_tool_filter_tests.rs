@@ -1,5 +1,4 @@
 use super::*;
-use crate::client::make_managed_client;
 use serde_json::{json, Value};
 
 fn response(id: u32, result: Value) -> Value {
@@ -49,6 +48,63 @@ fn server_config_allows_tool_enforces_allowlist_and_deny_precedence() {
     assert!(debug_str.contains("allowed_tools"));
     assert!(debug_str.contains("denied_tools"));
     assert_ne!(allow_and_deny, open);
+    assert_ne!(open.clone().with_denied_tools(vec!["write".into()]), open);
+}
+
+#[test]
+fn empty_allowlist_disables_tools() {
+    let config = McpServerConfig::stdio("demo", vec![]).with_allowed_tools(vec![]);
+    assert!(!config.allows_tool("read_doc"));
+    let value = serde_json::to_value(&config).unwrap();
+    assert_eq!(value["allowed_tools"], json!([]));
+    assert_eq!(
+        serde_json::from_value::<McpServerConfig>(value).unwrap(),
+        config
+    );
+    let open = serde_json::to_value(McpServerConfig::stdio("demo", vec![])).unwrap();
+    assert!(open.get("allowed_tools").is_none());
+}
+
+#[test]
+fn filters_match_sanitised_names_and_trim_entries() {
+    let config =
+        McpServerConfig::stdio("demo", vec![]).with_denied_tools(vec![" delete_doc ".into()]);
+    assert!(!config.allows_tool("delete-doc"));
+    assert!(config.allows_tool("Delete-doc"));
+    let named = McpServerConfig::stdio("demo", vec![])
+        .with_server_name("my-docs")
+        .with_allowed_tools(vec!["mcp_my_docs_read_doc".into()]);
+    assert!(named.allows_tool("read.doc"));
+    assert!(!named.allows_tool("mcp_my_docs_read_doc"));
+    let raw = named
+        .clone()
+        .with_allowed_tools(vec!["mcp_my_docs_read.doc".into()]);
+    assert!(raw.allows_tool("mcp_my_docs_read.doc"));
+    assert!(!raw.allows_tool("read.doc"));
+    let denied = named.with_denied_tools(vec!["mcp_my_docs_read_doc".into()]);
+    assert!(!denied.allows_tool("read-doc"));
+}
+
+#[tokio::test]
+async fn hidden_tools_still_support_keepalive() {
+    let transport = FakeTransport::new(
+        vec![
+            init_response(),
+            response(2, three_tools()),
+            json!({"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"no ping"}}),
+            response(4, three_tools()),
+        ],
+        Arc::new(AtomicBool::new(false)),
+    );
+    let mut client =
+        McpClient::new(McpServerConfig::stdio("demo", vec![]).with_allowed_tools(vec![]));
+    client
+        .finish_connect_with_transport(Box::new(transport))
+        .await
+        .unwrap();
+    assert!(client.cached_tools().is_empty());
+    client.keepalive_probe().await.unwrap();
+    assert!(client.cached_tools().is_empty());
 }
 
 #[tokio::test]
@@ -60,25 +116,26 @@ async fn manager_filters_registered_tools_and_blocks_disallowed_calls() {
             response(2, three_tools()),
             response(3, three_tools()),
             response(4, json!({"content": [{"type": "text", "text": "ok"}]})),
+            response(
+                5,
+                json!({"tools": [{"name": "delete_doc","inputSchema": {}}]}),
+            ),
         ],
         Arc::new(AtomicBool::new(false)),
     );
     let config = McpServerConfig::stdio("demo", vec![])
-        .with_allowed_tools(vec!["read_doc".to_string(), "delete_doc".to_string()])
-        .with_denied_tools(vec!["delete_doc".to_string()]);
-
-    let mut client = McpClient::new(config.clone());
-    client
-        .finish_connect_with_transport(Box::new(transport))
-        .await
-        .expect("connect");
-
+        .with_allowed_tools(vec![" mcp_docs_read_doc ".into(), "delete_doc".into()])
+        .with_denied_tools(vec!["mcp_docs_delete_doc".into()]);
     let mut manager = McpManager::new(Arc::clone(&registry));
-    manager.clients.insert(
-        "docs".to_string(),
-        make_managed_client("docs", client, &registry),
-    );
-
+    manager
+        .connect_with_transport_for_test("docs", config.clone(), Box::new(transport))
+        .await
+        .unwrap();
+    assert_eq!(manager.get_status()["docs"].tool_count, 1);
+    let reports = manager
+        .connect_all_parallel(vec![("docs".into(), config.clone())])
+        .await;
+    assert_eq!(reports[0].tool_count, 1);
     assert!(registry.get_tool("mcp_docs_read_doc").is_some());
     assert!(registry.get_tool("mcp_docs_write_doc").is_none());
     assert!(registry.get_tool("mcp_docs_delete_doc").is_none());
@@ -87,22 +144,34 @@ async fn manager_filters_registered_tools_and_blocks_disallowed_calls() {
     let names: Vec<&str> = discovered.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, vec!["read_doc"]);
 
-    let err = manager
-        .call_tool("docs", "delete_doc", json!({}))
-        .await
-        .expect_err("denied tool must fail");
-    assert!(
-        err.to_string().contains("disabled by server policy"),
-        "{err}"
-    );
-
+    for name in ["delete_doc", "write_doc"] {
+        let err = manager
+            .call_tool("docs", name, json!({}))
+            .await
+            .expect_err("disabled tool must fail");
+        assert!(
+            err.to_string().contains("disabled by server policy"),
+            "{err}"
+        );
+    }
     let ok = manager
         .call_tool("docs", "read_doc", json!({}))
         .await
         .expect("allowed tool must succeed");
     assert_eq!(ok, Value::String("ok".to_string()));
 
+    assert!(manager
+        .handle_tools_changed("docs")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(registry.get_tool("mcp_docs_read_doc").is_none());
+    assert_eq!(manager.get_status()["docs"].tool_count, 0);
+
     // Defense-in-depth: register_mcp_tools_in_registry itself skips disallowed tools even if unfiltered.
+    assert!(!config.allows_tool_on(Some("other"), "read_doc"));
+    let config = McpServerConfig::stdio("demo", vec![])
+        .with_denied_tools(vec!["mcp_direct_delete_doc".into()]);
     let direct_registry = Arc::new(hermes_tools::ToolRegistry::new());
     let shared_client = Arc::new(tokio::sync::Mutex::new(McpClient::new(config.clone())));
     let unfiltered = vec![

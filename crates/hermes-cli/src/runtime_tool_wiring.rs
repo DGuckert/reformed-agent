@@ -318,7 +318,8 @@ pub(crate) fn session_mcp_server_configs(
                     config.modern_http = config.modern_http.or(record.modern_http);
                 }
                 config.env = record.env.clone().into_iter().collect();
-                if config.allowed_tools.is_empty() {
+                // YAML overrides the stored allowlist, even when empty. Denials accumulate.
+                if config.allowed_tools.is_none() {
                     config.allowed_tools = record.allowed_tools.clone();
                 }
                 for denied in &record.denied_tools {
@@ -327,6 +328,9 @@ pub(crate) fn session_mcp_server_configs(
                     }
                 }
             }
+        }
+        if config.allowed_tools.is_some() || !config.denied_tools.is_empty() {
+            config = config.with_server_name(name);
         }
         configs.push((name.to_string(), config));
     }
@@ -648,6 +652,54 @@ mod tests {
             url: url.map(str::to_string),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn session_mcp_server_configs_preserve_explicit_empty_lists() {
+        let config: hermes_config::GatewayConfig = serde_yaml::from_str(
+            "mcp_servers:
+  - {name: docs, command: demo, allowed_tools: []}
+  - {name: other, command: demo}
+  - {name: inherit, command: demo, denied_tools: [drop_db]}
+  - {name: explicit, command: demo, allowed_tools: [mcp_explicit_read_doc, exec_sql]}",
+        )
+        .unwrap();
+        let servers = &config.mcp_servers;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mcp_servers.json");
+        std::fs::write(&path, r#"{
+            "docs":{"command":"demo","allowed_tools":["read"]},
+            "other":{"command":"demo","allowed_tools":[]},
+            "inherit":{"command":"demo","allowed_tools":["read_doc","write_doc"],"denied_tools":["drop_db","write_doc"]},
+            "explicit":{"command":"demo","allowed_tools":["other"],"denied_tools":["mcp_explicit_exec_sql"]}
+        }"#).unwrap();
+        let records = crate::mcp_config::load_mcp_config(&path).unwrap();
+        let configs = session_mcp_server_configs(servers, Some(&records));
+        assert_eq!(configs.len(), 4);
+        assert!(!configs[0].1.allows_tool("read"));
+        assert!(!configs[1].1.allows_tool("read"));
+        assert!(configs[2].1.allows_tool("read_doc"));
+        assert!(!configs[2].1.allows_tool("other"));
+        assert_eq!(configs[2].1.denied_tools, ["drop_db", "write_doc"]);
+        assert!(configs[3].1.allows_tool("read_doc"));
+        assert!(!configs[3].1.allows_tool("other"));
+        assert!(!configs[3].1.allows_tool("exec_sql"));
+
+        let standalone = session_mcp_server_configs(servers, None);
+        assert!(!standalone[0].1.allows_tool("read"));
+        assert!(standalone[1].1.allows_tool("read"));
+        let yaml = serde_yaml::to_value(servers).unwrap();
+        assert_eq!(yaml[0]["allowed_tools"].as_sequence().unwrap().len(), 0);
+        assert!(yaml[1].get("allowed_tools").is_none());
+        let stored = serde_json::to_value(records.get("other").unwrap()).unwrap();
+        assert_eq!(stored["allowed_tools"], json!([]));
+        assert!(stored.get("denied_tools").is_none());
+        let round_trip =
+            crate::mcp_config::parse_mcp_config_json(&serde_json::to_string(&records).unwrap())
+                .unwrap();
+        assert_eq!(records, round_trip);
+        let debug = format!("{:?}", servers[2]);
+        assert!(debug.contains("allowed_tools") && debug.contains("denied_tools"));
     }
 
     #[test]

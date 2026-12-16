@@ -47,8 +47,8 @@ pub struct McpServerEntry {
     pub supports_parallel_tool_calls: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive_interval: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denied_tools: Vec<String>,
     #[serde(default)]
@@ -169,7 +169,7 @@ struct RawMcpServerEntry {
     #[serde(default)]
     keepalive_interval: Option<u64>,
     #[serde(default)]
-    allowed_tools: Vec<String>,
+    allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     denied_tools: Vec<String>,
 }

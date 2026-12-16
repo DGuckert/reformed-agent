@@ -606,9 +606,9 @@ pub struct McpServerEntry {
     /// Optional HTTP/SSE session keepalive cadence in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive_interval: Option<u64>,
-    /// Optional allowlist of MCP tool names exposed from this server.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_tools: Vec<String>,
+    /// Omit to inherit the stored allowlist. An explicit empty list exposes no tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
     /// Optional denylist of MCP tool names blocked from this server (deny wins).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denied_tools: Vec<String>,

@@ -10,6 +10,7 @@ impl McpClient {
             config,
             transport: None,
             tools: Vec::new(),
+            server_has_tools: false,
             resources: Vec::new(),
             next_id: 1,
             connected: false,
@@ -190,8 +191,10 @@ impl McpClient {
             })
             .collect();
 
-        self.tools = tools.clone();
-        Ok(tools)
+        self.server_has_tools = !tools.is_empty();
+        self.tools = tools;
+        self.tools.retain(|tool| self.config.allows_tool(&tool.name));
+        Ok(self.tools.clone())
     }
 
     /// Call a tool on this server by name with the given arguments.
@@ -334,7 +337,7 @@ impl McpClient {
             {
                 Ok(Ok(_)) => return Ok(()),
                 Ok(Err(err)) if matches!(err, McpError::MethodNotFound(_)) => {
-                    if self.tools.is_empty() {
+                    if !self.server_has_tools {
                         return Err(err);
                     }
                     self.ping_unsupported = true;
