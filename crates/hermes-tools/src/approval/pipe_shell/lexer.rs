@@ -234,9 +234,23 @@ impl Lexer<'_> {
         }
     }
 
+    fn continuation_len(&self, at: usize) -> Option<usize> {
+        match &self.bytes[at..self.end] {
+            [b'\\', b'\n', ..] => Some(2),
+            [b'\\', b'\r', b'\n', ..] => Some(3),
+            _ => None,
+        }
+    }
+
     fn skip_spaces(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t')) || self.starts_with("\\\n") {
-            self.pos += if self.peek() == Some(b'\\') { 2 } else { 1 };
+        loop {
+            if matches!(self.peek(), Some(b' ' | b'\t')) {
+                self.pos += 1;
+            } else if let Some(len) = self.continuation_len(self.pos) {
+                self.pos += len;
+            } else {
+                return;
+            }
         }
     }
 
@@ -244,7 +258,10 @@ impl Lexer<'_> {
         match b {
             b'\n' => self.list_newline(at),
             b'#' if !arith => {
-                while self.peek().is_some_and(|b| b != b'\n') {
+                while self
+                    .peek()
+                    .is_some_and(|b| b != b'\n' && !(end == End::Backtick && b == b'`'))
+                {
                     self.pos += 1;
                 }
             }

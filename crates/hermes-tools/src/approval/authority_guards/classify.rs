@@ -218,7 +218,10 @@ pub(super) fn classify_windows_floor_tokens(
     let exe = normalize_exe(tokens.first()?);
     let lower: Vec<String> = tokens.iter().map(|t| t.to_ascii_lowercase()).collect();
 
-    if matches!(exe.as_str(), "diskpart" | "clear-disk" | "initialize-disk") {
+    if matches!(
+        exe.as_str(),
+        "diskpart" | "clear-disk" | "initialize-disk" | "format-volume"
+    ) {
         return Some((
             TargetDescriptor::WinFloorDiskWipe,
             "Windows disk wipe or formatting command",
@@ -227,7 +230,8 @@ pub(super) fn classify_windows_floor_tokens(
     if exe == "format"
         && lower.iter().skip(1).any(|t| {
             let b = t.as_bytes();
-            b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+            (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+                || crate::approval::is_volume_name(t)
         })
     {
         return Some((

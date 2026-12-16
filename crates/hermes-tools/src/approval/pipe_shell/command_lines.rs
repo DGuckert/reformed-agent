@@ -14,6 +14,9 @@
 //! at a command's start, and a shell's `-c` code (fish's `-C` and
 //! `--command` too) is read as a command of its own.
 //!
+//! Structural denials (recursive pipelines and protected redirects) are
+//! checked before reducing tokens to lines.
+//!
 //! Other text the lexer marks opaque keeps its lines, as a misread can only
 //! block more; text these lines cannot hold is refused: nesting deeper than
 //! the lexer or carrier limits, an opaque reading that may hide a command
@@ -22,7 +25,8 @@
 //! and a glob or brace the shell may expand into another program or option
 //! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array.
 //!
-//! Some text is read but its lines may miss a command, so `Lines::ask` names
+//! Some text is read but its lines may miss a command or the decoded target
+//! of a disk formatting operation. In these cases `Lines::ask` names
 //! why a person must decide, and the command is not blocked: an expansion in
 //! the program, a wrapper's words or a shell's arguments (`"$cmd"`,
 //! `$(echo reboot)`, `env -$opts`, `sh -c "$cmd"`), whose text is not known
@@ -34,6 +38,8 @@
 //! `su -c` and code a shell reads from a here-document.
 
 mod env_split;
+#[path = "../fork_bomb.rs"]
+mod fork_bomb;
 mod wrappers;
 
 use super::lexer::{complete_tokens, Frame, Op, Token, Word};
@@ -64,6 +70,33 @@ fn render<'a>(text: &'a str, word: &'a Word, command: bool) -> &'a str {
         (true, false) if word.value.starts_with('-') => &word.value,
         _ => &text[word.start..word.end],
     }
+}
+
+/// Check operands before rendering, while decoded words and Windows paths
+/// are both available and data arguments cannot become command names.
+fn formats_disk(name: &CommandName, args: &[&Word]) -> bool {
+    if name.is(&["format-volume", "diskpart", "mkfs"])
+        || name.0.iter().any(|base| base.starts_with("mkfs."))
+    {
+        return true;
+    }
+    if name.is(&["nvme"]) {
+        // The subcommand identifies the operation even for a relative path or alias.
+        return args
+            .first()
+            .is_some_and(|arg| arg.value.eq_ignore_ascii_case("format"));
+    }
+    if !name.is(&["format", "format.com"]) {
+        return false;
+    }
+    args.iter().any(|arg| {
+        let value = &arg.value;
+        matches!(value.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':'])
+            || value
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("/dev/"))
+            || crate::approval::is_volume_name(value)
+    })
 }
 
 /// One simple command being read in a frame.
@@ -172,7 +205,7 @@ fn starts_keyword(words: &[&Word], keyword: &str) -> bool {
 }
 
 /// What `command_lines` read: each simple command, one line each, and the
-/// reason a person must decide when the lines may not show every command.
+/// reason a person must decide based on syntax or decoded operands.
 #[derive(Debug, Default)]
 pub(in crate::approval) struct Lines {
     pub lines: Vec<String>,
@@ -180,7 +213,7 @@ pub(in crate::approval) struct Lines {
 }
 
 /// Each simple command `command` runs, one line each, or the reason it
-/// cannot be read.
+/// cannot be read or must be refused.
 pub(in crate::approval) fn command_lines(command: &str) -> Result<Lines, &'static str> {
     let mut out = Lines::default();
     read(command, 0, false, &mut out)?;
@@ -189,6 +222,9 @@ pub(in crate::approval) fn command_lines(command: &str) -> Result<Lines, &'stati
 
 fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'static str> {
     let tokens = complete_tokens(text, fish).ok_or(UNREADABLE)?;
+    if fork_bomb::detected(text, &tokens) {
+        return Err("fork bomb");
+    }
     let mut reader = Reader {
         text,
         tokens: &tokens,
@@ -200,7 +236,7 @@ fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'s
     let mut outer = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         match token {
-            Token::Word(word) => reader.handle_word(word, &mut current),
+            Token::Word(word) => reader.handle_word(word, &mut current)?,
             Token::Op { op, at } => reader.handle_op(index, *op, *at, &mut current)?,
             Token::Open { frame, arith, at } => {
                 let open = FrameOpen {
@@ -250,9 +286,24 @@ impl Reader<'_> {
         read(code, self.depth + 1, fish, self.out)
     }
 
-    fn handle_word<'t>(&mut self, word: &'t Word, current: &mut Simple<'t>) {
+    fn handle_word<'t>(
+        &mut self,
+        word: &'t Word,
+        current: &mut Simple<'t>,
+    ) -> Result<(), &'static str> {
         match current.redirect.take() {
             Some(true) if word.value.contains(['/', '.']) => {
+                // Keep the previous protection for colon-ended redirects to
+                // unrecognised devices, but allow the standard output sinks.
+                if current.words.last().is_some_and(|w| w.value.ends_with(':'))
+                    && word.value.starts_with("/dev/")
+                    && !matches!(
+                        word.value.as_str(),
+                        "/dev/null" | "/dev/stdout" | "/dev/stderr"
+                    )
+                {
+                    return Err("shell redirection to a device");
+                }
                 self.out.lines.push(format!(">{}", word.value));
             }
             Some(_) => {}
@@ -268,6 +319,7 @@ impl Reader<'_> {
                 current.words.push(word);
             }
         }
+        Ok(())
     }
 
     fn handle_op(
@@ -392,6 +444,9 @@ impl Reader<'_> {
         }
         let word = words[at];
         let name = CommandName::new(&self.text[word.start..word.end], &word.value);
+        if formats_disk(&name, &words[at + 1..]) {
+            self.out.ask.get_or_insert("disk formatting");
+        }
         if name.is(&["eval"]) {
             return self.scan_eval(&words[at + 1..]);
         }

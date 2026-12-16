@@ -1,70 +1,108 @@
-#[test]
-fn strip_quoted_handles_escapes_substitutions_comments_and_nested_parens() {
-    // Double-quoted escaped quotes and plain variable vs command substitution.
-    assert_eq!(strip_quoted("echo \"a\\\"b\" ok"), "echo    ok");
-    assert_eq!(strip_quoted("echo \"$x\""), "echo   ");
-    assert_eq!(strip_quoted("echo \"$(rm -rf /)\""), "echo  ;rm -rf /; ");
-    // Nested parentheses inside $(...) must balance cleanly.
-    assert_eq!(
-        strip_quoted("echo \"$( (foo) bar)\""),
-        "echo  ; (foo) bar; "
-    );
-    // Double-quoted backtick substitution with # comment terminated by closing backtick.
-    assert_eq!(strip_quoted("echo \"`# c` ok\""), "echo  ;; ");
-    assert_eq!(strip_quoted("echo \"`a` b\""), "echo  ;a; ");
-    assert_eq!(strip_quoted("echo \"`# c\nrm`\""), "echo  ;\nrm; ");
-    // Unquoted # comment at word start vs mid-word, plus newline termination.
-    assert_eq!(strip_quoted("echo a#b # trailing\nnext"), "echo a#b \nnext");
-    assert_eq!(strip_quoted("echo ok;# c\nnext"), "echo ok;\nnext");
-    // Top-level parentheses must not trigger early return (kills paren_depth > 0 -> true).
-    assert_eq!(strip_quoted("(foo) bar"), "(foo) bar");
-    // Unquoted backslash escape and single quotes (escaped quote stays literal, kills '\\' arm).
-    assert_eq!(strip_quoted("echo \\a 'b c' d"), "echo \\a   d");
-    assert_eq!(strip_quoted("echo \\'rm -rf /\\'"), "echo \\'rm -rf /\\'");
-    // Backtick inside a top-level # comment must not terminate strip_quoted early (kills == -> !=).
-    assert_eq!(strip_quoted("echo # `x`\nrm -rf /"), "echo \nrm -rf /");
+fn is_fork_bomb(command: &str) -> bool {
+    hardline_reason(command, false) == Some("fork bomb")
 }
 
 #[test]
-fn disk_format_target_and_words_enforce_exact_boundaries() {
-    assert!(is_disk_format_target("C:"));
-    assert!(is_disk_format_target("\"d:\""));
-    assert!(is_disk_format_target("/dev/sda"));
-    assert!(is_disk_format_target("/DEV/nvme0n1"));
-    assert!(!is_disk_format_target("1:"));
-    assert!(!is_disk_format_target("CC"));
-    assert!(!is_disk_format_target("C:\\"));
-    assert!(!is_disk_format_target("/etc/hosts"));
-
-    assert!(!is_disk_format_words(&[]));
-    assert!(is_disk_format_words(&["format-volume"]));
-    assert!(is_disk_format_words(&["format", "C:"]));
-    assert!(!is_disk_format_words(&["format", "plain.txt"]));
-    assert!(is_disk_format_words(&["nvme", "format", "/dev/nvme0n1"]));
-    assert!(!is_disk_format_words(&["nvme", "list", "/dev/nvme0n1"]));
-    assert!(is_disk_format_words(&["cmd", "/c", "format", "C:"]));
-    assert!(is_disk_format_words(&["cmd.exe", "/k", "format", "C:"]));
-    assert!(!is_disk_format_words(&["cmd", "/x", "format", "C:"]));
-    assert!(!is_disk_format_words(&["cmd", "/c", "echo", "C:"]));
+fn disk_format_targets_are_checked_as_words() {
+    for inert in [
+        "format 1:",
+        "format CC",
+        "format plain.txt",
+        "format /etc/hosts",
+        "nvme list /dev/example",
+        "cmd /c echo C:",
+        "echo format D:",
+        "echo a#b # format D:\nnext",
+        "echo ok;# format D:\nnext",
+        "echo a\\\rb",
+        "echo \"$( (foo) bar)\"",
+        "echo \"`# c` ok\"",
+    ] {
+        assert_eq!(
+            check_approval(inert),
+            ApprovalDecision::Approved,
+            "{inert:?}"
+        );
+    }
+    // The Windows parser may independently ask about ambiguous quoting.
+    for text in [
+        r#"echo "note \" format D:""#,
+        r"echo \; format D:",
+        "echo \"a\\\"b\\\\c\" \"two words\" 'd e'",
+        r"format 'C:\'",
+        "cmd /x format C:",
+    ] {
+        let read = pipe_shell::command_lines::command_lines(text).unwrap();
+        assert_eq!(read.ask, None, "{text:?}");
+    }
+    for command in [
+        r"format C:\",
+        "format /DEV/example",
+        "cmd.exe /k format C:",
+        "format /dev/example",
+        "format.com /dev/example",
+        "for\\\nmat C:",
+        "  mkfs test.img",
+        "echo ok\n  mkfs.ext4 test.img",
+        "format /d\\ev/example",
+        "nvme format ./fixture",
+        "echo \"$(format 'C:')\"",
+        "env format D\\:",
+        "format-volume",
+        r"format \\?\Volume{fixture}\",
+        "pwsh -Command 'Format-Volume'",
+        "powershell.exe -c \"Format-Volume\"",
+    ] {
+        assert_eq!(
+            check_approval(command),
+            ApprovalDecision::RequiresConfirmation,
+            "{command:?}"
+        );
+        assert!(detect_dangerous_command(command).is_some(), "{command:?}");
+    }
 }
 
 #[test]
-fn split_shell_commands_preserves_quotes_escapes_and_separators() {
-    let cmds = split_shell_commands(
-        "echo \"a\\\"b\\\\c\" \"two words\" 'd e'; next & third | fourth\n(fifth) && C:\\Windows\\System32\\format.com a\\ b; for\\\nmat C:",
-    );
-    assert_eq!(
-        cmds,
-        vec![
-            vec!["echo", "a\"b\\c", "two words", "d e"],
-            vec!["next"],
-            vec!["third"],
-            vec!["fourth"],
-            vec!["fifth"],
-            vec!["C:\\Windows\\System32\\format.com", "a b"],
-            vec!["format", "C:"],
-        ]
-    );
+fn structural_checks_distinguish_data_from_commands() {
+    // Definitions only. Never run these strings in a shell.
+    let definition = ":(){ :|:& }";
+    for text in [
+        definition.replace('|', "|\n"),
+        format!("if true; then {definition}; fi"),
+        definition.replace("{ ", "{ { true; }; "),
+        format!("eval '{definition}'"),
+    ] {
+        assert!(is_fork_bomb(&text), "{text:?}");
+        assert_eq!(check_approval(&text), ApprovalDecision::Denied);
+    }
+    let data = format!("cat <<'DATA'\n{definition}\nDATA\n");
+    assert!(!is_fork_bomb(&data));
+    assert_eq!(check_approval(&data), ApprovalDecision::Approved);
+    assert!(!is_fork_bomb("echo then :(){ :|:& }"));
+    assert!(!is_fork_bomb(":(){ { true; }; }; :|:"));
+}
+
+#[test]
+fn unreadable_nesting_is_denied_before_confirmation() {
+    let text = format!("echo {}word{}", "\"$(".repeat(70), ")\"".repeat(70));
+    assert_eq!(check_approval(&text), ApprovalDecision::Denied);
+    assert!(hardline_reason(&text, false).is_some_and(|reason| reason.contains("nested")));
+}
+
+#[test]
+fn colon_redirects_allow_output_sinks_only() {
+    for sink in ["/dev/null", "/dev/stdout", "/dev/stderr"] {
+        assert_eq!(
+            check_approval(&format!("echo note: > {sink}")),
+            ApprovalDecision::Approved
+        );
+    }
+    for target in ["/dev/mapper/fixture", "/dev/unknown-fixture"] {
+        assert_eq!(
+            check_approval(&format!(": > '{target}'")),
+            ApprovalDecision::Denied
+        );
+    }
 }
 
 #[test]
