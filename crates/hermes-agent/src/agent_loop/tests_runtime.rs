@@ -421,13 +421,85 @@ fn test_iters_since_skill_resets_then_reincrements_on_followup_iteration() {
 
 #[tokio::test]
 async fn unadvertised_tool_call_blocks_its_entire_batch() {
+    check_invalid_batch(
+        "web_search",
+        &["terminal"],
+        "Tool 'web_search' is not enabled in this session. Available tools: terminal",
+    )
+    .await;
+}
+
+#[test]
+fn name_repair_requires_a_unique_match_at_the_best_rank() {
+    let mut registry = ToolRegistry::new();
+    for name in ["read", "read_file", "Save", "SAVE", "  "] {
+        registry.register(
+            name,
+            ToolSchema::new(name, "Fixture", JsonSchema::new("object")),
+            Arc::new(|_| panic!("resolving a name must not run the tool")),
+        );
+    }
+    let mut config = AgentConfig::default();
+    let _home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(DummyProvider));
+    for invalid in ["", " ", "rea", "save", "please_read_file", "unknown  tool"] {
+        assert_repaired_to(&agent, invalid, invalid, false);
+    }
+    assert_repaired_to(&agent, "Save", "Save", false);
+    assert_repaired_to(&agent, "READ", "read", true);
+    assert_repaired_to(&agent, "file", "read_file", true);
+}
+
+#[test]
+fn streamed_tool_fragments_are_distinct_from_empty_index_gaps() {
+    for (id, name, arguments, present) in [
+        ("", "", "", false),
+        ("", "", " \n", false),
+        ("id", "", "", true),
+        ("", "tool", "", true),
+        ("", "", "{}", true),
+    ] {
+        let call = ToolCall {
+            id: id.into(),
+            function: hermes_core::FunctionCall {
+                name: name.into(),
+                arguments: arguments.into(),
+            },
+            extra_content: None,
+        };
+        assert_eq!(AgentLoop::has_stream_tool_data(&call), present, "{call:?}");
+    }
+}
+
+#[tokio::test]
+async fn blank_tool_names_keep_the_whole_batch_idle() {
+    for request in ["", " ", "\t", "\u{a0}"] {
+        let reason = format!(
+            "Tool '{request}' does not exist. Available tools: file_search, terminal, web_search"
+        );
+        check_invalid_batch(request, &["terminal", "web_search", "file_search"], &reason).await;
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_tool_call_blocks_its_entire_batch() {
+    check_invalid_batch(
+        "search",
+        &["terminal", "web_search", "file_search"],
+        "Tool 'search' does not exist. Available tools: file_search, terminal, web_search",
+    )
+    .await;
+}
+
+async fn check_invalid_batch(invalid: &'static str, offered: &[&str], expected: &str) {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     // The valid call comes first so the fixture catches execution before batch validation.
-    const CALLS: [(&str, &str); 2] = [("tc_visible", "terminal"), ("tc_hidden", "web_search")];
+    let batch = [("tc_visible", "terminal"), ("tc_hidden", invalid)];
 
     struct HiddenToolProvider {
         calls: AtomicU32,
+        batch: [(&'static str, &'static str); 2],
     }
 
     #[async_trait::async_trait]
@@ -445,7 +517,7 @@ async fn unadvertised_tool_call_blocks_its_entire_batch() {
             let message = if n == 0 {
                 Message::assistant_with_tool_calls(
                     None,
-                    CALLS
+                    self.batch
                         .iter()
                         .map(|(id, name)| ToolCall {
                             id: id.to_string(),
@@ -478,12 +550,16 @@ async fn unadvertised_tool_call_blocks_its_entire_batch() {
             _extra_body: Option<&serde_json::Value>,
         ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                let chunks = (0..).zip(CALLS).flat_map(|(index, (id, name))| {
-                    [
-                        Ok(stream_chunk_tool_name(index, id, name)),
-                        Ok(stream_chunk_tool_args(index, "{}")),
-                    ]
-                });
+                // Leave a gap at index 1. It must never produce a third result.
+                let chunks = [0, 2]
+                    .into_iter()
+                    .zip(self.batch)
+                    .flat_map(|(index, (id, name))| {
+                        [
+                            Ok(stream_chunk_tool_name(index, id, name)),
+                            Ok(stream_chunk_tool_args(index, "{}")),
+                        ]
+                    });
                 futures::stream::iter(chunks.chain([Ok(stream_chunk_finish("tool_calls"))])).boxed()
             } else {
                 futures::stream::iter([
@@ -495,20 +571,14 @@ async fn unadvertised_tool_call_blocks_its_entire_batch() {
         }
     }
 
-    let terminal_schema = ToolSchema::new("terminal", "Terminal tool", JsonSchema::new("object"));
     let executions = Arc::new(AtomicU32::new(0));
     let mut registry = ToolRegistry::new();
-    for (name, schema) in [
-        ("terminal", terminal_schema.clone()),
-        (
-            "web_search",
-            ToolSchema::new("web_search", "Web search", JsonSchema::new("object")),
-        ),
-    ] {
+    let names = ["terminal", "web_search", "file_search"];
+    for name in names {
         let executions = executions.clone();
         registry.register(
             name,
-            schema,
+            ToolSchema::new(name, "Fixture tool", JsonSchema::new("object")),
             Arc::new(move |_args| {
                 executions.fetch_add(1, Ordering::SeqCst);
                 Ok("tool ran".to_string())
@@ -528,10 +598,16 @@ async fn unadvertised_tool_call_blocks_its_entire_batch() {
     for streaming in [false, true] {
         let provider = Arc::new(HiddenToolProvider {
             calls: AtomicU32::new(0),
+            batch,
         });
         let agent = AgentLoop::new(config.clone(), registry.clone(), provider);
         let input = vec![Message::user("hello")];
-        let schemas = Some(vec![terminal_schema.clone()]);
+        let schemas = Some(
+            offered
+                .iter()
+                .map(|name| registry.get(name).expect("fixture").schema.clone())
+                .collect(),
+        );
         let result = if streaming {
             agent
                 .run_stream(input, schemas, Some(Box::new(|_| {})))
@@ -560,23 +636,20 @@ async fn unadvertised_tool_call_blocks_its_entire_batch() {
                         Some("tc_visible"),
                         Some("Skipped: another tool call in this turn used an invalid name. Please retry this tool call."),
                     ),
-                    (
-                        Some("tc_hidden"),
-                        Some("Tool 'web_search' is not enabled in this session. Available tools: terminal"),
-                    ),
+                    (Some("tc_hidden"), Some(expected)),
                 ],
                 "streaming={streaming}",
             );
     }
 
-    for (_, name) in CALLS {
+    for name in names {
         let tool = registry.get(name).expect("registered fixture tool");
         assert_eq!(
             (tool.handler)(serde_json::json!({})).expect("fixture tool succeeds"),
             "tool ran"
         );
     }
-    assert_eq!(executions.load(Ordering::SeqCst), 2);
+    assert_eq!(executions.load(Ordering::SeqCst), names.len() as u32);
 }
 
 #[test]

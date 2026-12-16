@@ -54,6 +54,30 @@ impl ToolRegistry {
         self.tools.get(name)
     }
 
+    /// Prefer a full case-insensitive match. Never let map order break a tie.
+    fn unambiguous_name(&self, requested: &str) -> Option<&str> {
+        if requested.trim().is_empty() {
+            return None;
+        }
+        let target = requested.to_lowercase();
+        let mut full = None;
+        let mut partial = None;
+        let mut ambiguous = false;
+        for name in self.tools.keys() {
+            let lower = name.to_lowercase();
+            if lower == target {
+                if full.replace(name.as_str()).is_some() {
+                    return None;
+                }
+            } else if !lower.trim().is_empty()
+                && (lower.contains(&target) || target.contains(&lower))
+            {
+                ambiguous |= partial.replace(name.as_str()).is_some();
+            }
+        }
+        full.or(partial.filter(|_| !ambiguous))
+    }
+
     /// Return all registered tool schemas.
     pub fn schemas(&self) -> Vec<ToolSchema> {
         self.tools.values().map(|e| e.schema.clone()).collect()

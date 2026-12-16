@@ -114,28 +114,12 @@ impl AgentLoop {
             tc.function.name = canonical.to_string();
             return true;
         }
-        let names = self.tool_registry.names();
-        let target = tc.function.name.to_lowercase();
-
-        if let Some(name) = names.iter().find(|n| n.to_lowercase() == target) {
-            tracing::info!("Repaired tool call: '{}' → '{}'", tc.function.name, name);
-            tc.function.name = name.clone();
-            return true;
-        }
-
-        if let Some(name) = names
-            .iter()
-            .find(|n| n.to_lowercase().contains(&target) || target.contains(&n.to_lowercase()))
-        {
-            tracing::info!(
-                "Repaired tool call (fuzzy): '{}' → '{}'",
-                tc.function.name,
-                name
-            );
-            tc.function.name = name.clone();
-            return true;
-        }
-        false
+        let Some(name) = self.tool_registry.unambiguous_name(&tc.function.name) else {
+            return false;
+        };
+        tracing::info!("Repaired tool call: '{}' → '{}'", tc.function.name, name);
+        tc.function.name = name.to_owned();
+        true
     }
 
     /// Inject current session id into `session_search` calls when absent.

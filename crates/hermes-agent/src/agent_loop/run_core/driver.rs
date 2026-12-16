@@ -259,20 +259,20 @@ impl AgentLoop {
         state: &mut RunLoopState,
         parsed_tool_calls: Vec<ToolCall>,
         assistant_idx: usize,
-        strip_unnamed: bool,
+        streaming: bool,
     ) -> Vec<ToolCall> {
-        if !strip_unnamed {
+        // Treat wholly nameless streamed markup as text. Keep a mixed batch
+        // intact so one malformed call prevents its siblings from running.
+        if !streaming
+            || parsed_tool_calls
+                .iter()
+                .any(|tc| !tc.function.name.is_empty())
+        {
             return parsed_tool_calls;
         }
-        let calls: Vec<ToolCall> = parsed_tool_calls
-            .into_iter()
-            .filter(|tc| !tc.function.name.is_empty())
-            .collect();
-        if calls.is_empty() {
-            if let Some(stored) = state.ctx.get_messages_mut().get_mut(assistant_idx) {
-                stored.tool_calls = None;
-            }
+        if let Some(stored) = state.ctx.get_messages_mut().get_mut(assistant_idx) {
+            stored.tool_calls = None;
         }
-        calls
+        Vec::new()
     }
 }

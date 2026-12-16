@@ -973,6 +973,12 @@ impl AgentLoop {
         }
     }
 
+    fn has_stream_tool_data(tc: &ToolCall) -> bool {
+        !tc.id.is_empty()
+            || !tc.function.name.is_empty()
+            || !tc.function.arguments.trim().is_empty()
+    }
+
     fn assemble_stream_assistant_message(
         content: &str,
         reasoning_content: &str,
@@ -1137,11 +1143,8 @@ impl AgentLoop {
                                 continue 'stream_attempt;
                             }
                         }
-                        let partial_tool_in_flight = tool_calls.iter().any(|tc| {
-                            !tc.id.is_empty()
-                                || !tc.function.name.is_empty()
-                                || !tc.function.arguments.trim().is_empty()
-                        });
+                        let partial_tool_in_flight =
+                            tool_calls.iter().any(Self::has_stream_tool_data);
                         let should_retry_for_partial_tool = deltas_were_sent
                             && partial_tool_in_flight
                             && is_transient_stream_error(&err)
@@ -1313,6 +1316,9 @@ impl AgentLoop {
                 });
             }
 
+            // Drop sparse index gaps before argument repair fills them with {}.
+            // A call with an ID or arguments still needs batch validation.
+            tool_calls.retain(Self::has_stream_tool_data);
             for tc in &mut tool_calls {
                 let (normalized, _) = repair_tool_call_arguments(&tc.function.arguments);
                 tc.function.arguments = normalized;
