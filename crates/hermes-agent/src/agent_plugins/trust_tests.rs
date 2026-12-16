@@ -53,6 +53,18 @@ fn a_grant_holds_only_at_its_commit() {
 }
 
 #[test]
+fn an_edit_cannot_overwrite_a_concurrent_revocation() {
+    let home = TempDir::new().unwrap();
+    let guard = lock_state(home.path()).unwrap();
+    assert!(grant(home.path(), "demo", "srv", COMMIT_A).is_err());
+    assert!(revoke(home.path(), "demo", "srv").is_err());
+    drop(guard);
+    let lock = home.path().join("plugin-state.lock");
+    std::fs::hard_link(&lock, home.path().join("alias")).unwrap();
+    assert!(lock_state(home.path()).is_err());
+}
+
+#[test]
 fn the_file_is_versioned_json() {
     let home = TempDir::new().unwrap();
     grant(home.path(), "demo", "srv", COMMIT_A).unwrap();

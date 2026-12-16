@@ -421,7 +421,14 @@ fn stdio_command_must_be_one_bare_token() {
         "command must contain one executable token"
     );
     let bare = "command must be a bare executable or begin with ./";
-    for command in ["bin/node", "C:\\node.exe", "/usr/bin/node", ".", ".."] {
+    for command in [
+        "bin/node",
+        "C:\\node.exe",
+        "C:node.exe",
+        "/usr/bin/node",
+        ".",
+        "..",
+    ] {
         assert_eq!(note(stdio(command)), bare, "{command}");
     }
 }

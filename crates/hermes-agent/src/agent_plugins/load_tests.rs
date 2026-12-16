@@ -72,6 +72,26 @@ fn trusted(home: &Path, root: &Path, servers: &[&str]) {
 }
 
 #[test]
+fn a_grant_cannot_select_a_second_server_with_the_same_trimmed_name() {
+    let home = TempDir::new().unwrap();
+    let root = install(
+        home.path(),
+        "demo",
+        Some(json!({
+            "srv": node(),
+            " srv ": {"type": "stdio", "command": "other"}
+        })),
+    );
+    trusted(home.path(), &root, &["srv"]);
+    let (servers, warnings) = enabled(home.path(), &[], false);
+    assert!(servers.is_empty());
+    assert_eq!(
+        warnings,
+        ["Plugin package 'demo' not loaded: duplicate MCP server name after trimming whitespace"]
+    );
+}
+
+#[test]
 fn nothing_installed_loads_nothing() {
     let home = TempDir::new().unwrap();
     assert_eq!(

@@ -131,10 +131,17 @@ fn listings() -> Vec<Listing> {
     )];
     if hermes_config::env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS") {
         if let Ok(cwd) = std::env::current_dir() {
-            roots.push((
-                cwd.join(".hermes").join("plugins"),
-                PluginSurfaceSource::Project,
-            ));
+            let project = cwd.join(".hermes").join("plugins");
+            // The project may be the active home. Two rows for one marker
+            // let the second provider row undo the user's selection.
+            let user = &roots[0].0;
+            let same = project == *user
+                || hermes_config::file_identity(user)
+                    .zip(hermes_config::file_identity(&project))
+                    .is_some_and(|(a, b)| a.same_file(&b));
+            if !same {
+                roots.push((project, PluginSurfaceSource::Project));
+            }
         }
     }
     roots
@@ -334,6 +341,56 @@ fn parse_selection_indices(raw: &str, max: usize) -> Vec<usize> {
     out
 }
 
+fn plugin_snapshot(
+    rows: &[PluginSurfaceEntry],
+) -> Result<Vec<hermes_config::FileIdentity>, AgentError> {
+    rows.iter()
+        .map(|row| {
+            let stale =
+                || AgentError::Config("Plugin selection changed. Reopen the plugin list.".into());
+            let path = row.path.as_deref().ok_or_else(stale)?;
+            if !hermes_agent::plugin_provenance::plain_dir(path)
+                || row.enabled == hermes_agent::plugin_provenance::present(&path.join(".disabled"))
+            {
+                return Err(stale());
+            }
+            hermes_config::file_identity(path).ok_or_else(stale)
+        })
+        .collect()
+}
+
+fn apply_plugin_selection(
+    home: &Path,
+    rows: &mut [PluginSurfaceEntry],
+    snapshot: &[hermes_config::FileIdentity],
+    targets: Vec<bool>,
+) -> Result<(), AgentError> {
+    let changed = rows
+        .iter()
+        .map(|row| row.enabled)
+        .ne(targets.iter().copied());
+    let _lock = changed
+        .then(|| package_trust_store::lock_state(home))
+        .transpose()
+        .map_err(AgentError::Io)?;
+    if plugin_snapshot(rows)? != snapshot {
+        return Err(AgentError::Config(
+            "Plugin folder changed. Reopen the plugin list.".into(),
+        ));
+    }
+    for (row, target) in rows.iter_mut().zip(targets) {
+        if row.enabled != target {
+            let path = row.path.as_deref().expect("snapshot checked the path");
+            set_plugin_enabled(path, target)?;
+            row.enabled = target;
+            if target {
+                print_enabled_package(&path.join(".disabled"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
     let mut rows: Vec<PluginSurfaceEntry> = discover_plugin_surface(false)
         .into_iter()
@@ -351,6 +408,8 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
             .cmp(&b.name.to_ascii_lowercase())
     });
 
+    let snapshot = plugin_snapshot(&rows)?;
+    let mut targets: Vec<_> = rows.iter().map(|row| row.enabled).collect();
     println!("Plugin toggle UI (interactive)");
     println!("------------------------------");
     println!("Source roots:");
@@ -414,13 +473,7 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
         .map_err(|e| AgentError::Io(format!("Failed to read selection: {}", e)))?;
     let toggle_indices = parse_selection_indices(&toggle_buf, rows.len());
     for idx in toggle_indices {
-        let path = rows[idx]
-            .path
-            .as_deref()
-            .expect("filtered to rows with path");
-        let target = !rows[idx].enabled;
-        set_plugin_enabled(path, target)?;
-        rows[idx].enabled = target;
+        targets[idx] = !targets[idx];
     }
 
     if !provider_indices.is_empty() {
@@ -434,13 +487,7 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
         if let Some(selected_idx) = selected.first().copied() {
             if provider_indices.contains(&selected_idx) {
                 for idx in provider_indices {
-                    let path = rows[idx]
-                        .path
-                        .as_deref()
-                        .expect("filtered to rows with path");
-                    let should_enable = idx == selected_idx;
-                    set_plugin_enabled(path, should_enable)?;
-                    rows[idx].enabled = should_enable;
+                    targets[idx] = idx == selected_idx;
                 }
             } else {
                 println!(
@@ -451,6 +498,7 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
         }
     }
 
+    apply_plugin_selection(&hermes_config::hermes_home(), &mut rows, &snapshot, targets)?;
     println!("\nUpdated plugin state:");
     println!("{}", render_plugin_surface_table(&rows));
     Ok(())

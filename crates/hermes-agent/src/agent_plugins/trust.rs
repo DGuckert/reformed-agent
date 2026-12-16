@@ -62,8 +62,42 @@ pub fn is_granted(grants: &[Grant], plugin: &str, server: &str, commit: Option<&
     })
 }
 
+/// Serialise state edits without waiting across a prompt. Check the open
+/// lock still names the same plain file before reading state.
+pub fn lock_state(home: &Path) -> Result<std::fs::File, String> {
+    let path = home.join("plugin-state.lock");
+    let fail = |e: std::io::Error| {
+        format!(
+            "cannot write {}: cannot lock plugin state: {e}",
+            trust_path(home).display()
+        )
+    };
+    let file = match std::fs::File::create_new(&path) {
+        Ok(file) => file,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AlreadyExists
+                && crate::plugin_provenance::plain_file(&path) =>
+        {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .map_err(fail)?
+        }
+        Err(e) => return Err(fail(e)),
+    };
+    file.try_lock().map_err(|e| fail(e.into()))?;
+    let id = hermes_config::file_identity_from_file(&file);
+    if !crate::plugin_provenance::plain_file(&path)
+        || !id.is_some_and(|id| id.links == 1 && Some(id) == hermes_config::file_identity(&path))
+    {
+        return Err("plugin state lock changed or is linked".into());
+    }
+    Ok(file)
+}
+
 /// Trust `server` of `plugin` at `commit`, in place of any earlier grant for it.
 pub fn grant(hermes_home: &Path, plugin: &str, server: &str, commit: &str) -> Result<(), String> {
+    let _lock = lock_state(hermes_home)?;
     let mut grants = load_grants(hermes_home)?;
     grants.retain(|g| !(g.plugin == plugin && g.server == server));
     grants.push(Grant {
@@ -77,6 +111,7 @@ pub fn grant(hermes_home: &Path, plugin: &str, server: &str, commit: &str) -> Re
 
 /// Drop the grant for `server` of `plugin`; whether there was one.
 pub fn revoke(hermes_home: &Path, plugin: &str, server: &str) -> Result<bool, String> {
+    let _lock = lock_state(hermes_home)?;
     let mut grants = load_grants(hermes_home)?;
     let before = grants.len();
     grants.retain(|g| !(g.plugin == plugin && g.server == server));

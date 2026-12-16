@@ -82,6 +82,8 @@ async fn handle_cli_plugins_with_registry(
                 .map(|folder| folder.join(".disabled"))
                 .filter(|marker| hermes_agent::plugin_provenance::present(marker));
             if let Some(marker) = marker {
+                let _lock = package_trust_store::lock_state(&hermes_config::hermes_home())
+                    .map_err(hermes_core::AgentError::Io)?;
                 tokio::fs::remove_file(&marker).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to enable plugin: {}", e))
                 })?;
@@ -106,6 +108,8 @@ async fn handle_cli_plugins_with_registry(
                 println!("Plugin '{}' not found.", shown(&plugin_name));
                 return Ok(());
             };
+            let _lock = package_trust_store::lock_state(&hermes_config::hermes_home())
+                .map_err(hermes_core::AgentError::Io)?;
             hermes_agent::plugin_provenance::disable(&plugin_dir).map_err(|e| {
                 hermes_core::AgentError::Io(format!("Failed to disable plugin: {}", e))
             })?;

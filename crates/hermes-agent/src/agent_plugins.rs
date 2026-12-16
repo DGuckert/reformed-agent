@@ -177,6 +177,12 @@ pub fn load(root: &Path, data_root: &Path) -> Result<Package, String> {
     let manifest = read_json(&root.join("plugin.json"), "plugin.json")?;
     let (name, version, description, hermes) = validate_manifest(manifest, &mut diagnostics)?;
     let raw_servers = read_mcp(&root, &mut diagnostics);
+    // Grants use the trimmed server name. Refuse ambiguity before any
+    // transport can be selected for review or started under that grant.
+    let mut names = BTreeSet::new();
+    if raw_servers.keys().any(|name| !names.insert(name.trim())) {
+        return Err("duplicate MCP server name after trimming whitespace".into());
+    }
     let mut policies = policy::server_policies(&hermes, &raw_servers, &mut diagnostics)?;
     let mut servers = Vec::new();
     for (server, entry) in &raw_servers {

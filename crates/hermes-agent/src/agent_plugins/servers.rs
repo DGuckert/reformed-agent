@@ -85,7 +85,7 @@ fn translate_stdio(
             .into_owned()
     } else if command.chars().any(char::is_whitespace) {
         return Err("command must contain one executable token".into());
-    } else if command.contains(['/', '\\']) || command == "." || command == ".." {
+    } else if command.contains(['/', '\\', ':']) || command == "." || command == ".." {
         return Err("command must be a bare executable or begin with ./".into());
     } else {
         command.to_string()

@@ -304,6 +304,45 @@ fn render_table_rows() {
 }
 
 #[test]
+fn an_interactive_selection_refuses_changed_markers_and_replaced_folders_before_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let make = |name: &str| {
+        let path = home.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        entry(
+            name,
+            "1",
+            "",
+            None,
+            PluginSurfaceSource::User,
+            Some(path),
+            true,
+        )
+    };
+    let mut rows = [make("first"), make("second")];
+    let snapshot = plugin_snapshot(&rows).unwrap();
+    let marker = home.path().join("second/.disabled");
+    std::fs::write(&marker, "concurrent change").unwrap();
+    assert!(apply_plugin_selection(home.path(), &mut rows, &snapshot, vec![false, true]).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "concurrent change"
+    );
+    assert!(!home.path().join("first/.disabled").exists());
+    std::fs::rename(home.path().join("second"), home.path().join("old")).unwrap();
+    std::fs::create_dir(home.path().join("second")).unwrap();
+    assert!(apply_plugin_selection(home.path(), &mut rows, &snapshot, vec![false, false]).is_err());
+    assert!(!home.path().join("first/.disabled").exists());
+    assert!(!marker.exists());
+    let current = plugin_snapshot(&rows).unwrap();
+    apply_plugin_selection(home.path(), &mut rows, &current, vec![false, true]).unwrap();
+    assert!(home.path().join("first/.disabled").exists());
+    apply_plugin_selection(home.path(), &mut rows, &current, vec![true, false]).unwrap();
+    assert!(!home.path().join("first/.disabled").exists());
+    assert!(marker.exists());
+}
+
+#[test]
 fn set_plugin_enabled_toggles_marker() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join(".disabled");
@@ -587,6 +626,7 @@ fn scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_tog
     run_worker("toggle-no-provider", "1\n");
     run_worker("toggle-skip-provider", "1\n\n");
     run_worker("toggle-select-provider", "\n2\n");
+    run_worker("toggle-override-provider", "1 2\n2\n");
 }
 
 #[test]
@@ -624,7 +664,16 @@ fn isolated_plugins_toggle_worker() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("plugin.yaml"), yaml).unwrap();
     }
+    if case == "toggle-select-provider" {
+        std::fs::write(plugins_dir.join("beta/.disabled"), "").unwrap();
+    }
+    assert_eq!(discover_plugin_surface(false).len(), entries.len());
     run_plugins_interactive_toggle().unwrap();
+    assert_eq!(
+        plugins_dir.join("alpha/.disabled").exists(),
+        case != "toggle-select-provider"
+    );
+    assert!(!plugins_dir.join("beta/.disabled").exists());
 }
 
 /// Real Git, not the mock: a ref is checked out as the commit that was fetched,

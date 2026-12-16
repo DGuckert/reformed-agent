@@ -68,34 +68,42 @@ fn a_working_folder_linked_out_of_the_data_folder_skips_the_server() {
         Some(json!({
             "srv": with_cwd("${PLUGIN_DATA}/out"),
             "nested": with_cwd("${PLUGIN_DATA}/out/new"),
-            "rootlink": with_cwd("${PLUGIN_ROOT}/out"),
         })),
     );
-    trusted(home.path(), &root, &["srv", "nested", "rootlink"]);
+    trusted(home.path(), &root, &["srv", "nested"]);
     let data = data_dir(home.path(), "demo");
     fs::create_dir_all(&data).unwrap();
     std::os::unix::fs::symlink(outside.path(), data.join("out")).unwrap();
-    std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+
     let (servers, warnings) = enabled(home.path(), &[], false);
     assert!(servers.is_empty());
     assert!(!outside.path().join("new").exists());
-    assert_eq!(
-        warnings,
-        vec![
-            format!(
-                "MCP server 'nested' of plugin package 'demo' skipped: its working folder {} leads outside the plugin and its data folder",
-                data.join("out").join("new").display()
-            ),
-            format!(
-                "MCP server 'rootlink' of plugin package 'demo' skipped: its working folder {} leads outside the plugin and its data folder",
-                root.join("out").display()
-            ),
-            format!(
-                "MCP server 'srv' of plugin package 'demo' skipped: its working folder {} leads outside the plugin and its data folder",
-                data.join("out").display()
-            ),
-        ]
-    );
+    // O_DIRECTORY with O_NOFOLLOW reports ENOTDIR on Linux and can report
+    // ELOOP elsewhere. Both must refuse the server before creating anything.
+    assert_eq!(warnings.len(), 2);
+    for (warning, name, suffix) in [
+        (&warnings[0], "nested", "out/new"),
+        (&warnings[1], "srv", "out"),
+    ] {
+        let prefix = format!("MCP server '{name}' of plugin package 'demo' skipped: ");
+        let path = data.join(suffix);
+        let path = path.display();
+        assert!(warning == &format!("{prefix}its working folder {path} leads outside the plugin and its data folder")
+            || warning.starts_with(&format!("{prefix}cannot create its working folder {path}: ")), "{warning}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_the_package_is_refused_before_server_selection() {
+    let home = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let root = install(home.path(), "demo", Some(json!({"srv": node()})));
+    trusted(home.path(), &root, &["srv"]);
+    std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+    let (servers, warnings) = enabled(home.path(), &[], false);
+    assert!(servers.is_empty());
+    assert!(warnings[0].contains("the plugin folder cannot be read safely"));
 }
 
 #[cfg(unix)]
