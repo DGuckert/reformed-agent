@@ -175,7 +175,9 @@ async fn a_rejected_attempt_preserves_confirmed_spend_and_unblocks_the_next_requ
     drop(held);
     agent.run(vec![Message::user("one")], None).await.unwrap();
     assert!(agent
-        .metered_completion(async { Err(AgentError::AuthFailed("fixture rejection".into())) })
+        .metered_completion("anthropic", "claude-haiku", async {
+            Err(AgentError::AuthFailed("fixture rejection".into()))
+        })
         .await
         .is_err());
     assert!((store.session_spend_usd("fixture").unwrap() - 0.006).abs() < 1e-9);

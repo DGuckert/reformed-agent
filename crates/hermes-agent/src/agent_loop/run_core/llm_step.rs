@@ -237,7 +237,7 @@ impl AgentLoop {
         let cost = r
             .usage
             .as_ref()
-            .and_then(|u| estimate_usage_cost_usd(u, r.model.as_str(), &self.config))
+            .and_then(|u| u.estimated_cost)
             .unwrap_or(0.0);
         state.session_cost_usd += cost;
         if let Some(ref u) = r.usage {

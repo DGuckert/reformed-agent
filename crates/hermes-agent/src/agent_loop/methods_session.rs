@@ -225,21 +225,26 @@ impl AgentLoop {
     /// The reservation belongs to one dispatched attempt, including fallback requests.
     async fn metered_completion(
         &self,
+        provider: &str,
+        requested: &str,
         request: impl std::future::Future<Output = Result<LlmResponse, AgentError>>,
     ) -> Result<LlmResponse, AgentError> {
         self.begin_budget_request()?;
-        let response = match request.await {
+        let mut response = match request.await {
             Ok(response) => response,
             Err(error) => {
                 self.settle_rejected_budget(&error)?;
                 return Err(error);
             }
         };
-        let cost = response
-            .usage
-            .as_ref()
-            .and_then(|usage| estimate_usage_cost_usd(usage, &response.model, &self.config))
-            .unwrap_or(0.0);
+        let cost = price_attempt(
+            &mut response.usage,
+            &response.model,
+            &self.config,
+            provider,
+            requested,
+        )
+        .unwrap_or_default();
         self.charge_session_budget(cost)?;
         Ok(response)
     }

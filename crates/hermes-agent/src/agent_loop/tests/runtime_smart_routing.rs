@@ -533,6 +533,104 @@
     }
 
     #[tokio::test]
+    async fn switched_route_charges_the_serving_provider_for_a_bare_reply() {
+        use serde_json::json;
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let bare = "gpt-4.1-nano";
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_partial_json(json!({"model": bare})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": bare,
+                "choices": [{"message": {"role": "assistant", "content": "Routed reply"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 0, "total_tokens": 1_000_000}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut config = AgentConfig {
+            model: "google:gemini-2.5-pro".into(),
+            provider: None,
+            cost_guard_degrade_model: Some("openai:gpt-4.1-nano".into()),
+            session_id: Some("switch".into()),
+            max_cost_usd: Some(5.0),
+            skip_memory: true,
+            skip_context_files: true,
+            ..AgentConfig::default()
+        };
+        config.runtime_providers.insert(
+            "openai".into(),
+            RuntimeProviderConfig {
+                api_key: Some("fixture-only".into()),
+                request_timeout_seconds: Some(5.0),
+                ..RuntimeProviderConfig::default()
+            },
+        );
+        let home = isolate_route_learning_home(&mut config);
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        )
+        .with_session_budget_root(home.path().to_path_buf());
+        let _guard = agent.restore_session_budget().unwrap();
+        let mut route = agent.turn_route_cost_guard(agent.resolve_cost_degrade_model().unwrap());
+        route.base_url = Some(format!("{}/v1", server.uri()));
+        let mut ctx = ContextManager::new(100_000);
+        ctx.add_message(Message::user("hello"));
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            agent.call_llm_with_retry(&ctx, &[], Some(&route), None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.model, bare);
+        let store = crate::SessionPersistence::new(home.path());
+        assert_eq!(store.session_spend_usd("switch").unwrap(), 0.10);
+        let mut state = agent
+            .init_run_state(vec![Message::user("hello")], None, &RunMode::Blocking)
+            .await;
+        let mut span = otel_genai::start_llm_span(1, &route.model, "switch", false);
+        let mut usage = None;
+        agent.accumulate_attempt_usage(&mut state, &response, &mut span, &mut usage);
+        assert_eq!(state.session_cost_usd, 0.10);
+        assert_eq!(response.usage.as_ref().unwrap().estimated_cost, Some(0.10));
+
+        // Responses can report a different, still unqualified, serving model.
+        let completed = json!({"response": {
+            "status": "completed", "output": [], "model": "gpt-4.1",
+            "usage": {"input_tokens": 1_000_000, "output_tokens": 0}
+        }});
+        let events = format!(
+            "event: response.output_text.delta\ndata: {{\"delta\":\"done\"}}\n\nevent: response.completed\ndata: {completed}\n\n"
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .and(body_partial_json(json!({"model": bare})))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(events, "text/event-stream"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        route.api_mode = Some(ApiMode::CodexResponses);
+        let streamed = agent
+            .collect_stream_llm_response(&ctx, &[], Some(&route), &route.model, None, &|_| {})
+            .await
+            .unwrap();
+        let StreamCollectOutcome::Complete(reply) = streamed else {
+            panic!("expected a complete stream");
+        };
+        assert_eq!(reply.model, "gpt-4.1");
+        assert_eq!(reply.usage.as_ref().unwrap().estimated_cost, Some(2.0));
+        assert_eq!(store.session_spend_usd("switch").unwrap(), 2.10);
+        agent.accumulate_attempt_usage(&mut state, &reply, &mut span, &mut usage);
+        assert_eq!(state.session_cost_usd, 2.10);
+    }
+
+    #[tokio::test]
     async fn runtime_providers_send_the_selected_model_to_the_routed_endpoint() {
         use serde_json::json;
         use wiremock::matchers::{body_partial_json, header, method, path};

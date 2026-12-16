@@ -223,6 +223,30 @@ fn extract_marker_values(text: &str, marker: &str, limit: usize) -> Vec<String> 
 }
 
 fn estimate_usage_cost_usd(usage: &UsageStats, model: &str, config: &AgentConfig) -> Option<f64> {
+    estimate_request_cost_usd(usage, model, config, config.provider.as_deref(), &config.model)
+}
+
+// The reply can omit the provider or name a different model. Price it once
+// before the dispatched route is lost, including on a partial stream.
+fn price_attempt(
+    usage: &mut Option<UsageStats>,
+    model: &str,
+    config: &AgentConfig,
+    provider: &str,
+    requested: &str,
+) -> Option<f64> {
+    let usage = usage.as_mut()?;
+    usage.estimated_cost = estimate_request_cost_usd(usage, model, config, Some(provider), requested);
+    usage.estimated_cost
+}
+
+fn estimate_request_cost_usd(
+    usage: &UsageStats,
+    model: &str,
+    config: &AgentConfig,
+    provider: Option<&str>,
+    requested: &str,
+) -> Option<f64> {
     if let Some(v) = usage.estimated_cost {
         return Some(v.max(0.0));
     }
@@ -234,10 +258,12 @@ fn estimate_usage_cost_usd(usage: &UsageStats, model: &str, config: &AgentConfig
         None => {
             // Bare serving models inherit the requested vendor, including
             // provider:vendor/model routes. Keep a qualified reply intact.
-            let provider = config.provider.as_deref().or_else(|| {
-                config.model.rsplit([':', '/']).nth(1)
-                    .filter(|_| !model.contains([':', '/']))
-            });
+            let provider = if model.contains([':', '/']) {
+                None
+            } else {
+                let (prefix, vendor, _) = split_pricing_route(requested);
+                vendor.or(prefix).or(provider)
+            };
             listed_pricing(model, provider)
         }
     };
@@ -288,17 +314,19 @@ fn estimate_usage_cost_usd(usage: &UsageStats, model: &str, config: &AgentConfig
 
 use hermes_intelligence::usage_pricing::PricingEntry;
 
-/// The official price table's entry for `model`, looked up under the configured provider,
-/// then a `provider:` prefix, then a `vendor/` prefix (an OpenRouter route such as
-/// `openai/gpt-4o` is billed at its vendor's prices). None for a model the table does not
-/// list, or lists at no charge (a subscription route); its cached tokens are then charged at
-/// full input.
-fn listed_pricing(model: &str, provider: Option<&str>) -> Option<PricingEntry> {
+/// A colon after the vendor slash starts a model suffix.
+fn split_pricing_route(model: &str) -> (Option<&str>, Option<&str>, &str) {
     let (prefix, rest) = match model.split_once(':') {
-        Some((prefix, rest)) => (Some(prefix), rest),
-        None => (None, model),
+        Some((prefix, rest)) if !prefix.contains('/') => (Some(prefix), rest),
+        _ => (None, model),
     };
-    let vendor = rest.split_once('/').map(|(vendor, _)| vendor);
+    (prefix, rest.split_once('/').map(|(vendor, _)| vendor), rest)
+}
+
+/// Qualified replies carry their own route. Only bare replies inherit one.
+/// Unlisted and subscription routes retain the conservative fallback.
+fn listed_pricing(model: &str, provider: Option<&str>) -> Option<PricingEntry> {
+    let (prefix, vendor, rest) = split_pricing_route(model);
     [provider, prefix, vendor]
         .into_iter()
         .flatten()
@@ -345,6 +373,44 @@ mod non_anthropic_cache_pricing_tests {
             assert_eq!(cost("google:gemini-2.5-pro"), Some(1.25));
             assert_eq!(cost("custom:gpt-4.1-nano"), Some(2.5));
         }
+    }
+
+    #[test]
+    fn a_switched_request_keeps_its_vendor_and_any_quoted_cost() {
+        let config = AgentConfig {
+            provider: Some("openrouter".into()),
+            model: "openai/gpt-4.1-nano".into(),
+            ..AgentConfig::default()
+        };
+        let bare = "gpt-4.1-nano";
+        let mut usage = Some(UsageStats {
+            prompt_tokens: 1_000_000,
+            ..UsageStats::default()
+        });
+        assert_eq!(estimate_usage_cost_usd(usage.as_ref().unwrap(), bare, &config), Some(0.1));
+        let tokens = usage.as_ref().unwrap().clone();
+        for requested in [
+            config.model.as_str(),
+            "openai/gpt-4.1-nano:nitro",
+            "openrouter:openai/gpt-4.1-nano:nitro",
+        ] {
+            usage.as_mut().unwrap().estimated_cost = None;
+            assert_eq!(
+                price_attempt(&mut usage, bare, &config, "openrouter", requested),
+                Some(0.1),
+                "{requested}"
+            );
+            assert_eq!(estimate_usage_cost_usd(&tokens, requested, &config), Some(0.1));
+        }
+        for quoted in [Some(0.0), Some(0.75), None] {
+            usage.as_mut().unwrap().estimated_cost = quoted;
+            assert_eq!(
+                price_attempt(&mut usage, "custom:gpt-4.1-nano", &config, "openai", bare),
+                quoted.or(Some(2.5))
+            );
+        }
+        usage.as_mut().unwrap().estimated_cost = None;
+        assert_eq!(price_attempt(&mut usage, "unknown", &config, "custom", "model"), None);
     }
 
     #[test]

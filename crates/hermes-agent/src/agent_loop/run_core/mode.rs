@@ -268,7 +268,7 @@ fn handle_stream_interrupt(
     if let Some(ref u) = partial.usage {
         llm_span.observe_usage(partial.model.as_str(), u);
         state.accumulated_usage = Some(merge_usage(state.accumulated_usage.clone(), u));
-        if let Some(cost) = estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config) {
+        if let Some(cost) = u.estimated_cost {
             match agent.charge_session_budget(cost) {
                 Ok(charged) => state.session_cost_usd += charged,
                 Err(e) => return LlmAttemptOutcome::EarlyReturn(Err(e)),
