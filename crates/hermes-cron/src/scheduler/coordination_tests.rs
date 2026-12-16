@@ -300,9 +300,13 @@ async fn a_slow_provider_cannot_drop_another_schedulers_edit() {
     let id = job.id.clone();
     let observer = scheduler();
     let second = tokio::spawn(async move { b.create_job(job).await });
-    while observer.get_job(&id).await.is_none() {
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(StdDuration::from_secs(5), async {
+        while observer.get_job(&id).await.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("job saved whilst reconciling");
     tokio::time::pause();
     tokio::time::advance(StdDuration::from_secs(11)).await;
     tokio::time::resume();

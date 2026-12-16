@@ -87,9 +87,11 @@ impl SqliteQueue {
         retry_busy(|timeout| {
             let mut conn = queue.connect(timeout)?;
             conn.execute_batch("PRAGMA journal_mode=WAL;")?;
-            // One writer at a time, so a listener and worker opening the same
-            // file cannot both add the column.
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // A read first: `IF NOT EXISTS` and the column check write nothing when the
+            // schema is current, so an open waits for no writer. Otherwise the first
+            // write takes the lock; an opener whose read another opener's change made
+            // stale gets SQLITE_BUSY and is retried, so no column is added twice.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
             tx.execute_batch(SCHEMA)?;
             for (name, kind) in ADDED_COLUMNS {
                 let has = tx
@@ -216,7 +218,7 @@ impl SqliteQueue {
     /// says whether it did, so a row never gets a second outcome. It also
     /// clears the recorded sync, so a later claim by the script (which does
     /// not clear it) never inherits this attempt's process group.
-    pub fn mark_done(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
+    pub fn mark_done(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, QueueError> {
         self.set_status(id, status, note)
     }
 
@@ -228,11 +230,12 @@ impl SqliteQueue {
                sync_pgid=NULL, sync_started=NULL WHERE id=?4 AND status='processing'",
             params![attempts, note, hermes_py::utc_isoformat(), id],
         )
+        .map_err(String::from)
     }
 
     /// Records the sync started for the row's current attempt: its process
     /// group and the group leader's start time.
-    pub fn record_sync(&self, id: i64, pgid: u32, started: &str) -> Result<bool, String> {
+    pub fn record_sync(&self, id: i64, pgid: u32, started: &str) -> Result<bool, QueueError> {
         self.write(
             "UPDATE queue_events SET sync_pgid=?1, sync_started=?2 WHERE id=?3 AND status='processing'",
             params![pgid, started, id],
@@ -283,7 +286,7 @@ impl SqliteQueue {
         attempts: i64,
         max_attempts: i64,
         error: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, QueueError> {
         let status = if attempts >= max_attempts {
             "dead"
         } else {
@@ -292,7 +295,7 @@ impl SqliteQueue {
         self.set_status(id, status, Some(error))
     }
 
-    fn set_status(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
+    fn set_status(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, QueueError> {
         self.write(
             "UPDATE queue_events SET status=?1, last_error=?2, updated_at=?3,
                sync_pgid=NULL, sync_started=NULL WHERE id=?4 AND status='processing'",
@@ -301,13 +304,12 @@ impl SqliteQueue {
     }
 
     /// Runs one UPDATE; whether it changed a row.
-    fn write(&self, sql: &str, values: impl rusqlite::Params + Copy) -> Result<bool, String> {
+    fn write(&self, sql: &str, values: impl rusqlite::Params + Copy) -> Result<bool, QueueError> {
         retry_busy(|timeout| {
             self.connect(timeout)?
                 .execute(sql, values)
                 .map(|changed| changed > 0)
         })
-        .map_err(String::from)
     }
 }
 
@@ -674,6 +676,33 @@ mod tests {
             queue.claim_next().unwrap().unwrap().event.delivery_id,
             "by-script"
         );
+    }
+
+    /// Opening a file whose schema is current takes no write lock, so it does
+    /// not wait out a writer; openers racing on a file the script made each
+    /// add nothing twice.
+    #[test]
+    fn open_writes_only_a_missing_schema() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("q.db");
+        SqliteQueue::open(&db).unwrap();
+        let writer = Connection::open(&db).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        SqliteQueue::open(&db).unwrap();
+        writer.execute_batch("COMMIT").unwrap();
+        let script = scratch.path().join("script.db");
+        Connection::open(&script)
+            .unwrap()
+            .execute_batch(&script_schema())
+            .unwrap();
+        std::thread::scope(|scope| {
+            let openers: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| SqliteQueue::open(&script).map(drop)))
+                .collect();
+            for opener in openers {
+                opener.join().unwrap().unwrap();
+            }
+        });
     }
 
     /// A row whose payload is not JSON is `dead` at once, never left

@@ -16,6 +16,11 @@ use std::{
 use hermes_core::{AgentError, AgentResult, Message, MessageRole};
 use jiff::{SignedDuration, Timestamp};
 
+mod request_usage;
+pub use request_usage::{RequestUsageRecord, SessionUsageSummary};
+mod transcript_paging;
+pub use transcript_paging::{BackwardTranscriptPage, TranscriptMessageRow};
+
 // ---------------------------------------------------------------------------
 // SessionPersistence
 // ---------------------------------------------------------------------------
@@ -253,11 +258,15 @@ impl SessionPersistence {
         let sql = format!("SELECT 1 FROM {table} LIMIT 0");
         match conn.prepare(&sql) {
             Ok(_) => Ok(true),
-            Err(rusqlite::Error::SqliteFailure(_, Some(message)))
-                if message.contains("no such table")
-                    || Self::is_fts5_unavailable_message(&message) =>
-            {
-                Ok(false)
+            Err(rusqlite::Error::SqliteFailure(code, Some(message))) => {
+                if message.contains("no such table") || Self::is_fts5_unavailable_message(&message)
+                {
+                    return Ok(false);
+                }
+                Err(AgentError::Io(format!(
+                    "Failed to inspect {table} availability: {message} (SQLite extended code {})",
+                    code.extended_code
+                )))
             }
             Err(err) if Self::is_fts5_unavailable_error(&err) => Ok(false),
             Err(err) => Err(AgentError::Io(format!(
@@ -408,19 +417,19 @@ impl SessionPersistence {
     }
 
     fn ensure_fts_schema(conn: &rusqlite::Connection, db_path: &Path) -> Result<bool, AgentError> {
-        // Rows saved whilst the insert trigger was missing are not in the index: once it is
-        // back, rebuild the index from `messages`.
-        let insert_trigger_missing = Self::fts_table_exists(conn)?
-            && conn
-                .query_row(
-                    "SELECT COUNT(*) = 0 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_ai'",
-                    [],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(|e| {
-                    AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
-                })?;
-        if insert_trigger_missing {
+        // Preparing a query on messages_fts opens its virtual table. Avoid that read
+        // during a concurrent save unless the insert trigger needs repair.
+        let insert_trigger_missing = conn
+            .query_row(
+                "SELECT COUNT(*) = 0 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_ai'",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| {
+                AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
+            })?;
+        if insert_trigger_missing && Self::fts_table_exists(conn)? {
+            // Rebuild from messages to include rows saved whilst the trigger was missing.
             // A rebuild that failed for a reason other than another connection's lock is not
             // retried in this process, so it does not fail every open; until a later process
             // repairs it, the store runs without indexing.
@@ -923,7 +932,22 @@ impl SessionPersistence {
             CREATE TABLE IF NOT EXISTS state_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT
-            );",
+            );
+
+            CREATE TABLE IF NOT EXISTS request_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_request_usage_session
+                ON request_usage(session_id, id);",
         )
         .map_err(|e| AgentError::Io(format!("Failed to create tables: {e}")))?;
 
