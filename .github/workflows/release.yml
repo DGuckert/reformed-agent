@@ -427,7 +427,9 @@ jobs:
           - runner: macos-latest
             platform: macos
             artifact: reformed-desktop-macos-aarch64.dmg
-          - runner: ubuntu-latest
+          # Build and smoke-test on 24.04. A newer runner can silently raise
+          # the AppImage's glibc requirement for the desktop or bundled engine.
+          - runner: ubuntu-24.04
             platform: linux
             artifact: reformed-desktop-linux-x86_64.AppImage
     runs-on: ${{ matrix.runner }}
