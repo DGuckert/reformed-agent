@@ -51,7 +51,10 @@ pub use hermes_core::traits::{ParseMode, PlatformAdapter};
 pub use hermes_core::types::Message;
 
 // Re-export gateway orchestrator and runtime context
-pub use gateway::{Gateway, GatewayRuntimeContext, SessionRewindHandler, SessionRewindRequest};
+pub use gateway::{
+    Gateway, GatewayRuntimeContext, SessionRewindHandler, SessionRewindRequest,
+    SessionStopContinuationHandler, StopContinuationOutcome,
+};
 
 // Re-export gateway cache/session-control contracts
 pub use agent_cache::{
