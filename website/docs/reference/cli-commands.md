@@ -108,4 +108,4 @@ The descriptions are the binary's own `--help` text.
 
 ## Gateway profiles
 
-With `gateway.multiplex_profiles: true`, `reformed gateway status` on the default profile also lists the profiles its gateway runs. The `stop`, `start`, `restart` and `status` subcommands with `--profile <name>` act on that profile's gateway whilst the default profile's gateway runs it. See [Profiles](/user-guide/profiles#one-gateway-for-several-profiles).
+With `gateway.multiplex_profiles: true`, `reformed gateway status` on the default profile also lists the profiles its gateway runs. The `stop`, `start`, `restart` and `status` subcommands with `--profile <name>` act on that profile's gateway whilst the default profile's gateway runs it. Set `gateway.standalone: true` on any profile that should keep running its own standalone gateway.
