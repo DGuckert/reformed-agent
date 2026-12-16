@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 pub const STATUS_OK: &str = "ok";
 pub const STATUS_EXHAUSTED: &str = "exhausted";
+pub const STATUS_DEAD: &str = "dead";
 
 pub const AUTH_TYPE_OAUTH: &str = "oauth";
 pub const AUTH_TYPE_API_KEY: &str = "api_key";
@@ -131,6 +132,11 @@ impl PooledCredential {
     /// Whether this credential is currently in exhaustion cooldown.
     pub fn is_exhausted(&self) -> bool {
         self.last_status.as_deref() == Some(STATUS_EXHAUSTED)
+    }
+
+    /// Whether this credential is permanently revoked or disabled.
+    pub fn is_dead(&self) -> bool {
+        self.last_status.as_deref() == Some(STATUS_DEAD)
     }
 
     /// The unix timestamp until which this credential is exhausted.
@@ -414,6 +420,9 @@ impl CredentialPool {
         self.entries
             .iter()
             .filter(|e| {
+                if e.is_dead() {
+                    return false;
+                }
                 if !e.is_exhausted() {
                     return true;
                 }
