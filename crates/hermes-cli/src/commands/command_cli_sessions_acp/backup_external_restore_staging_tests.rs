@@ -3,7 +3,7 @@ use super::confined_fs::{ConfinedFsError, RestoredFileId, RestoredFileMeta};
 use super::hardening_tests::write_tar_gz_with_meta;
 #[cfg(any(unix, windows))]
 use super::tests::open_tar_gz;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(windows)]
 use super::tests::write_tar_gz;
 use super::*;
 use std::collections::HashSet;
@@ -305,9 +305,15 @@ fn s14_unix_explicit_mode_000_is_preserved_for_non_secret_while_secret_uses_0600
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_vendor = "apple",
+    target_os = "netbsd"
+))]
 #[test]
-fn s15_linux_restores_beneath_search_only_ancestor_directory() {
+fn s15_restores_beneath_search_only_ancestor_directory() {
     use std::os::unix::fs::PermissionsExt;
 
     struct RestorePerm(PathBuf);
@@ -318,12 +324,12 @@ fn s15_linux_restores_beneath_search_only_ancestor_directory() {
     }
 
     let tmp = tempdir().unwrap();
-    let gate = tmp.path().join("gate");
+    let gate = tmp.path().canonicalize().unwrap().join("gate");
     let home = gate.join("home");
     let hermes = home.join(".hermes");
     std::fs::create_dir_all(&hermes).unwrap();
     let archive_path = tmp.path().join("search_only.tar.gz");
-    write_tar_gz(
+    super::tests::write_tar_gz(
         &archive_path,
         &[("hermes/ok.txt", tar::EntryType::Regular, b"traversed")],
     );

@@ -26,14 +26,20 @@ fn current_euid() -> u32 {
 }
 
 fn dir_open_flags() -> OFlags {
-    #[cfg(target_os = "linux")]
-    {
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
-    }
+    // Traversing an ancestor needs search permission, even when listing it is forbidden.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    let access = OFlags::PATH;
+    #[cfg(any(target_vendor = "apple", target_os = "netbsd"))]
+    let access = OFlags::from_bits_retain(libc::O_SEARCH as u32);
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_vendor = "apple",
+        target_os = "netbsd"
+    )))]
+    let access = OFlags::RDONLY;
+    access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
 fn is_symlink_dir_error(parent: &OwnedFd, name: &OsStr, err: Errno) -> bool {

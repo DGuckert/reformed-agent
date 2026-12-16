@@ -77,6 +77,10 @@ fn temp_creation_and_rename_failures_are_reported() {
 
     // A file handle cannot serve as the parent directory of a relative create.
     let not_dir = File::open(root.join("plain.txt")).unwrap();
+    assert!(matches!(
+        require_directory(&not_dir),
+        Err(ConfinedFsError::CreateDir(err)) if err.kind() == ErrorKind::AlreadyExists
+    ));
     let err = create_sibling_temp_file(&not_dir).unwrap_err();
     assert!(
         matches!(&err, ConfinedFsError::Extract(e) if e.to_string().contains("create temp file failed")),
@@ -113,16 +117,56 @@ fn assert_restore_refused(root: &Path, mut reader: impl Read) {
         matches!(&err, ConfinedFsError::Extract(e) if e.to_string().contains("rename temp file failed")),
         "{err:?}"
     );
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+}
+
+fn check_changed_destination(replace: bool) {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let target = root.join("old.txt");
+    let moved = root.join("moved.txt");
+    std::fs::write(&target, b"original").unwrap();
+    let mut reader = HookReader {
+        hook: Some(|| {
+            std::fs::rename(&target, &moved).unwrap();
+            if replace {
+                std::fs::write(&target, b"replacement").unwrap();
+            }
+        }),
+        data: b"restored",
+    };
+    let meta = RestoredFileMeta::default();
+    let err = write_confined_file(&root, Path::new("old.txt"), &mut reader, meta).unwrap_err();
+    assert!(
+        matches!(&err, ConfinedFsError::Extract(e) if e.to_string().contains("identity changed")),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(moved).unwrap(), b"original");
+    if replace {
+        assert_eq!(std::fs::read(target).unwrap(), b"replacement");
+    } else {
+        assert!(!target.exists());
+    }
+    assert_eq!(
+        std::fs::read_dir(root).unwrap().count(),
+        1 + usize::from(replace)
+    );
+}
+
+#[test]
+fn a_destination_replaced_during_staging_is_preserved() {
+    check_changed_destination(true);
+}
+
+#[test]
+fn a_destination_removed_during_staging_is_not_recreated() {
+    check_changed_destination(false);
 }
 
 #[test]
 fn a_leaf_that_appears_after_inspection_is_never_replaced() {
     let tmp = tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    let (outside, competitor) = (root.join("outside.txt"), root.join("new.txt"));
-    std::fs::write(&outside, b"outside").unwrap();
-
+    let competitor = root.join("new.txt");
     let create_file = || std::fs::write(&competitor, b"competing").unwrap();
     assert_restore_refused(
         &root,
@@ -132,9 +176,24 @@ fn a_leaf_that_appears_after_inspection_is_never_replaced() {
         },
     );
     assert_eq!(std::fs::read(&competitor).unwrap(), b"competing");
-    std::fs::remove_file(&competitor).unwrap();
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+}
 
-    let create_link = || std::os::windows::fs::symlink_file(&outside, &competitor).unwrap();
+#[test]
+fn a_symlink_that_appears_after_inspection_is_never_replaced() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (outside, competitor) = (root.join("outside.txt"), root.join("new.txt"));
+    std::fs::write(&outside, b"outside").unwrap();
+    let pending = root.join("pending");
+    if let Err(err) = std::os::windows::fs::symlink_file(&outside, &pending) {
+        if err.raw_os_error() == Some(1314) {
+            eprintln!("Skipping the symlink fixture without the Windows symlink privilege");
+            return;
+        }
+        panic!("creating fixture symlink: {err}");
+    }
+    let create_link = || std::fs::rename(&pending, &competitor).unwrap();
     assert_restore_refused(
         &root,
         HookReader {
@@ -148,6 +207,7 @@ fn a_leaf_that_appears_after_inspection_is_never_replaced() {
         .is_symlink());
     assert_eq!(std::fs::canonicalize(&competitor).unwrap(), outside);
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
 }
 
 #[test]
@@ -183,6 +243,15 @@ fn the_temp_file_is_owner_only_and_unshared_while_bytes_are_written() {
         acl::dacl_aces_portion(&natural)
     );
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+}
+
+#[test]
+fn a_device_without_a_file_identity_does_not_get_a_synthetic_id() {
+    let device = File::open(r"\\.\NUL").unwrap();
+    assert!(matches!(
+        file_identity_from_handle(&device),
+        Err(ConfinedFsError::Extract(err)) if err.raw_os_error().is_some()
+    ));
 }
 
 #[test]

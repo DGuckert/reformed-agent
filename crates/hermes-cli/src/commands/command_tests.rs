@@ -386,6 +386,9 @@ mod tests {
         let hermes_home = tmp.path().join("hermes-home");
         std::fs::create_dir_all(&hermes_home).expect("hermes home");
         let _home_guard = TempHomeGuard::new(&hermes_home);
+        let fake_home = tmp.path().join("home");
+        std::fs::create_dir(&fake_home).expect("fake home");
+        let _account = EnvVarGuard::set("HOME", &fake_home);
         let archive = tmp.path().join("undeclared-external.tar.gz");
         {
             let file = std::fs::File::create(&archive).expect("create");
@@ -417,10 +420,7 @@ mod tests {
             std::fs::read_to_string(hermes_home.join("config.yaml")).expect("config"),
             "model: safe\n"
         );
-        let real_home = dirs::home_dir().expect("home_dir");
-        assert!(!real_home
-            .join(".reformed-undeclared-test-9a2f/payload.txt")
-            .exists());
+        assert!(!fake_home.join(".reformed-undeclared-test-9a2f").exists());
     }
 
     #[test]

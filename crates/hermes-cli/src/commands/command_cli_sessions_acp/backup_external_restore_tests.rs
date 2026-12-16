@@ -29,6 +29,102 @@ pub(super) fn open_tar_gz(path: &Path) -> tar::Archive<flate2::read::GzDecoder<s
 }
 
 #[test]
+fn an_obstructed_undeclared_member_does_not_stop_the_import() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let hermes = home.join(".hermes");
+    let provider = home.join("provider");
+    std::fs::create_dir(&provider).unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(home, &hermes, [provider]);
+    let archive = home.join("members.tar.gz");
+    std::fs::write(home.join("notes"), b"keep").unwrap();
+    write_tar_gz(
+        &archive,
+        &[
+            ("external/notes/item", tar::EntryType::Regular, b"skip"),
+            ("external/notes/sub/item", tar::EntryType::Regular, b"skip"),
+            ("hermes/next.txt", tar::EntryType::Regular, b"ok"),
+        ],
+    );
+    let result = restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap();
+    assert_eq!(
+        result.skipped_external,
+        ["external/notes/item", "external/notes/sub/item"]
+    );
+    assert_eq!((result.restored, result.restored_external), (1, 0));
+    assert_eq!(std::fs::read(hermes.join("next.txt")).unwrap(), b"ok");
+    assert_eq!(std::fs::read(home.join("notes")).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_provider_resolution_error_is_not_reported_as_an_undeclared_file() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let provider = home.join("provider");
+    std::fs::create_dir(&provider).unwrap();
+    let roots =
+        ExternalRestoreRoots::from_declared_paths(home, &home.join(".hermes"), [provider.clone()]);
+    std::os::unix::fs::symlink("loop", provider.join("loop")).unwrap();
+    let err = roots
+        .resolve_plan(Path::new("provider/loop/item"), false)
+        .unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_obstructed_declared_member_still_reports_the_error() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let hermes = home.join(".hermes");
+    let provider = home.join("store");
+    std::fs::create_dir(&provider).unwrap();
+    std::fs::write(provider.join("notes"), b"keep").unwrap();
+    std::os::unix::fs::symlink(&provider, home.join("provider")).unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(home, &hermes, [home.join("provider")]);
+    for name in ["store/notes/item", "provider/notes/sub/item"] {
+        let err = roots.resolve_plan(Path::new(name), false).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory);
+    }
+}
+
+#[test]
+fn a_file_at_a_declared_directory_is_skipped_before_restoring_its_child() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let hermes = home.join(".hermes");
+    let provider = home.join("provider");
+    let nested = provider.join("nested");
+    let roots = ExternalRestoreRoots::from_declared_paths(
+        home,
+        &hermes,
+        [provider.clone(), nested.clone()],
+    );
+    assert!(roots.resolve(Path::new("provider"), true).is_some());
+    let archive = home.join("provider.tar.gz");
+    write_tar_gz(
+        &archive,
+        &[
+            ("external/provider", tar::EntryType::Regular, b"file"),
+            ("external/provider/nested", tar::EntryType::Regular, b"file"),
+            (
+                "external/provider/nested/item",
+                tar::EntryType::Regular,
+                b"ok",
+            ),
+        ],
+    );
+    let report = restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap();
+    assert_eq!(
+        report.skipped_external,
+        ["external/provider", "external/provider/nested"]
+    );
+    assert_eq!((report.restored, report.restored_external), (1, 1));
+    assert_eq!(std::fs::read(nested.join("item")).unwrap(), b"ok");
+}
+
+#[test]
 fn undeclared_external_members_are_refused_and_reported() {
     let tmp = tempdir().unwrap();
     let (home, hermes) = (tmp.path().join("home"), tmp.path().join("home/.hermes"));

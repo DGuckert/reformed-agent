@@ -119,13 +119,29 @@ impl ExternalRestoreRoots {
         let (Some(home), Some(hermes)) = (self.home.as_deref(), self.hermes.as_deref()) else {
             return Ok(None);
         };
-        let Some(target) = resolve_confined_target_io(home, rel)? else {
+        let (target, obstruction) = match resolve_confined_target_io(home, rel) {
+            Ok(target) => (target, None),
+            Err(err) if err.kind() == ErrorKind::NotADirectory => {
+                // Classify the blocked path, including any provider alias, before surfacing the error.
+                (resolve_prefix_io(&home.join(rel), true)?, Some(err))
+            }
+            Err(err) => return Err(err),
+        };
+        let Some(target) = target else {
             return Ok(None);
         };
-        let allowed = self.dir_roots.iter().any(|root| target.starts_with(root))
-            || (!is_dir && self.file_roots.contains(&target));
+        // A declared directory stays a directory even inside another declared root.
+        let allowed = if self.dir_roots.contains(&target) {
+            is_dir
+        } else {
+            self.dir_roots.iter().any(|root| target.starts_with(root))
+                || (!is_dir && self.file_roots.contains(&target))
+        };
         if target.starts_with(hermes) || !allowed {
             return Ok(None);
+        }
+        if let Some(err) = obstruction {
+            return Err(err);
         }
         let confined_rel = target
             .strip_prefix(home)
@@ -166,6 +182,10 @@ pub(super) fn backup_secret_like_file(path: &Path) -> bool {
 /// non-existent tail. Returns `Ok(None)` on dangling symlinks or unrooted paths,
 /// and propagates genuine filesystem errors such as `NotADirectory` or `PermissionDenied`.
 pub(super) fn resolve_existing_prefix_io(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    resolve_prefix_io(path, false)
+}
+
+fn resolve_prefix_io(path: &Path, include_blocked: bool) -> std::io::Result<Option<PathBuf>> {
     let mut suffix = Vec::new();
     let mut cursor = path;
     loop {
@@ -176,7 +196,10 @@ pub(super) fn resolve_existing_prefix_io(path: &Path) -> std::io::Result<Option<
                 }
                 return Ok(Some(resolved));
             }
-            Err(err) if err.kind() == ErrorKind::NotFound => {
+            Err(err)
+                if err.kind() == ErrorKind::NotFound
+                    || (include_blocked && err.kind() == ErrorKind::NotADirectory) =>
+            {
                 if std::fs::symlink_metadata(cursor).is_ok() {
                     return Ok(None);
                 }

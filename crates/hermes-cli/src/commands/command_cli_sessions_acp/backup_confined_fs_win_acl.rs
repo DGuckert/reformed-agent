@@ -26,14 +26,30 @@ pub(super) struct OwnedSecurityDescriptor {
 
 impl Drop for OwnedSecurityDescriptor {
     fn drop(&mut self) {
-        if !self.sd.is_null() {
-            // SAFETY: `self.sd` was allocated by `GetSecurityInfo` or SDDL conversion and freed with `LocalFree`.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            unsafe {
-                LocalFree(self.sd as HLOCAL);
-            }
+        // SAFETY: Win32 allocated this descriptor. LocalFree also accepts a null handle.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            LocalFree(self.sd as HLOCAL);
         }
     }
+}
+
+// BOOL APIs leave their error in the calling thread. Get/SetSecurityInfo
+// return the error code directly, even if the thread's last error is stale.
+fn check_win32(success: bool) -> Result<(), ConfinedFsError> {
+    if !success {
+        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+fn check_security_status(status: u32) -> Result<(), ConfinedFsError> {
+    if status != 0 {
+        return Err(ConfinedFsError::Extract(io::Error::from_raw_os_error(
+            status as i32,
+        )));
+    }
+    Ok(())
 }
 
 fn owned_sd_from_raw(sd: PSECURITY_DESCRIPTOR) -> Result<OwnedSecurityDescriptor, ConfinedFsError> {
@@ -46,18 +62,15 @@ fn owned_sd_from_raw(sd: PSECURITY_DESCRIPTOR) -> Result<OwnedSecurityDescriptor
     let (mut control, mut revision) = (0u16, 0u32);
     // SAFETY: `owned.sd` is a valid security descriptor allocated by Win32.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { GetSecurityDescriptorControl(owned.sd, &mut control, &mut revision) } == 0 {
-        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-    }
+    let ok = unsafe { GetSecurityDescriptorControl(owned.sd, &mut control, &mut revision) };
+    check_win32(ok != 0)?;
     let (mut present, mut defaulted, mut queried_dacl) = (0i32, 0i32, std::ptr::null_mut::<ACL>());
     // SAFETY: `owned.sd` is a valid security descriptor allocated by Win32.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let ok = unsafe {
         GetSecurityDescriptorDacl(owned.sd, &mut present, &mut queried_dacl, &mut defaulted)
     };
-    if ok == 0 {
-        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-    }
+    check_win32(ok != 0)?;
     owned.dacl_present = present != 0;
     owned.dacl = if owned.dacl_present {
         queried_dacl
@@ -81,9 +94,7 @@ fn descriptor_from_sddl(sddl: &str) -> Result<OwnedSecurityDescriptor, ConfinedF
             std::ptr::null_mut(),
         )
     };
-    if ok == 0 {
-        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-    }
+    check_win32(ok != 0)?;
     owned_sd_from_raw(sd)
 }
 
@@ -110,11 +121,7 @@ pub(super) fn capture_existing_dacl(
             &mut sd,
         )
     };
-    if err != 0 {
-        return Err(ConfinedFsError::Extract(io::Error::from_raw_os_error(
-            err as i32,
-        )));
-    }
+    check_security_status(err)?;
     owned_sd_from_raw(sd)
 }
 
@@ -131,9 +138,7 @@ pub(super) fn dacl_sddl(sd: PSECURITY_DESCRIPTOR) -> Result<String, ConfinedFsEr
             std::ptr::null_mut(),
         )
     };
-    if ok == 0 || ptr.is_null() {
-        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-    }
+    check_win32(ok != 0 && !ptr.is_null())?;
     let mut len = 0usize;
     // SAFETY: `ptr` is a NUL-terminated UTF-16 string allocated with `LocalAlloc`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -175,17 +180,14 @@ fn strip_inherited_aces(src_dacl: *mut ACL) -> Result<Vec<u32>, ConfinedFsError>
             AclSizeInformation,
         )
     };
-    if ok == 0 {
-        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-    }
+    check_win32(ok != 0)?;
     let min_bytes = info.AclBytesInUse.max(std::mem::size_of::<ACL>() as u32);
     let mut words = vec![0u32; (min_bytes as usize).div_ceil(4)];
     let dst_acl = words.as_mut_ptr().cast::<ACL>();
     // SAFETY: `words` is 4-byte aligned and sized to hold up to `src_dacl`'s explicit ACEs.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { InitializeAcl(dst_acl, (words.len() * 4) as u32, ACL_REVISION) } == 0 {
-        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-    }
+    let ok = unsafe { InitializeAcl(dst_acl, (words.len() * 4) as u32, ACL_REVISION) };
+    check_win32(ok != 0)?;
     copy_explicit_aces(src_dacl, dst_acl, info.AceCount)?;
     Ok(words)
 }
@@ -199,9 +201,8 @@ fn copy_explicit_aces(
         let mut ace_ptr = std::ptr::null_mut::<c_void>();
         // SAFETY: `idx < count` for valid `src_dacl`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { GetAce(src_dacl, idx, &mut ace_ptr) } == 0 {
-            return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-        }
+        let ok = unsafe { GetAce(src_dacl, idx, &mut ace_ptr) };
+        check_win32(ok != 0)?;
         let ace = std::ptr::NonNull::new(ace_ptr)
             .ok_or_else(|| ConfinedFsError::Extract(io::Error::last_os_error()))?;
         // SAFETY: `GetAce` succeeded with a non-null pointer to a 4-byte aligned `ACE_HEADER`.
@@ -219,9 +220,7 @@ fn copy_explicit_aces(
                     u32::from(header.AceSize),
                 )
             };
-            if added == 0 {
-                return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-            }
+            check_win32(added != 0)?;
         }
     }
     Ok(())
@@ -287,11 +286,7 @@ pub(super) fn apply_preserved_dacl(
             std::ptr::null_mut(),
         )
     };
-    if err != 0 {
-        return Err(ConfinedFsError::Extract(io::Error::from_raw_os_error(
-            err as i32,
-        )));
-    }
+    check_security_status(err)?;
     let actual = capture_existing_dacl(file)?;
     verify_dacl_equivalence_descriptors(&actual, preserved)
 }
@@ -324,6 +319,15 @@ mod tests {
         };
         assert_eq!(err, 0);
         capture_existing_dacl(&file).unwrap()
+    }
+
+    #[test]
+    fn security_status_preserves_the_returned_os_error() {
+        assert!(check_security_status(0).is_ok());
+        assert!(matches!(
+            check_security_status(5),
+            Err(ConfinedFsError::Extract(err)) if err.raw_os_error() == Some(5)
+        ));
     }
 
     #[test]

@@ -67,7 +67,7 @@ fn s22_restore_below_setgid_parent_keeps_the_parent_mode() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn s23_new_leaf_publication_keeps_a_competing_file_and_moves_the_stage_entry() {
+fn s23_new_leaf_publication_keeps_a_competing_file_and_publishes_the_staged_inode() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
     let fd = open_dir_ro(dir);
@@ -101,8 +101,9 @@ fn s23_new_leaf_publication_keeps_a_competing_file_and_moves_the_stage_entry() {
     std::fs::remove_file(&dest).unwrap();
     publish().unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"restored");
-    // tmpfs and ext4 support the exclusive rename, so no hard link remains.
-    assert!(!source.try_exists().unwrap());
+    // A link fallback preserves the source until the caller drops its staging guard.
+    let published = std::fs::metadata(&dest).unwrap();
+    assert_eq!((published.dev(), published.ino()), (st.dev(), st.ino()));
 }
 
 fn assert_already_exists(result: Result<(), ConfinedFsError>) {

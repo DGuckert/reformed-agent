@@ -112,6 +112,37 @@ fn restore_backup_archive_succeeds_within_limits() {
     assert_eq!(std::fs::read(hermes.join("two.txt")).unwrap(), b"world");
 }
 
+#[cfg(windows)]
+#[test]
+fn an_undecodable_later_path_preserves_the_first_file() {
+    let tmp = tempdir().unwrap();
+    let hermes = tmp.path().join("hermes");
+    std::fs::create_dir(&hermes).unwrap();
+    let original = hermes.join("first.txt");
+    std::fs::write(&original, b"keep").unwrap();
+
+    let archive = tmp.path().join("names.tar.gz");
+    let file = std::fs::File::create(&archive).unwrap();
+    let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    for name in [b"hermes/first.txt".as_slice(), b"hermes/\xff"] {
+        let mut header = tar::Header::new_gnu();
+        header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(3);
+        header.set_mode(0o600);
+        header.set_cksum();
+        builder.append(&header, b"new".as_slice()).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap();
+
+    let roots = ExternalRestoreRoots::from_declared_paths(tmp.path(), &hermes, []);
+    let err =
+        restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap_err();
+    assert!(err.to_string().contains("Archive entry error"), "{err}");
+    assert_eq!(std::fs::read(original).unwrap(), b"keep");
+}
+
 #[test]
 fn rewriting_the_input_after_preflight_cannot_change_the_restore() {
     let tmp = tempdir().unwrap();

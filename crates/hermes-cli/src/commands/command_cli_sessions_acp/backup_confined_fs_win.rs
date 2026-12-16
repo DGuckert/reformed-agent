@@ -76,8 +76,12 @@ struct ExistingLeaf {
     security: OwnedSecurityDescriptor,
 }
 
-fn is_reparse_or_symlink(meta: &Metadata) -> bool {
-    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+fn reject_reparse_point(meta: &Metadata) -> Result<(), ConfinedFsError> {
+    if meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    {
+        return Err(ConfinedFsError::SymlinkRefused);
+    }
+    Ok(())
 }
 
 fn nt_create_relative(parent: &File, name: &OsStr, spec: NtOpenSpec) -> Result<File, i32> {
@@ -167,17 +171,20 @@ fn nt_step_dir(parent: &File, name: &OsStr, create: bool) -> Result<File, Confin
             status as u32
         )))
     })?;
+    require_directory(&dir)?;
+    Ok(dir)
+}
+
+fn require_directory(dir: &File) -> Result<(), ConfinedFsError> {
     let meta = dir.metadata().map_err(ConfinedFsError::CreateDir)?;
-    if is_reparse_or_symlink(&meta) {
-        return Err(ConfinedFsError::SymlinkRefused);
-    }
+    reject_reparse_point(&meta)?;
     if !meta.is_dir() {
         return Err(ConfinedFsError::CreateDir(io::Error::new(
             ErrorKind::AlreadyExists,
             "path component is not a directory",
         )));
     }
-    Ok(dir)
+    Ok(())
 }
 
 fn open_root_dir(root: &Path) -> Result<File, ConfinedFsError> {
@@ -227,7 +234,8 @@ fn file_identity_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsEr
 fn file_index_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsError> {
     let mut fallback = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // SAFETY: `file` is a valid open handle and `fallback` is writable storage.
-    let ok = unsafe { // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         GetFileInformationByHandle(file.as_raw_handle() as _, fallback.as_mut_ptr())
     };
     if ok == 0 {
@@ -263,9 +271,7 @@ fn inspect_existing_leaf(
         }
     };
     let meta = existing.metadata().map_err(ConfinedFsError::Extract)?;
-    if is_reparse_or_symlink(&meta) {
-        return Err(ConfinedFsError::SymlinkRefused);
-    }
+    reject_reparse_point(&meta)?;
     if !meta.is_file() {
         return Err(ConfinedFsError::Extract(io::Error::other(
             "backup target is not a regular file",
@@ -372,13 +378,13 @@ fn stage_and_publish(
     parent_dir: &File,
     tmp: &mut File,
     leaf: &OsStr,
-    existing: Option<&OwnedSecurityDescriptor>,
+    existing: Option<&ExistingLeaf>,
     reader: &mut dyn Read,
     meta: RestoredFileMeta,
 ) -> Result<RestoredFileId, ConfinedFsError> {
     let inherited;
     let final_dacl = match existing {
-        Some(security) => security,
+        Some(entry) => &entry.security,
         None => {
             inherited = capture_existing_dacl(tmp)?;
             &inherited
@@ -392,6 +398,15 @@ fn stage_and_publish(
     }
     let current_id = file_identity_from_handle(tmp)?;
     apply_preserved_dacl(tmp, final_dacl)?;
+    if let Some(expected) = existing {
+        // Check again after staging. The rename itself cannot compare file IDs.
+        if inspect_existing_leaf(parent_dir, leaf)?.is_none_or(|current| current.id != expected.id)
+        {
+            return Err(ConfinedFsError::Extract(io::Error::other(
+                "backup target identity changed before publish",
+            )));
+        }
+    }
     rename_handle_in_same_dir(parent_dir, tmp, leaf, existing.is_some())?;
     Ok(current_id)
 }
@@ -409,8 +424,7 @@ pub(super) fn write_confined_file(
     let parent_dir = ensure_confined_dir(root, parent_rel)?;
     let existing = inspect_existing_leaf(&parent_dir, leaf)?;
     let mut tmp = create_sibling_temp_file(&parent_dir)?;
-    let security = existing.as_ref().map(|entry| &entry.security);
-    match stage_and_publish(&parent_dir, &mut tmp, leaf, security, reader, meta) {
+    match stage_and_publish(&parent_dir, &mut tmp, leaf, existing.as_ref(), reader, meta) {
         Ok(current_id) => Ok(WrittenFileOutcome {
             previous_id: existing.map(|entry| entry.id),
             current_id,
@@ -443,12 +457,10 @@ fn nt_create_file_fn() -> Option<NtCreateFileFn> {
         // SAFETY: `ntdll.dll` is loaded in every Windows process and exports `NtCreateFile`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let module = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr().cast::<u8>()) };
-        if module.is_null() {
-            return None;
-        }
+        let module = std::ptr::NonNull::new(module)?;
         // SAFETY: `module` is a valid non-null handle to `ntdll.dll`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let sym = unsafe { GetProcAddress(module, c"NtCreateFile".as_ptr().cast::<u8>()) };
+        let sym = unsafe { GetProcAddress(module.as_ptr(), c"NtCreateFile".as_ptr().cast::<u8>()) };
         // SAFETY: `NtCreateFile` matches the documented 11-parameter NT syscall signature.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         (!sym.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, NtCreateFileFn>(sym) })

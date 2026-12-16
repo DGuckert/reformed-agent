@@ -75,7 +75,10 @@ fn checked_backup(
         copy: &mut copy,
     };
     let mut check = tar::Archive::new(flate2::read::GzDecoder::new(reader));
-    visit_backup_entries(&mut check, limits, |_| Ok(()))?;
+    // Decode every name before the first write, including names Windows cannot represent.
+    visit_backup_entries(&mut check, limits, |entry| {
+        entry.path().map(drop).map_err(archive_io_err)
+    })?;
     drop(check);
     with_context("Rewind backup snapshot", copy.rewind())?;
     Ok(tar::Archive::new(BackupReader::new(copy)))
