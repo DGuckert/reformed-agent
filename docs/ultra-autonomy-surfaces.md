@@ -1,8 +1,9 @@
 # Ultra Autonomy Surfaces
 
-Use `ultra_autonomy` to detect repeated work, track task dependencies and
-check results before review. The agent loop, gateway, dashboard, ContextLattice,
-approval checks and tool registry retain their existing roles.
+Use `ultra_autonomy` to detect repeated work and track task dependencies.
+`outcome_rehearsal` scores the evidence you supply. Check the actual results
+before review. The agent loop, gateway, dashboard, ContextLattice, approval
+checks and tool registry retain their existing roles.
 
 ## Runtime Surfaces
 
