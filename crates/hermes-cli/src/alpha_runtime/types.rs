@@ -73,6 +73,8 @@ pub struct ObjectiveContract {
     pub waiting_since: String,
     #[serde(default = "default_objective_turn_budget")]
     pub turn_budget: u32,
+    #[serde(default)]
+    pub turns_used: u32,
 }
 
 fn default_objective_turn_budget() -> u32 {

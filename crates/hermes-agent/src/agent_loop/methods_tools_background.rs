@@ -666,6 +666,9 @@ impl AgentLoop {
         &self,
         ctx: &mut ContextManager,
     ) -> Result<Option<Message>, AgentError> {
+        if !Self::take_turn()? {
+            return Ok(None);
+        }
         ctx.add_message(Message::system(Self::MAX_TURNS_NOTICE));
         let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
         // The turns already ran; a failed summary request returns the run without a summary
@@ -697,6 +700,9 @@ impl AgentLoop {
         failed_calls: u32,
         total_calls: usize,
     ) -> Result<Option<Message>, AgentError> {
+        if !Self::take_turn()? {
+            return Ok(None);
+        }
         ctx.add_message(Message::system(format!(
             "[SYSTEM] Tool-loop guard triggered after {} consecutive error turn(s). Latest turn failed {}/{} tool call(s). Stop calling tools and provide a concise final response with what succeeded, what failed, and precise next manual step(s).",
             consecutive_error_turns, failed_calls, total_calls

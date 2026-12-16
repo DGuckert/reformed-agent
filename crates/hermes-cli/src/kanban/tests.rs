@@ -368,6 +368,9 @@ fn goal_mode_context_and_loop_cover_continue_complete_and_budget() {
     };
     let context = build_worker_context(&task);
     assert!(context.contains("Goal mode: enabled (max 3 turns)"));
+    let mut default_task = task.clone();
+    default_task.goal_max_turns = None;
+    assert!(build_worker_context(&default_task).contains("Goal mode: enabled (max 250 turns)"));
     assert!(context.contains("Dependencies: K-0001"));
 
     let mut statuses = [KanbanLane::Doing, KanbanLane::Done].into_iter();

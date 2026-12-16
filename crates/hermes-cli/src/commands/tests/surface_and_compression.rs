@@ -319,6 +319,26 @@
         assert_eq!(contract.waiting_until_unix_ms, 0);
     }
 
+    #[test]
+    fn goal_continue_requires_a_subcommand() {
+        assert!(parse_goal_continue_turns(&[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn goal_continue_overflow_preserves_the_contract() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().unwrap();
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        use crate::alpha_runtime::continue_objective_contract;
+        assert!(continue_objective_contract(1).is_err());
+        let initial = upsert_objective_contract("fixture", false).unwrap();
+        let before = continue_objective_contract(u32::MAX - initial.turn_budget).unwrap();
+        assert_eq!(before.turn_budget, u32::MAX);
+        assert!(continue_objective_contract(1).is_err());
+        assert_eq!(load_objective_contract().unwrap().unwrap().turn_budget, u32::MAX);
+        assert!(continue_objective_contract(0).is_err());
+    }
+
     #[tokio::test]
     async fn goal_continue_accepts_default_and_positive_turns_and_refuses_signed_or_zero() {
         let _guard = test_env_lock::lock_async().await;
@@ -335,6 +355,7 @@
             .await
             .expect("budget limit");
 
+        assert!(app.session_objective.is_none());
         // Default continue grants 250 more turns and persists the updated budget.
         let res = handle_slash_command(&mut app, "/goal", &["continue"])
             .await
@@ -352,11 +373,20 @@
             500
         );
 
+        assert_eq!(app.session_objective.as_deref(), Some("ship goals"));
+        let same = upsert_objective_contract("ship goals", false).unwrap();
+        assert_eq!(same.turn_budget, 500);
+        let mut legacy = serde_json::to_value(&same).unwrap();
+        legacy.as_object_mut().unwrap().remove("turn_budget");
+        legacy.as_object_mut().unwrap().remove("turns_used");
+        let legacy: crate::alpha_runtime::ObjectiveContract = serde_json::from_value(legacy).unwrap();
+        assert_eq!((legacy.turn_budget, legacy.turns_used), (250, 0));
+
         // Explicit positive integer count accumulates onto persisted turn_budget.
         handle_slash_command(&mut app, "/goal", &["pause"])
             .await
             .expect("pause");
-        handle_slash_command(&mut app, "/goal", &["continue", "40"])
+        handle_slash_command(&mut app, "/objective", &["continue", " 40 "])
             .await
             .expect("explicit continue");
         let out = latest_ui_assistant_text(&app);
@@ -371,8 +401,22 @@
             540
         );
 
-        // Signed, zero, empty, and extra arguments are refused without mutating budget.
-        for bad in [&["continue", "+10"][..], &["continue", "-5"][..], &["continue", "0"][..], &["continue", "10", "20"][..]] {
+        let saved = load_objective_contract().unwrap().unwrap();
+        assert_eq!(saved.lifecycle_status, "active");
+        let ledger = load_objective_learning_ledger().unwrap();
+        let entry = ledger.entries.last().unwrap();
+        assert_eq!(entry.decision, "objective_continue");
+        assert_eq!(entry.evidence_commands, ["/objective continue 40"]);
+        crate::alpha_runtime::set_objective_contract_wait_seconds(30, None).unwrap();
+        handle_slash_command(&mut app, "/goal", &["continue", "1"]).await.unwrap();
+        let resumed = load_objective_contract().unwrap().unwrap();
+        assert_eq!(crate::alpha_runtime::objective_wait_target(&resumed), None);
+
+        for bad in [
+            &["continue", "+10"][..], &["continue", "-5"], &["continue", "0"],
+            &["continue", ""], &["continue", "   "], &["continue", "abc"],
+            &["continue", "4294967296"], &["continue", "10", "20"],
+        ] {
             handle_slash_command(&mut app, "/goal", bad)
                 .await
                 .expect("refused continue");
@@ -387,7 +431,7 @@
                 .expect("load")
                 .expect("contract")
                 .turn_budget,
-            540
+            541
         );
     }
 

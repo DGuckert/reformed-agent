@@ -615,6 +615,7 @@ impl AgentLoop {
         route: Option<&TurnRuntimeRoute>,
         max_tokens_override: Option<u32>,
     ) -> Result<hermes_core::LlmResponse, AgentError> {
+        Self::reserve_model_turn()?;
         let model = route
             .map(|r| r.model.as_str())
             .unwrap_or(self.config.model.as_str());
@@ -1008,6 +1009,7 @@ impl AgentLoop {
         max_tokens_override: Option<u32>,
         on_chunk: &(dyn Fn(StreamChunk) + Send + Sync),
     ) -> Result<StreamCollectOutcome, AgentError> {
+        Self::reserve_model_turn()?;
         let api_messages = self.messages_for_api_call(ctx);
         let effective_max_tokens = max_tokens_override.or(self.config.max_tokens);
         let max_stream_retries = std::env::var("HERMES_STREAM_RETRIES")

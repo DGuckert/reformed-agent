@@ -273,7 +273,7 @@ async fn dispatch_slash_command(
             Ok(CommandResult::Handled)
         }
         "/evolve" => handle_ops_evolve_command(app, args).await,
-        "/objective" => handle_objective_command(app, args),
+        "/objective" => handle_objective_command(app, cmd, args),
         "/harness" => handle_harness_command(app, args),
         "/claims" => handle_claims_command(app, args),
         "/quorum" => handle_quorum_command(app, args).await,

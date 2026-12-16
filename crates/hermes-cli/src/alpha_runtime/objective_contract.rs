@@ -112,6 +112,26 @@ fn calibrate_confidence(objective: &str) -> f64 {
     confidence.clamp(0.40, 0.95)
 }
 
+// A sidecar lock survives atomic replacement of the contract.
+fn lock_objective_contract() -> Result<std::fs::File, AgentError> {
+    ensure_alpha_dir()?;
+    let file = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(objective_contract_path().with_extension("lock"))
+        .map_err(|e| AgentError::Io(format!("open objective lock: {e}")))?;
+    file.lock().map_err(|e| AgentError::Io(format!("lock objective: {e}")))?;
+    Ok(file)
+}
+
+fn save_objective_contract(contract: &ObjectiveContract) -> Result<(), AgentError> {
+    let bytes = serde_json::to_vec_pretty(contract)
+        .map_err(|e| AgentError::Config(format!("serialize objective: {e}")))?;
+    hermes_config::loader::atomic_write_bytes(&objective_contract_path(), &bytes)
+        .map_err(|e| AgentError::Io(format!("save objective: {e}")))
+}
+
 pub fn load_objective_contract() -> Result<Option<ObjectiveContract>, AgentError> {
     ensure_alpha_dir()?;
     let path = objective_contract_path();
@@ -122,7 +142,7 @@ pub fn load_objective_contract() -> Result<Option<ObjectiveContract>, AgentError
 }
 
 pub fn clear_objective_contract() -> Result<(), AgentError> {
-    ensure_alpha_dir()?;
+    let _lock = lock_objective_contract()?;
     let path = objective_contract_path();
     if path.exists() {
         std::fs::remove_file(&path)
@@ -135,7 +155,7 @@ pub fn upsert_objective_contract(
     objective_text: &str,
     trading_sensitive: bool,
 ) -> Result<ObjectiveContract, AgentError> {
-    ensure_alpha_dir()?;
+    let _lock = lock_objective_contract()?;
     let existing = load_objective_contract()?;
     let created_at = existing
         .as_ref()
@@ -252,8 +272,13 @@ pub fn upsert_objective_contract(
             .filter(|_| preserve_existing_wait)
             .map(|v| v.turn_budget)
             .unwrap_or(crate::kanban::DEFAULT_GOAL_MAX_TURNS),
+        turns_used: existing
+            .as_ref()
+            .filter(|_| preserve_existing_wait)
+            .map(|v| v.turns_used)
+            .unwrap_or_default(),
     };
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
 }
 
@@ -261,6 +286,7 @@ pub fn append_counterfactual(
     scenario: &str,
     expected_delta: &str,
 ) -> Result<ObjectiveContract, AgentError> {
+    let _lock = lock_objective_contract()?;
     let mut contract = load_objective_contract()?.ok_or_else(|| {
         AgentError::Config(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
@@ -272,7 +298,7 @@ pub fn append_counterfactual(
         expected_delta: expected_delta.trim().to_string(),
     });
     contract.updated_at = now_rfc3339();
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
 }
 
@@ -280,12 +306,18 @@ pub fn set_objective_contract_lifecycle_status(
     status: &str,
     reason: Option<&str>,
 ) -> Result<ObjectiveContract, AgentError> {
+    let _lock = lock_objective_contract()?;
     let mut contract = load_objective_contract()?.ok_or_else(|| {
         AgentError::Config(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
         )
     })?;
     contract.lifecycle_status = canonical_objective_lifecycle_status(status);
+    if objective_lifecycle_is_active(&contract.lifecycle_status)
+        && contract.turns_used >= contract.turn_budget
+    {
+        return Err(AgentError::Config("Goal exhausted. Use /goal continue [N].".into()));
+    }
     clear_objective_wait_fields(&mut contract);
     if let Some(reason) = reason {
         let trimmed = reason.trim();
@@ -297,19 +329,49 @@ pub fn set_objective_contract_lifecycle_status(
         contract.status_reason = "operator update".to_string();
     }
     contract.updated_at = now_rfc3339();
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
+}
+
+/// Reserve before dispatch so retries and concurrent sessions cannot spend
+/// the same turn. Do not charge a replacement objective for an older run.
+pub(crate) fn take_objective_turn(id: &str) -> Result<bool, AgentError> {
+    let _lock = lock_objective_contract()?;
+    let Some(mut contract) = load_objective_contract()? else {
+        return Ok(false);
+    };
+    if contract.id != id || !objective_lifecycle_is_active(&contract.lifecycle_status) {
+        return Ok(false);
+    }
+    let allowed = contract.turns_used < contract.turn_budget;
+    if allowed {
+        contract.turns_used += 1;
+    }
+    if contract.turns_used >= contract.turn_budget {
+        contract.lifecycle_status = "budget_limited".into();
+        contract.status_reason = "Goal exhausted. Use /goal continue [N].".into();
+    }
+    contract.updated_at = now_rfc3339();
+    save_objective_contract(&contract)?;
+    Ok(allowed)
 }
 
 /// Extend the active objective's persisted turn budget by `additional_turns`
 /// and reactivate its lifecycle state.
 pub fn continue_objective_contract(additional_turns: u32) -> Result<ObjectiveContract, AgentError> {
+    let _lock = lock_objective_contract()?;
     let mut contract = load_objective_contract()?.ok_or_else(|| {
         AgentError::Config(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
         )
     })?;
-    contract.turn_budget = contract.turn_budget.saturating_add(additional_turns);
+    contract.turn_budget = contract
+        .turn_budget
+        .checked_add(additional_turns)
+        .filter(|_| additional_turns > 0)
+        .ok_or_else(|| AgentError::Config(format!(
+            "Add a positive turn count without exceeding {} total turns.", u32::MAX
+        )))?;
     contract.lifecycle_status = "active".to_string();
     clear_objective_wait_fields(&mut contract);
     contract.status_reason = format!(
@@ -317,7 +379,7 @@ pub fn continue_objective_contract(additional_turns: u32) -> Result<ObjectiveCon
         contract.turn_budget
     );
     contract.updated_at = now_rfc3339();
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
 }
 
@@ -330,6 +392,7 @@ pub fn set_objective_contract_wait_pid(
             "objective wait pid must be positive".to_string(),
         ));
     }
+    let _lock = lock_objective_contract()?;
     let mut contract = load_objective_contract()?.ok_or_else(|| {
         AgentError::Config(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
@@ -345,7 +408,7 @@ pub fn set_objective_contract_wait_pid(
     contract.waiting_reason = reason.unwrap_or("").trim().to_string();
     contract.waiting_since = now_rfc3339();
     contract.updated_at = now_rfc3339();
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
 }
 
@@ -359,6 +422,7 @@ pub fn set_objective_contract_wait_session(
             "objective wait session id cannot be empty".to_string(),
         ));
     }
+    let _lock = lock_objective_contract()?;
     let mut contract = load_objective_contract()?.ok_or_else(|| {
         AgentError::Config(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
@@ -374,7 +438,7 @@ pub fn set_objective_contract_wait_session(
     contract.waiting_reason = reason.unwrap_or("").trim().to_string();
     contract.waiting_since = now_rfc3339();
     contract.updated_at = now_rfc3339();
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
 }
 
@@ -387,6 +451,7 @@ pub fn set_objective_contract_wait_seconds(
             "objective wait seconds must be positive".to_string(),
         ));
     }
+    let _lock = lock_objective_contract()?;
     let mut contract = load_objective_contract()?.ok_or_else(|| {
         AgentError::Config(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
@@ -403,11 +468,12 @@ pub fn set_objective_contract_wait_seconds(
     contract.waiting_reason = reason.unwrap_or("").trim().to_string();
     contract.waiting_since = now_rfc3339();
     contract.updated_at = now_rfc3339();
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
 }
 
 pub fn clear_objective_contract_wait_barrier() -> Result<ObjectiveContract, AgentError> {
+    let _lock = lock_objective_contract()?;
     let mut contract = load_objective_contract()?.ok_or_else(|| {
         AgentError::Config(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
@@ -415,7 +481,7 @@ pub fn clear_objective_contract_wait_barrier() -> Result<ObjectiveContract, Agen
     })?;
     clear_objective_wait_fields(&mut contract);
     contract.updated_at = now_rfc3339();
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
 }
 
@@ -473,6 +539,7 @@ pub fn summarize_objective_wait_barrier(contract: &ObjectiveContract) -> String 
 }
 
 pub fn set_objective_contract_behavior_mode(mode: &str) -> Result<ObjectiveContract, AgentError> {
+    let _lock = lock_objective_contract()?;
     let mut contract = load_objective_contract()?.ok_or_else(|| {
         AgentError::Config(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
@@ -482,7 +549,7 @@ pub fn set_objective_contract_behavior_mode(mode: &str) -> Result<ObjectiveContr
     contract.behavior_mode = canonical.clone();
     contract.behavior_directives = objective_behavior_directives_for_mode(&canonical);
     contract.updated_at = now_rfc3339();
-    write_json_file(&objective_contract_path(), &contract)?;
+    save_objective_contract(&contract)?;
     Ok(contract)
 }
 

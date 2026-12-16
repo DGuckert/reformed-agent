@@ -1811,6 +1811,52 @@ fn test_should_force_objective_continuation_for_mission_status_only_turn() {
 }
 
 #[test]
+fn goal_budget_stops_automatic_continuation_and_resume_cannot_bypass_it() {
+    let _guard = env_test_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let _env = EnvSnapshot::capture(&["HERMES_HOME", "HERMES_OBJECTIVE_CONTEXT_AUTOPIN"]);
+    std::env::set_var("HERMES_HOME", tmp.path());
+    std::env::set_var("HERMES_OBJECTIVE_CONTEXT_AUTOPIN", "0");
+    let mut contract = upsert_objective_contract("fixture", false).unwrap();
+    contract.turn_budget = 1;
+    contract.behavior_mode = "mission".into();
+    let path = crate::alpha_runtime::alpha_state_dir().join("objective_contract.json");
+    std::fs::write(path, serde_json::to_vec(&contract).unwrap()).unwrap();
+    let recorder = Arc::new(OfferedToolsRecorder::default());
+    let mut app = build_minimal_test_app_with_state_root(tmp.path().into());
+    app.agent = Arc::new(AgentLoop::new(
+        hermes_agent::AgentConfig {
+            skip_memory: true,
+            skip_context_files: true,
+            background_review_enabled: false,
+            ..Default::default()
+        },
+        Arc::new(AgentToolRegistry::new()),
+        recorder.clone(),
+    ));
+    app.set_session_objective(Some("fixture".into()));
+    app.messages.push(hermes_core::Message::user("run"));
+    block_on_test(app.run_agent()).unwrap();
+    let saved = || load_objective_contract().unwrap().unwrap();
+    assert_eq!(saved().lifecycle_status, "budget_limited");
+    assert_eq!(saved().turns_used, 1);
+    assert!(app.session_objective.is_none());
+    assert!(crate::alpha_runtime::set_objective_contract_lifecycle_status("active", None).is_err());
+    crate::alpha_runtime::continue_objective_contract(1).unwrap();
+    app.set_session_objective(Some("fixture".into()));
+    app.messages.push(hermes_core::Message::user("again"));
+    block_on_test(app.run_agent()).unwrap();
+    assert_eq!(saved().lifecycle_status, "budget_limited");
+    assert_eq!(recorder.offered.lock().unwrap().len(), 2);
+    let same = upsert_objective_contract("fixture", false).unwrap();
+    assert_eq!((same.turns_used, same.turn_budget), (2, 2));
+    assert!(!crate::alpha_runtime::take_objective_turn(&same.id).unwrap());
+    let next = upsert_objective_contract("replacement", false).unwrap();
+    assert!(!crate::alpha_runtime::take_objective_turn(&same.id).unwrap());
+    assert_eq!((next.turns_used, next.turn_budget), (0, 250));
+}
+
+#[test]
 fn objective_continuation_keeps_the_turns_its_first_run_compressed() {
     const STATUS: &str = "I will proceed with the next steps and share updates shortly.";
     struct StatusProvider;
@@ -1918,6 +1964,7 @@ fn objective_continuation_keeps_the_turns_its_first_run_compressed() {
 
     let run = block_on_test(async {
         app.run_agent().await?;
+        assert_eq!(load_objective_contract()?.unwrap().turns_used, 2);
         use hermes_tools::SessionSearchBackend;
         let db = app.state_root.join("sessions.db");
         let backend = hermes_tools::SqliteSessionSearchBackend::new(db.to_str().unwrap_or(""))

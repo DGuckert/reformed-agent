@@ -613,12 +613,61 @@ fn unlimited_turns_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// An isolated agent ignores `HERMES_MAX_TURNS_UNLIMITED`, so its host's cap holds.
+// Each agent run snapshots the remaining allowance. The reservation at
+// dispatch also covers retries, other sessions and changes during a run.
+struct TurnGuard {
+    remaining: std::cell::Cell<u32>,
+    reserve: Box<dyn Fn() -> Result<bool, AgentError> + Send>,
+}
+
+tokio::task_local! {
+    static TURN_GUARD: TurnGuard;
+}
+
+impl AgentLoop {
+    /// Limit all model turns in this future, including follow-up runs.
+    pub async fn with_turn_guard<F: std::future::Future>(
+        remaining: u32,
+        reserve: impl Fn() -> Result<bool, AgentError> + Send + 'static,
+        run: F,
+    ) -> F::Output {
+        let guard = TurnGuard {
+            remaining: std::cell::Cell::new(remaining),
+            reserve: Box::new(reserve),
+        };
+        TURN_GUARD.scope(guard, run).await
+    }
+
+    fn take_turn() -> Result<bool, AgentError> {
+        TURN_GUARD
+            .try_with(|guard| {
+                let remaining = guard.remaining.get();
+                if remaining == 0 || !(guard.reserve)()? {
+                    return Ok(false);
+                }
+                guard.remaining.set(remaining - 1);
+                Ok(true)
+            })
+            .unwrap_or(Ok(true))
+    }
+
+    fn reserve_model_turn() -> Result<(), AgentError> {
+        if Self::take_turn()? {
+            Ok(())
+        } else {
+            Err(AgentError::Config("No more turns available for this run".into()))
+        }
+    }
+}
+
+/// An isolated agent ignores HERMES_MAX_TURNS_UNLIMITED. A scoped turn
+/// budget always applies, even when the configured limit is disabled.
 fn effective_max_turns(config_max_turns: u32, isolated: bool) -> Option<u32> {
-    if config_max_turns == 0 || (!isolated && unlimited_turns_enabled()) {
-        None
-    } else {
-        Some(config_max_turns)
+    let configured = (config_max_turns != 0 && (isolated || !unlimited_turns_enabled()))
+        .then_some(config_max_turns);
+    match TURN_GUARD.try_with(|guard| guard.remaining.get()) {
+        Ok(remaining) => Some(configured.unwrap_or(remaining).min(remaining)),
+        Err(_) => configured,
     }
 }
 

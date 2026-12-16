@@ -248,6 +248,41 @@ impl LlmProvider for CounterReplyProvider {
 }
 
 #[tokio::test]
+async fn goal_guard_caps_both_loops_without_a_summary_request() {
+    for streaming in [false, true] {
+        let mut config = AgentConfig {
+            max_turns: 0,
+            skip_memory: true,
+            skip_context_files: true,
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), Arc::new(CounterReplyProvider));
+        let run = || async {
+            let input = vec![Message::user("hello")];
+            if streaming {
+                agent.run_stream(input, None, Some(Box::new(|_| {}))).await
+            } else {
+                agent.run(input, None).await
+            }
+        };
+        AgentLoop::with_turn_guard(1, || Ok(true), async {
+            assert_eq!(effective_max_turns(0, false), Some(1));
+            assert_eq!(effective_max_turns(20, true), Some(1));
+            let first = run().await.unwrap();
+            assert!(first.finished_naturally);
+            let stopped = run().await.unwrap();
+            assert_eq!(stopped.total_turns, 0);
+            assert!(!stopped.finished_naturally);
+            assert!(!stopped.messages.iter().any(|m| m.role == MessageRole::Assistant));
+        }).await;
+        let denied = AgentLoop::with_turn_guard(2, || Ok(false), run()).await;
+        assert!(matches!(denied, Err(AgentError::Config(_))));
+        assert_eq!(effective_max_turns(0, false), None);
+    }
+}
+
+#[tokio::test]
 async fn test_self_evolution_skill_counter_ticks_each_iteration() {
     for streaming in [false, true] {
         let mut registry = ToolRegistry::new();

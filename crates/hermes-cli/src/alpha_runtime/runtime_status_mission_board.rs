@@ -14,8 +14,10 @@ pub fn summarize_objective_contract(contract: &ObjectiveContract) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "objective_id: {}\nlifecycle_status: {}\nbehavior_mode: {}\nwait_barrier: {}\nconfidence: {:.2}\nutility_terms: {}\nhard_constraints: {}\nhorizons: {}",
+        "objective_id: {}\nturns_used: {}\nturn_budget: {}\nlifecycle_status: {}\nbehavior_mode: {}\nwait_barrier: {}\nconfidence: {:.2}\nutility_terms: {}\nhard_constraints: {}\nhorizons: {}",
         contract.id,
+        contract.turns_used,
+        contract.turn_budget,
         canonical_objective_lifecycle_status(&contract.lifecycle_status),
         canonical_objective_behavior_mode(&contract.behavior_mode),
         summarize_objective_wait_barrier(contract),
