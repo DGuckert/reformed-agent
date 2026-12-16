@@ -69,6 +69,78 @@ async fn a_profile_whose_lock_another_gateway_holds_is_skipped_until_it_is_free(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_cannot_take_the_default_gateways_bot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = child(root, "work", "serve", "A=1");
+    let home = work.1.clone();
+    let mut default = hermes_config::config::GatewayConfig::default();
+    default.platforms.insert(
+        "telegram".into(),
+        hermes_config::PlatformConfig {
+            enabled: true,
+            token: Some("shared".into()),
+            ..Default::default()
+        },
+    );
+    let mut launch = config(root, Arc::new(no_lock));
+    let set = crate::multiplex::profiles_to_serve(root).unwrap();
+    assert!(launch.admit_profiles(&set, &default).is_empty());
+    let supervisor = Supervisor::start(launch, vec![work], vec![]);
+    until(&supervisor, "first launch", |c| {
+        running(c, "work").is_some()
+    })
+    .await;
+    fs::write(
+        home.join("gateway.json"),
+        r#"{"platforms":{"telegram":{"enabled":true,"token":"shared"}}}"#,
+    )
+    .unwrap();
+    request_restart(&home).unwrap();
+    until(&supervisor, "conflicting settings", |c| {
+        matches!(c.get("work"), Some(ChildState::Held { .. }))
+    })
+    .await;
+    supervisor.stop().await;
+    assert_eq!(starts(&home), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacement_checks_the_running_siblings_original_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = child(root, "work", "serve", "A=1");
+    let other = child(root, "other", "serve", "A=1");
+    let home = work.1.clone();
+    let sibling = other.1.clone();
+    let set_bot = |dir: &Path, id: &str| {
+        let settings = format!("platforms: {{telegram: {{enabled: true, token: {id}}}}}");
+        fs::write(dir.join("cli-config.yaml"), settings).unwrap();
+    };
+    set_bot(&home, "one");
+    set_bot(&sibling, "two");
+    let supervisor = Supervisor::start(config(root, Arc::new(no_lock)), vec![work, other], vec![]);
+    until(&supervisor, "both children", |c| {
+        running(c, "work").is_some() && running(c, "other").is_some()
+    })
+    .await;
+    let owner = running(&supervisor.status().children, "other");
+    // An edit on disk does not change the settings of the running sibling.
+    set_bot(&sibling, "three");
+    set_bot(&home, "two");
+    request_restart(&home).unwrap();
+    until(&supervisor, "replacement decision", |c| {
+        matches!(c.get("work"), Some(ChildState::Held { .. })) || starts(&home) > 1
+    })
+    .await;
+    let states = supervisor.status().children;
+    supervisor.stop().await;
+    assert_eq!(starts(&home), 1);
+    assert!(matches!(states["work"], ChildState::Held { .. }));
+    assert_eq!(running(&states, "other"), owner);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn park_unpark_and_restart_act_on_one_child_only() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -8,6 +8,7 @@
 //! only: no `.env` is loaded into the process environment, and credentials are compared by keyed
 //! fingerprint and never printed.
 
+mod admission;
 mod child;
 mod control;
 mod credentials;

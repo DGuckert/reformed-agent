@@ -100,17 +100,13 @@ pub fn supervisor_holds(
         .map(|profile| (profile, true));
     let children = waiting.into_iter().map(|profile| (profile, false));
     for ((name, home), independent) in independent.chain(children) {
-        let Some(files) = read_profile(name, home, &mut plan.blockers) else {
-            held.insert(name.clone(), "its settings could not be read");
+        let Some(files) = super::credentials::launch_profile(name, home) else {
+            held.insert(name.clone(), super::admission::UNREADABLE);
             continue;
         };
         claim_credentials(name, &files, &fingerprints, &mut holders, &mut plan);
         if plan.colliding.last() == Some(name) {
-            held.insert(
-                name.clone(),
-                "another profile holds the same bot credential; see \
-                 `reformed gateway migrate --multiplex --dry-run`",
-            );
+            held.insert(name.clone(), super::admission::CONFLICT);
             // A blocked child never launches its other bots.
             if !independent {
                 holders.retain(|_, owner| *owner != name);

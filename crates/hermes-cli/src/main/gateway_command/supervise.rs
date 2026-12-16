@@ -24,9 +24,12 @@ fn profile_supervisor_for(
     {
         return Ok(None);
     }
-    use hermes_gateway::multiplex::{profiles_to_serve, supervisor_holds, Supervisor};
+    use hermes_gateway::multiplex::{profiles_to_serve, Supervisor, SupervisorConfig};
     let set = profiles_to_serve(root)?;
-    let holds = supervisor_holds(&set, config, |home| gateway_lock_holder(home).is_some());
+    let args = SUPERVISED_CHILD_ARGS.map(Into::into).to_vec();
+    let lock = Arc::new(gateway_lock_holder);
+    let mut supervisor = SupervisorConfig::new(root.into(), program()?, args, lock);
+    let holds = supervisor.admit_profiles(&set, config);
     let (mut children, mut held) = (Vec::new(), Vec::new());
     for (name, home) in set.served.into_iter().skip(1).chain(set.parked) {
         if let Some(reason) = holds.get(&name) {
@@ -38,10 +41,6 @@ fn profile_supervisor_for(
             children.push((name, home));
         }
     }
-    let args = SUPERVISED_CHILD_ARGS.map(Into::into).to_vec();
-    let lock = Arc::new(gateway_lock_holder);
-    let config =
-        hermes_gateway::multiplex::SupervisorConfig::new(root.into(), program()?, args, lock);
     let names: Vec<&str> = children.iter().map(|(name, _)| name.as_str()).collect();
     if !names.is_empty() {
         println!(
@@ -49,7 +48,7 @@ fn profile_supervisor_for(
             names.join(", ")
         );
     }
-    Ok(Some(Supervisor::start(config, children, held)))
+    Ok(Some(Supervisor::start(supervisor, children, held)))
 }
 
 /// A warning when `home`'s `.env` can be read by other users. Every child runs as the same user,
@@ -147,7 +146,8 @@ fn supervised_profile_action(
                 Err(std::io::Error::other(message))
             });
         }
-        ChildState::Elsewhere { .. } | ChildState::Held { .. } => {
+        ChildState::Parked if gateway_lock_holder(home).is_none() => {}
+        ChildState::Elsewhere { .. } | ChildState::Held { .. } | ChildState::Parked => {
             // Stop the independent gateway through its normal command. Park first
             // so the supervisor won't take over as soon as its lock is released.
             if action == "stop" {
@@ -459,6 +459,24 @@ mod gateway_supervise_tests {
             cli, status, None, false, false, false, None, false, false, false, false,
         );
         done.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_parked_profile_with_a_live_owner_uses_its_own_gateway() {
+        use std::os::unix::io::AsRawFd;
+        let (_tmp, work) = supervised(ChildState::Parked);
+        hermes_gateway::multiplex::park(&work).unwrap();
+        let lock = std::fs::File::create(work.join("gateway.lock")).unwrap();
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+        for action in ["status", "start", "restart", "stop"] {
+            assert_eq!(act(&work, action, true), None, "{action}");
+            assert!(work.join(PARKED_MARKER).is_file());
+            assert!(!work.join(RESTART_MARKER).exists());
+        }
+        drop(lock);
+        assert!(act(&work, "restart", true).unwrap().contains("is parked"));
+        assert!(!work.join(RESTART_MARKER).exists());
     }
 
     #[cfg(unix)]

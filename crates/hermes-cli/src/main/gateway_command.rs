@@ -80,6 +80,9 @@ async fn run_gateway(
 ) -> Result<(), AgentError> {
     let home = hermes_state_root(&cli);
     let action_here = action.as_deref();
+    // The per-user launchd service belongs to the default gateway.
+    #[cfg(target_os = "macos")]
+    let default_profile = hermes_cli::profiles::root_of_home(&home) == home;
     if let Some(done) = supervised_profile_action(
         &home,
         action_here,
@@ -106,7 +109,7 @@ async fn run_gateway(
         }
         Some("restart") => {
             #[cfg(target_os = "macos")]
-            if try_restart_gateway_service()? {
+            if default_profile && try_restart_gateway_service()? {
                 println!("Gateway service restarted.");
                 return Ok(());
             }
@@ -134,7 +137,7 @@ async fn run_gateway(
         }
         None | Some("run") | Some("start") => {
             #[cfg(target_os = "macos")]
-            if matches!(action.as_deref(), Some("start")) && try_start_gateway_service()? {
+            if default_profile && action_here == Some("start") && try_start_gateway_service()? {
                 println!("Gateway service started.");
                 return Ok(());
             }
@@ -474,7 +477,7 @@ async fn run_gateway(
         #[cfg(not(windows))]
         Some("stop") => {
             #[cfg(target_os = "macos")]
-            if try_stop_gateway_service()? {
+            if default_profile && try_stop_gateway_service()? {
                 println!("Gateway service stopped.");
                 return Ok(());
             }

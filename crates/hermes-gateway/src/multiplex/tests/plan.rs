@@ -488,6 +488,95 @@ fn planning_writes_nothing_under_the_home() {
 }
 
 #[test]
+fn a_new_independent_gateway_reserves_its_bot_even_after_supervisor_startup() {
+    use crate::multiplex::admission::{LaunchClaims, CONFLICT, UNREADABLE};
+    use crate::multiplex::LockCheck;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = profile(root, "work", "", "");
+    let parked = profile(root, "parked", "", "A=1");
+    fs::write(parked.join(PARKED_MARKER), "").unwrap();
+    let label = "platforms: {telegram: {enabled: true, token: shared}}";
+    fs::write(work.join("cli-config.yaml"), label).unwrap();
+    let mut claims = LaunchClaims::new();
+    claims.configure(&Default::default());
+    let other = profile(root, "other", "gateway: {standalone: true}", "");
+    let locked = other.clone();
+    let lock: LockCheck = std::sync::Arc::new(move |path| (path == locked).then_some(None));
+    let free: LockCheck = std::sync::Arc::new(|_| None);
+    fs::write(other.join("cli-config.yaml"), label).unwrap();
+    assert_eq!(claims.reserve(root, "work", &work, &lock), Err(CONFLICT));
+    fs::write(other.join("cli-config.yaml"), "[").unwrap();
+    assert_eq!(
+        claims.reserve(root, "work", &work, &lock),
+        Err("a running profile's settings could not be read")
+    );
+    assert_eq!(claims.reserve(root, "parked", &parked, &lock), Ok(()));
+    claims.release("parked");
+    fs::write(other.join("cli-config.yaml"), "gateway: {}").unwrap();
+    assert_eq!(claims.reserve(root, "work", &work, &lock), Ok(()));
+    claims.release("work");
+    fs::write(other.join("cli-config.yaml"), label).unwrap();
+    assert_eq!(claims.reserve(root, "work", &work, &free), Ok(()));
+    claims.release("work");
+    let broken = root.join("broken");
+    fs::create_dir(&broken).unwrap();
+    fs::write(broken.join("profiles"), "").unwrap();
+    assert_eq!(
+        claims.reserve(&broken, "work", &work, &free),
+        Err("the profile list could not be read")
+    );
+    fs::write(work.join("cli-config.yaml"), "[").unwrap();
+    assert_eq!(claims.reserve(root, "work", &work, &free), Err(UNREADABLE));
+}
+
+#[test]
+fn child_admission_uses_all_gateway_files_in_startup_order() {
+    use crate::multiplex::{profiles_to_serve, supervisor_holds};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = profile(root, "work", "", "");
+    let yaml = "platforms: {telegram: {enabled: true, token: shared}}";
+    let other = "platforms: {telegram: {enabled: true, token: different}}";
+    let base = home.join("config.yaml");
+    let cli = home.join("cli-config.yaml");
+    let json = home.join("gateway.json");
+    fs::write(&cli, yaml).unwrap();
+    let mut config = hermes_config::config::GatewayConfig::default();
+    config.platforms.insert(
+        "telegram".into(),
+        hermes_config::PlatformConfig {
+            enabled: true,
+            token: Some("shared".into()),
+            ..Default::default()
+        },
+    );
+    let set = profiles_to_serve(root).unwrap();
+    let held = || supervisor_holds(&set, &config, |_| false).contains_key("work");
+    assert!(held());
+    fs::remove_file(&cli).unwrap();
+    fs::write(
+        &json,
+        r#"{"platforms":{"telegram":{"enabled":true,"token":"shared"}}}"#,
+    )
+    .unwrap();
+    assert!(held());
+    fs::write(&base, other).unwrap();
+    assert!(!held());
+    fs::write(&cli, yaml).unwrap();
+    assert!(held());
+    fs::write(&base, yaml).unwrap();
+    fs::write(&cli, other).unwrap();
+    assert!(!held());
+    fs::write(&cli, "[").unwrap();
+    assert!(held());
+    fs::remove_file(&cli).unwrap();
+    fs::write(&base, other).unwrap();
+    fs::write(json, "{").unwrap();
+    assert!(held());
+}
+
+#[test]
 fn running_gateways_reserve_credentials_before_new_or_parked_children() {
     use crate::multiplex::{profiles_to_serve, supervisor_holds};
     let tmp = tempfile::tempdir().unwrap();

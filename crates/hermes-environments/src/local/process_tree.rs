@@ -95,6 +95,30 @@ pub fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     spawn_locked(cmd)
 }
 
+/// Supervised gateways start local commands in their own process groups. Give
+/// the gateway a private session so those groups still belong to it after exit.
+#[cfg(unix)]
+pub fn spawn_supervised(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+    // SAFETY: the child hook calls only setsid and reads errno before exec.
+    unsafe {
+        cmd.pre_exec(new_session);
+    }
+    spawn_locked(cmd)
+}
+
+#[cfg(unix)]
+fn new_session() -> io::Result<()> {
+    // SAFETY: setsid has no arguments and only affects the calling process.
+    if unsafe { libc::setsid() } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Windows job objects already own child jobs across process groups.
+#[cfg(windows)]
+pub use spawn as spawn_supervised;
+
 /// Spawns a macOS PTY child whose fork hook establishes its own session and
 /// process group via `setsid()`.
 #[cfg(target_os = "macos")]
@@ -205,6 +229,35 @@ impl ProcessTree {
     /// Stops every process in the tree (SIGKILL).
     pub fn kill(&self) -> io::Result<()> {
         self.signal(libc::SIGKILL)
+    }
+
+    /// Finish local groups left by a supervised gateway. Call only before
+    /// reaping its private session leader so that the session ID stays reserved.
+    #[cfg(target_os = "macos")]
+    pub fn kill_session_jobs(&self) -> io::Result<()> {
+        // A failed wait cannot establish that we still own this session ID.
+        has_exited_unreaped(self.pgid as u32)?;
+        let pids = list_pids(None, 256).ok_or_else(io::Error::last_os_error)?;
+        let mut result = Ok(());
+        for pid in pids {
+            // Check membership on both sides of the group lookup. A PID can
+            // disappear or be reused between the listing and either query.
+            // SAFETY: getsid and getpgid only read kernel metadata.
+            let in_session = || unsafe { libc::getsid(pid) } == self.pgid;
+            if pid <= 1 || pid == self.pgid || !in_session() {
+                continue;
+            }
+            let group = unsafe { libc::getpgid(pid) };
+            if group <= 1 || group == self.pgid || !in_session() {
+                continue;
+            }
+            if let Err(err) = kill_group(group, libc::SIGKILL) {
+                if err.raw_os_error() != Some(libc::ESRCH) && !group_has_exited(group) {
+                    result = Err(err);
+                }
+            }
+        }
+        result
     }
 
     /// Whether every member has ended within 2 seconds of a kill. kill(2)
@@ -505,6 +558,11 @@ fn parse_proc_stat(pid: libc::pid_t, stat: &[u8]) -> Option<ProcStat> {
 /// refused a signal is never taken for one that has ended.
 #[cfg(target_os = "macos")]
 fn list_pgrp_pids(pgid: libc::pid_t, initial_cap: usize) -> Option<Vec<libc::pid_t>> {
+    list_pids(Some(pgid), initial_cap)
+}
+
+#[cfg(target_os = "macos")]
+fn list_pids(group: Option<libc::pid_t>, initial_cap: usize) -> Option<Vec<libc::pid_t>> {
     use std::mem::size_of;
 
     let mut pids: Vec<libc::pid_t> = vec![0; initial_cap];
@@ -513,7 +571,13 @@ fn list_pgrp_pids(pgid: libc::pid_t, initial_cap: usize) -> Option<Vec<libc::pid
         // SAFETY: `pids` holds `bytes` bytes and the call writes at most
         // that many. It returns the number of pids, zombies included, and 0
         // on failure.
-        let listed = unsafe { libc::proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), bytes) };
+        let listed = unsafe {
+            let buffer = pids.as_mut_ptr().cast();
+            match group {
+                Some(pgid) => libc::proc_listpgrppids(pgid, buffer, bytes),
+                None => libc::proc_listallpids(buffer, bytes),
+            }
+        };
         if listed <= 0 {
             return None;
         }
@@ -776,6 +840,23 @@ mod unit_tests {
     use super::*;
 
     #[cfg(unix)]
+    #[test]
+    fn a_supervised_session_has_its_own_group_and_cannot_start_twice() {
+        if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+            let test = "local::process_tree::unit_tests::a_supervised_session_has_its_own_group_and_cannot_start_twice";
+            let child = crate::local::tests::child_test_command(test, &[]);
+            assert!(crate::local::tests::child_passed(child));
+            return;
+        }
+        new_session().unwrap();
+        let pid = i32::try_from(std::process::id()).unwrap();
+        // SAFETY: both queries read the calling process's identifiers.
+        let ids = unsafe { (libc::getsid(0), libc::getpgrp()) };
+        assert_eq!(ids, (pid, pid));
+        assert_eq!(new_session().unwrap_err().raw_os_error(), Some(libc::EPERM));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn unix_wait_unreaped_polling_and_sigcont_error_filter() {
         let mut child = Command::new("sh")
@@ -812,6 +893,10 @@ mod unit_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_list_pgrp_pids_handles_empty_and_resizes_buffer() {
+        let missing = ProcessTree {
+            pgid: libc::pid_t::MAX,
+        };
+        assert!(missing.kill_session_jobs().is_err());
         assert!(list_pgrp_pids(-1, 16).is_none());
         assert!(!group_has_exited_from(None));
         // SAFETY: `getpgrp` reads no memory.

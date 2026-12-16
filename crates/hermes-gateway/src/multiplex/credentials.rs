@@ -126,6 +126,27 @@ pub(super) fn read_profile(
     })
 }
 
+/// Check the same file layers as child startup without loading them into the parent.
+/// The migration dry run deliberately reports the extra files as unresolved.
+pub(super) fn launch_profile(name: &str, home: &Path) -> Option<ProfileFiles> {
+    let mut profile = read_profile(name, home, &mut Vec::new())?;
+    let json = home.join("gateway.json");
+    if json.try_exists().ok()? {
+        let base = hermes_config::loader::load_from_json(&json).ok()?;
+        profile.config = if home.join("config.yaml").try_exists().ok()? {
+            hermes_config::merge_configs(&profile.config, &base)
+        } else {
+            base
+        };
+    }
+    let cli = home.join("cli-config.yaml");
+    if cli.try_exists().ok()? {
+        let overlay = load_user_config_file(&cli).ok()?;
+        profile.config = hermes_config::merge_configs(&overlay, &profile.config);
+    }
+    Some(profile)
+}
+
 /// The bot credentials `name` would use, with a line in `unresolved` for each enabled platform
 /// whose credential the files do not settle.
 pub(super) fn credentials(

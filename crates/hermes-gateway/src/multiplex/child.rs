@@ -29,6 +29,7 @@ pub const CHILD_ENV_ALLOW: &[&str] = &[
     "LC_CTYPE",
     "TZ",
     "RUST_LOG",
+    "HERMES_MANAGED_DIR",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -90,6 +91,28 @@ pub fn dotenv_keys(home: &Path) -> BTreeSet<String> {
         .filter_map(dotenv_assignment)
         .map(|(key, _)| key.to_string())
         .collect()
+}
+
+/// Resolve the profile and the administrator's directory before changing the child's
+/// working directory. Startup also looks for project settings in that directory.
+pub(super) fn profile_command(
+    config: &super::supervisor::SupervisorConfig,
+    home: &Path,
+    token: &str,
+) -> std::io::Result<tokio::process::Command> {
+    let home = std::path::absolute(home)?;
+    let mut env = child_env((config.env)(), &config.root_env_keys, &home, token);
+    for (key, value) in &mut env {
+        if key.eq_ignore_ascii_case("HERMES_MANAGED_DIR") && !value.is_empty() {
+            *value = std::path::absolute(&*value)?.into_os_string();
+        }
+    }
+    let mut command = child_command(&config.program, &config.args, env);
+    // The re-executed test binary records coverage in the same run.
+    #[cfg(all(test, coverage))]
+    command.envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")));
+    command.current_dir(home);
+    Ok(command)
 }
 
 /// `program args`, run with exactly `env`, stdin and stdout piped to the supervisor and stderr

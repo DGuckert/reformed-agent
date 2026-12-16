@@ -827,7 +827,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
-          -p hermes-gateway --lib -- reply_recovery
+          -p hermes-gateway --lib -- reply_recovery a_separate_tool_group_ends_on_
       - name: Native tests with line coverage
         id: macos_coverage
         if: ${{ !cancelled() }}

@@ -45,6 +45,17 @@ fn a_child_keeps_only_allowed_variables_and_gets_its_home_and_token() {
 }
 
 #[test]
+fn a_child_keeps_the_managed_directory_unless_the_default_profile_set_it() {
+    let current = || env(&[("HERMES_MANAGED_DIR", "managed")]);
+    let home = Path::new("work");
+    let kept = strings(child_env(current(), &BTreeSet::new(), home, "t"));
+    let directory = ("HERMES_MANAGED_DIR".to_string(), "managed".to_string());
+    assert!(kept.contains(&directory));
+    let root_keys = BTreeSet::from(["hermes_managed_dir".into()]);
+    assert!(!strings(child_env(current(), &root_keys, home, "t")).contains(&directory));
+}
+
+#[test]
 fn what_the_default_profiles_env_sets_and_proxy_credentials_never_pass() {
     let proxy_with_creds = format!("http://{}@proxy:3128", "proxy-user");
     let launch = env(&[

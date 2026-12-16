@@ -12,7 +12,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::child::{child_command, child_env, is_ready_line};
+use super::child::{is_ready_line, profile_command};
 use super::control::{
     remove_status, take_restart_request, write_status, ChildState, ChildrenStatus,
 };
@@ -29,11 +29,12 @@ pub struct SupervisorConfig {
     /// The program and arguments that run one profile's gateway: `reformed gateway run`.
     pub program: PathBuf,
     pub args: Vec<OsString>,
-    /// The supervisor's environment, from which [`child_env`] takes what a child keeps.
+    /// The supervisor's environment, from which [`super::child_env`] takes what a child keeps.
     pub env: fn() -> Vec<(OsString, OsString)>,
     /// The keys the default profile's `.env` sets, which no child keeps.
     pub root_env_keys: BTreeSet<String>,
     pub lock_check: LockCheck,
+    claims: Mutex<super::admission::LaunchClaims>,
     /// How often park and restart requests are checked: 2 s.
     pub poll: Duration,
     /// The first wait after a crash, doubled for each crash in a row: 1 s.
@@ -49,6 +50,20 @@ pub struct SupervisorConfig {
 }
 
 impl SupervisorConfig {
+    /// Check the initial order, then keep the default gateway's effective settings
+    /// for the checks immediately before each child launch.
+    pub fn admit_profiles(
+        &mut self,
+        set: &super::ServedSet,
+        config: &hermes_config::config::GatewayConfig,
+    ) -> std::collections::BTreeMap<String, &'static str> {
+        self.claims
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .configure(config);
+        super::supervisor_holds(set, config, |home| (self.lock_check)(home).is_some())
+    }
+
     /// The production timings, running `program args`.
     pub fn new(
         root: PathBuf,
@@ -63,6 +78,7 @@ impl SupervisorConfig {
             args,
             env: || std::env::vars_os().collect(),
             lock_check,
+            claims: Mutex::new(super::admission::LaunchClaims::new()),
             poll: Duration::from_secs(2),
             backoff_base: Duration::from_secs(1),
             backoff_cap: Duration::from_secs(300),
@@ -199,8 +215,25 @@ impl Watcher {
             } else if let Some(pid) = (config.lock_check)(&self.home) {
                 (ChildState::Elsewhere { pid }, config.elsewhere_retry)
             } else {
+                let reservation = config
+                    .claims
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reserve(&config.root, &self.name, &self.home, &config.lock_check);
+                if let Err(reason) = reservation {
+                    self.set(ChildState::Held {
+                        reason: reason.into(),
+                    });
+                    return;
+                }
                 self.set(ChildState::Starting);
-                match self.run_once().await {
+                let ended = self.run_once().await;
+                config
+                    .claims
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .release(&self.name);
+                match ended {
                     Ended::Exited { stable } => {
                         crashes = if stable { 0 } else { crashes };
                         let delay = backoff_delay(config.backoff_base, config.backoff_cap, crashes);
@@ -243,10 +276,10 @@ impl Watcher {
     async fn run_once(&mut self) -> Ended {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let config = self.config.clone();
-        let env = child_env((config.env)(), &config.root_env_keys, &self.home, &token);
-        let mut command = child_command(&config.program, &config.args, env);
-        let (mut child, tree) = match hermes_environments::local::process_tree::spawn(&mut command)
-        {
+        let launch = profile_command(&config, &self.home, &token).and_then(|mut command| {
+            hermes_environments::local::process_tree::spawn_supervised(&mut command)
+        });
+        let (mut child, tree) = match launch {
             Ok(spawned) => spawned,
             Err(err) => {
                 tracing::warn!(profile = %self.name, %err, "multi-profile gateway: child not started");
@@ -363,7 +396,10 @@ pub(super) async fn stop_child(
         }
     };
     let _ = tokio::time::timeout(grace, shutdown).await;
-    let _ = tree.kill();
+    let result = tree.kill();
+    #[cfg(target_os = "macos")]
+    let result = tree.kill_session_jobs().and(result);
+    tracing::debug!(?result, "multi-profile gateway: child process tree cleanup");
     // Reap the leader, including when it exited whilst we waited for the group.
     let _ = child.kill().await;
     let _ = child.wait().await;

@@ -33,8 +33,36 @@ fn fake_child() {
     starts.push_str("start\n");
     fs::write(home.join("starts"), starts).unwrap();
     let mode = fs::read_to_string(home.join("mode")).unwrap_or_default();
+    if mode == "working-dir"
+        && std::env::current_dir().unwrap().canonicalize().unwrap() == home.canonicalize().unwrap()
+    {
+        fs::write(home.join("in-home"), []).unwrap();
+    }
     if mode == "crash" {
         std::process::exit(3);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if mode == "job-stop" || mode == "job-crash" {
+        use std::os::unix::process::CommandExt;
+        // Like an ordinary local tool, this job has its own process group.
+        // A finite sleep also bounds its lifetime if the regression returns.
+        let job = std::process::Command::new("sleep")
+            .arg("20")
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        fs::write(home.join("job"), job.id().to_string()).unwrap();
+        // Only the supervisor can clean up this job after the gateway exits.
+        drop(job);
+        println!("\n{}", ready_line(&token));
+        if mode == "job-crash" {
+            wait_for_release(&home);
+            std::process::exit(3);
+        }
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
+        return;
     }
     let _ = hermes_config::load_config(None);
     let dump = |env: Vec<(String, String)>| -> String {
@@ -130,6 +158,27 @@ fn launch_env() -> Vec<(OsString, OsString)> {
     env
 }
 
+#[test]
+fn relative_settings_paths_keep_their_meaning_after_changing_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = config(tmp.path(), Arc::new(no_lock));
+    config.env = || vec![("HERMES_MANAGED_DIR".into(), "shared-settings".into())];
+    let home = Path::new("profiles/work");
+    let cmd = crate::multiplex::child::profile_command(&config, home, "t").unwrap();
+    let command = cmd.as_std();
+    let home = std::path::absolute(home).unwrap();
+    assert_eq!(command.get_current_dir(), Some(home.as_path()));
+    let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+    assert_eq!(
+        env[std::ffi::OsStr::new("HERMES_HOME")],
+        Some(home.as_os_str())
+    );
+    assert_eq!(
+        env[std::ffi::OsStr::new("HERMES_MANAGED_DIR")],
+        Some(std::path::absolute("shared-settings").unwrap().as_os_str())
+    );
+}
+
 fn no_lock(_home: &Path) -> Option<Option<u32>> {
     None
 }
@@ -208,6 +257,17 @@ async fn persisted_status_names_this_supervisor_and_cleanup_tolerates_a_director
     assert_eq!(supervisor.status().supervisor_pid, std::process::id());
     supervisor.stop().await;
     assert!(path.is_dir());
+}
+
+#[tokio::test]
+async fn a_supervised_child_loads_project_settings_only_in_its_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = child(tmp.path(), "work", "working-dir", "A=1");
+    let home = work.1.clone();
+    let supervisor = Supervisor::start(config(tmp.path(), Arc::new(no_lock)), vec![work], vec![]);
+    until(&supervisor, "ready", |c| running(c, "work").is_some()).await;
+    supervisor.stop().await;
+    assert!(home.join("in-home").is_file());
 }
 
 #[tokio::test]
@@ -453,6 +513,59 @@ async fn assert_pid_dead(pid: u32) {
     })
     .await
     .unwrap_or_else(|_| panic!("pid {pid} survived gateway shutdown"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_separate_tool_group_ends_on_park() {
+    assert_tool_group_ends("job-stop").await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_separate_tool_group_ends_on_crash() {
+    assert_tool_group_ends("job-crash").await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn assert_tool_group_ends(mode: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = child(root, "work", mode, "A=1");
+    let other = child(root, "other", "serve", "A=2");
+    let home = work.1.clone();
+    let mut launch = config(root, Arc::new(no_lock));
+    launch.backoff_base = Duration::from_secs(30);
+    launch.backoff_cap = launch.backoff_base;
+    let supervisor = Supervisor::start(launch, vec![work, other], vec![]);
+    until(&supervisor, "both gateways", |c| {
+        running(c, "work").is_some() && running(c, "other").is_some()
+    })
+    .await;
+    let other_pid = running(&supervisor.status().children, "other").unwrap();
+    let job: u32 = fs::read_to_string(home.join("job"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(pid_is_alive(job));
+    if mode == "job-crash" {
+        fs::write(home.join("proceed"), []).unwrap();
+    } else {
+        crate::multiplex::park(&home).unwrap();
+    }
+    until(&supervisor, "shutdown", |c| {
+        matches!(
+            c.get("work"),
+            Some(ChildState::Parked | ChildState::Waiting { .. })
+        )
+    })
+    .await;
+    assert_pid_dead(job).await;
+    let sibling_healthy = running(&supervisor.status().children, "other") == Some(other_pid)
+        && pid_is_alive(other_pid);
+    supervisor.stop().await;
+    assert!(sibling_healthy);
+    assert_eq!(starts(&home), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

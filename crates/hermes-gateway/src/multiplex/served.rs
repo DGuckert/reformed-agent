@@ -33,9 +33,29 @@ pub fn profiles_to_serve(root: &Path) -> std::io::Result<ServedSet> {
         served: vec![("default".to_string(), root.to_path_buf())],
         ..ServedSet::default()
     };
+    let named = named_homes(root, &mut set.invalid)?;
+    set.invalid.sort();
+    for (name, home) in named {
+        let list = if profile_is_standalone(&home) {
+            &mut set.standalone
+        } else if home.join(PARKED_MARKER).try_exists()? {
+            &mut set.parked
+        } else {
+            &mut set.served
+        };
+        list.push((name, home));
+    }
+    Ok(set)
+}
+
+/// Discover profile homes without loading every profile's settings.
+pub(super) fn named_homes(
+    root: &Path,
+    invalid: &mut Vec<String>,
+) -> std::io::Result<Vec<(String, PathBuf)>> {
     let entries = match std::fs::read_dir(root.join("profiles")) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(set),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err),
     };
     let mut named = Vec::new();
@@ -50,7 +70,7 @@ pub fn profiles_to_serve(root: &Path) -> std::io::Result<ServedSet> {
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == "default" || !is_profile_name(&name) {
-            set.invalid.push(name);
+            invalid.push(name);
         } else if home.join("config.yaml").try_exists()?
             || home.join(".env").try_exists()?
             || home.join("cli-config.yaml").try_exists()?
@@ -60,18 +80,7 @@ pub fn profiles_to_serve(root: &Path) -> std::io::Result<ServedSet> {
         }
     }
     named.sort();
-    set.invalid.sort();
-    for (name, home) in named {
-        let list = if profile_is_standalone(&home) {
-            &mut set.standalone
-        } else if home.join(PARKED_MARKER).try_exists()? {
-            &mut set.parked
-        } else {
-            &mut set.served
-        };
-        list.push((name, home));
-    }
-    Ok(set)
+    Ok(named)
 }
 
 /// `gateway.standalone: true` in `home`'s `config.yaml`. A file that does not load reads as
