@@ -359,6 +359,20 @@ fn stream_tool_call_buffer_matches_key_or_call_id_and_handles_missing_ids() {
         true,
     );
     assert_eq!(with_content.message.content.as_deref(), Some("final"));
+
+    // incomplete_response whose parsed status was "completed" ("stop") is still overridden to the incomplete reason (kills == -> != at api_bridge.rs:532).
+    let overridden = CodexProvider::finalize_collected_stream(
+        None,
+        Some(json!({
+            "status": "completed",
+            "incomplete_details": {"reason": "content_filter"},
+            "output": []
+        })),
+        String::new(),
+        "gpt-5.5",
+        false,
+    );
+    assert_eq!(overridden.finish_reason.as_deref(), Some("content_filter"));
 }
 
 #[test]

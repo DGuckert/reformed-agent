@@ -239,4 +239,8 @@ fn disk_guardrail_skips_space_check_when_sessions_dir_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing-sessions-dir");
     App::enforce_session_snapshot_guardrails(&missing, &missing.join("current.json")).unwrap();
+    assert!(!snapshot_cwd_matches(
+        &missing.to_string_lossy(),
+        dir.path()
+    ));
 }

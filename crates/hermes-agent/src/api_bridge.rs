@@ -176,10 +176,8 @@ impl CodexProvider {
             ));
         }
         self.transport_policy = policy;
-        self.client = build_provider_http_client_with_policy(
-            self.request_timeout,
-            self.effective_transport_policy(),
-        )?;
+        let effective = self.effective_transport_policy();
+        self.client = build_provider_http_client_with_policy(self.request_timeout, effective)?;
         self.client_build_error = None;
         Ok(self)
     }
@@ -526,17 +524,17 @@ impl CodexProvider {
                 return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
             }
         }
-        if let Some(response) = incomplete_response {
-            if let Ok(mut parsed) = Self::parse_response(&response) {
-                parsed.message.tool_calls = None;
-                if parsed.finish_reason.is_none() || parsed.finish_reason.as_deref() == Some("stop")
-                {
-                    let reason = codex_guard::extract_incomplete_reason(&response);
-                    parsed.finish_reason =
-                        Some(codex_guard::map_responses_status("incomplete", reason));
-                }
-                return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
+        if let Some((response, mut parsed)) = incomplete_response
+            .as_ref()
+            .and_then(|response| Self::parse_response(response).ok().map(|p| (response, p)))
+        {
+            parsed.message.tool_calls = None;
+            if parsed.finish_reason.is_none() || parsed.finish_reason.as_deref() == Some("stop") {
+                let reason = codex_guard::extract_incomplete_reason(response);
+                parsed.finish_reason =
+                    Some(codex_guard::map_responses_status("incomplete", reason));
             }
+            return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
         }
         let finish_reason = if saw_completed { "stop" } else { "incomplete" };
         LlmResponse {

@@ -37,14 +37,15 @@ pub(crate) fn tag_anthropic_blocks_with_issuer(
     blocks
         .into_iter()
         .map(|mut block| {
-            if is_thinking_block(&block) {
-                if let Some(obj) = block.as_object_mut() {
-                    if let Some(ref h) = host {
-                        obj.insert(ISSUER_HOST_KEY.to_string(), Value::String(h.clone()));
-                    }
-                    if let Some(m) = model {
-                        obj.insert(ISSUER_MODEL_KEY.to_string(), Value::String(m.to_string()));
-                    }
+            if let Some(obj) = is_thinking_block(&block)
+                .then(|| block.as_object_mut())
+                .flatten()
+            {
+                if let Some(ref h) = host {
+                    obj.insert(ISSUER_HOST_KEY.to_string(), Value::String(h.clone()));
+                }
+                if let Some(m) = model {
+                    obj.insert(ISSUER_MODEL_KEY.to_string(), Value::String(m.to_string()));
                 }
             }
             block
@@ -161,5 +162,11 @@ mod tests {
         assert!(filter_anthropic_blocks_for_issuer(&[json!("only-str")], None, None).is_none());
         let untagged = tag_anthropic_blocks_with_issuer(legacy.clone(), None, None);
         assert_eq!(untagged, legacy);
+        let host_only = tag_anthropic_blocks_with_issuer(
+            vec![json!({"type": "thinking", "thinking": "h"})],
+            Some("https://api.anthropic.com"),
+            None,
+        );
+        assert_eq!(host_only[0][ISSUER_HOST_KEY], "api.anthropic.com");
     }
 }
