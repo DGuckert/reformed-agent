@@ -57,6 +57,10 @@ use crate::runtime_tool_wiring::{connect_configured_mcp_servers, wire_stdio_clar
 use crate::terminal_backend::build_terminal_backend;
 use crate::tui::StreamHandle;
 
+#[path = "app/app_impl_interaction/snapshot_replay.rs"]
+mod snapshot_replay;
+pub use snapshot_replay::{resume_snapshot_message, resume_snapshot_messages};
+
 // Keep these includes in original item order. This is a layout-only split that
 // leaves the app surface in the same module namespace while making each major
 // subsystem independently reviewable.

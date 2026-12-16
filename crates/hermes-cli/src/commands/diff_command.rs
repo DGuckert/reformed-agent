@@ -42,6 +42,14 @@ pub(super) async fn handle_diff_command(
     Ok(CommandResult::Handled)
 }
 
+/// Use the terminal workspace for both snapshot selection and persistence.
+/// Resolve relative overrides before saving so another launch can match them.
+pub fn snapshot_workspace() -> Option<PathBuf> {
+    let selected =
+        std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.to_string_lossy().trim().is_empty());
+    std::path::absolute(diff_cwd(selected).ok()?).ok()
+}
+
 /// The folder `/diff` reads and `/init` writes AGENTS.md in: `TERMINAL_CWD`
 /// when set, as for the terminal tool, else the process's working directory.
 pub(super) fn diff_cwd(terminal_cwd: Option<OsString>) -> Result<PathBuf, String> {

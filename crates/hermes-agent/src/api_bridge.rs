@@ -1308,6 +1308,10 @@ mod tests {
 mod codex_guard_tests;
 
 #[cfg(test)]
+#[path = "api_bridge/codex_guard_identity_tests.rs"]
+mod codex_guard_identity_tests;
+
+#[cfg(test)]
 #[path = "api_bridge/codex_guard_stream_tests.rs"]
 mod codex_guard_stream_tests;
 

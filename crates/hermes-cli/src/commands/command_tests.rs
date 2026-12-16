@@ -1655,6 +1655,7 @@ note the fixtures"));
     include!("tests/promoted_commands.rs");
     include!("tests/background_jobs.rs");
     include!("tests/surface_and_compression.rs");
+    include!("tests/resume_history.rs");
     include!("tests/tool_scope.rs");
     #[cfg(unix)]
     include!("tests/quorum_policy_contract.rs");

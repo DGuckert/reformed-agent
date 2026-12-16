@@ -160,6 +160,89 @@ fn resume_skips_unusable_messages_and_keeps_tool_only_history() {
 }
 
 #[test]
+fn latest_and_nonempty_resume_follow_the_terminal_workspace() {
+    if !crate::isolated_test_profile::enter(
+        "interactive_resume_workspace_tests::latest_and_nonempty_resume_follow_the_terminal_workspace",
+    ) {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap();
+    let selected = cwd.join("project folder");
+    let sessions = tempfile::tempdir().unwrap();
+    let dir = sessions.path();
+    for (id, workspace, age) in [("older", &selected, 100), ("newer", &cwd, 10)] {
+        write_snapshot(
+            dir,
+            id,
+            id,
+            None,
+            Some(workspace),
+            r#"[{"role":"user","content":"hi"}]"#,
+            age,
+        );
+    }
+    for (value, expected) in [("project folder", "older"), ("  ", "newer"), ("", "newer")] {
+        std::env::set_var("TERMINAL_CWD", value);
+        assert_eq!(
+            super::resolve_resume_session_file(dir, Some("latest"))
+                .unwrap()
+                .0,
+            expected
+        );
+        assert_eq!(
+            super::resolve_latest_nonempty_session_file(dir).unwrap().0,
+            expected
+        );
+    }
+}
+
+#[test]
+fn resume_drops_unanswered_calls_without_losing_text_or_completed_pairs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let interrupted =
+        r#"[{"role":"Assistant","tool_calls":[{"id":"pending","name":"test","arguments":"{}"}]}]"#;
+    write_snapshot(dir, "pending", "pending", None, None, interrupted, 1);
+    write_snapshot(
+        dir,
+        "older",
+        "older",
+        None,
+        None,
+        r#"[
+        {"role":"Tool","tool_call_id":"stray","content":"orphan"},
+        {"role":"User","content":"start"},
+        {"role":"Assistant","content":"checking","reasoning_content":"note","tool_calls":[
+            {"id":"done","name":"test","arguments":"{}"},
+            {"id":"pending","name":"test","arguments":"{}"}
+        ]},
+        {"role":"Tool","tool_call_id":"done","content":""},
+        {"role":"Tool","tool_call_id":"done","content":"duplicate"},
+        {"role":"User","content":"next"},
+        {"role":"Tool","tool_call_id":"pending","content":"too late"},
+        {"role":"Assistant","name":"helper","content":"partial","tool_calls":[{"id":"lost","name":"test","arguments":"{}"}]},
+        {"role":"Assistant","tool_calls":[{"id":"last","name":"test","arguments":"{}"}]}
+    ]"#,
+        30,
+    );
+    let (id, path) = resolve_latest_nonempty_session_file_in(dir, None).unwrap();
+    assert_eq!(id, "older");
+    let messages = parse_resume_payload_file(id, path).unwrap().messages;
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[1].content.as_deref(), Some("checking"));
+    assert_eq!(messages[1].reasoning_content.as_deref(), Some("note"));
+    let calls = messages[1].tool_calls.as_ref().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "done");
+    assert_eq!(messages[2].tool_call_id.as_deref(), Some("done"));
+    assert_eq!(messages[2].content.as_deref(), Some(""));
+    assert_eq!(messages[3].content.as_deref(), Some("next"));
+    assert_eq!(messages[4].content.as_deref(), Some("partial"));
+    assert_eq!(messages[4].name.as_deref(), Some("helper"));
+    assert!(messages[4].tool_calls.is_none());
+}
+
+#[test]
 fn resume_latest_prefers_current_workspace_and_does_not_jump_across_workspaces() {
     let tmp = tempfile::tempdir().unwrap();
     let sessions = tmp.path().join("sessions");

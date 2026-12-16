@@ -178,6 +178,43 @@ struct BufferedCall {
     status: Option<Value>,
 }
 
+impl BufferedCall {
+    fn conflicts(&self, key: Option<&str>, call_id: Option<&str>, name: Option<&str>) -> bool {
+        let changed = |stored: &Option<String>, incoming: Option<&str>| {
+            stored.as_deref().zip(incoming).is_some_and(|(a, b)| a != b)
+        };
+        changed(&self.key, key) || changed(&self.call_id, call_id) || changed(&self.name, name)
+    }
+
+    fn conflicts_with_output(&self, output: &[Value]) -> bool {
+        // The index counts all output items, including reasoning and messages.
+        let indexed = self
+            .output_index
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| output.get(index))
+            .filter(|item| item["type"] == "function_call");
+        // Some final snapshots omit reasoning items. Match the stable IDs
+        // when the original position no longer holds a call.
+        let item = indexed.or_else(|| {
+            output.iter().find(|item| {
+                item["type"] == "function_call"
+                    && (self.key.as_deref().is_some_and(|id| item["id"] == id)
+                        || self
+                            .call_id
+                            .as_deref()
+                            .is_some_and(|id| item["call_id"] == id))
+            })
+        });
+        item.is_some_and(|item| {
+            self.conflicts(
+                item["id"].as_str(),
+                item["call_id"].as_str(),
+                item["name"].as_str(),
+            )
+        })
+    }
+}
+
 /// Buffers streaming Responses API `function_call` fragments until
 /// `response.completed`, validating every call through the shared completeness
 /// parser before emitting anything downstream.
@@ -192,6 +229,7 @@ impl StreamToolCallBuffer {
         let (source, id_field) = item.map_or((event, "item_id"), |item| (item, "id"));
         let key = source.get(id_field).and_then(Value::as_str);
         let call_id = source.get("call_id").and_then(Value::as_str);
+        let name = source.get("name").and_then(Value::as_str);
         // The call ID can repeat across different output items. Keep both
         // items until the complete batch has passed duplicate validation.
         let index = event.get("output_index").and_then(Value::as_u64);
@@ -216,18 +254,16 @@ impl StreamToolCallBuffer {
         };
         let slot = &mut self.calls[idx];
         // A later event may fill in a missing identity, but cannot change it.
-        let changed = |stored: &Option<String>, incoming: Option<&str>| {
-            stored.as_deref().zip(incoming).is_some_and(|(a, b)| a != b)
-        };
-        self.identity_conflict |= changed(&slot.key, key)
-            || changed(&slot.call_id, call_id)
-            || changed(&slot.name, source.get("name").and_then(Value::as_str));
+        self.identity_conflict |= slot.conflicts(key, call_id, name);
         slot.output_index = slot.output_index.or(index);
         if let Some(k) = key {
             slot.key.get_or_insert_with(|| k.to_string());
         }
         if let Some(id) = call_id {
             slot.call_id.get_or_insert_with(|| id.to_string());
+        }
+        if let Some(name) = name {
+            slot.name.get_or_insert_with(|| name.to_owned());
         }
         slot
     }
@@ -243,7 +279,6 @@ impl StreamToolCallBuffer {
         // Both added and done contain snapshots. A done item supersedes
         // earlier deltas, including its completion status.
         slot.status = item.get("status").cloned();
-        slot.name = item.get("name").and_then(Value::as_str).map(str::to_owned);
         slot.arguments = item["arguments"].as_str().unwrap_or_default().to_owned();
     }
 
@@ -254,9 +289,6 @@ impl StreamToolCallBuffer {
 
     pub(super) fn push_arguments_delta(&mut self, json: &Value) {
         let slot = self.slot_mut(json, None);
-        if let Some(name) = json.get("name").and_then(Value::as_str) {
-            slot.name = Some(name.to_string());
-        }
         if let Some(delta) = json.get("delta").and_then(Value::as_str) {
             slot.arguments.push_str(delta);
         }
@@ -280,12 +312,20 @@ impl StreamToolCallBuffer {
                     map_responses_status(status, extract_incomplete_reason(resp)),
                 );
             }
-            if resp.get("output").and_then(Value::as_array).is_some() {
-                return finalize_from_output(resp, raw_status);
-            }
         }
         if identity_conflict {
             return (Vec::new(), "incomplete".to_string());
+        }
+        if let Some(resp) = response {
+            if let Some(output) = resp.get("output").and_then(Value::as_array) {
+                if buffered
+                    .iter()
+                    .any(|call| call.conflicts_with_output(output))
+                {
+                    return (Vec::new(), "incomplete".to_string());
+                }
+                return finalize_from_output(resp, resp.get("status").and_then(Value::as_str));
+            }
         }
         let output: Vec<_> = buffered
             .into_iter()

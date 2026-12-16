@@ -754,10 +754,7 @@ fn load_session_from_path(
 
     app.ui_messages.clear();
     app.messages = if resume_mode {
-        messages
-            .iter()
-            .filter_map(crate::app::resume_snapshot_message)
-            .collect()
+        crate::app::resume_snapshot_messages(messages)
     } else {
         messages.iter().map(message_from_snapshot_entry).collect()
     };
@@ -888,7 +885,7 @@ fn handle_resume_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     if args.is_empty() {
         // Like `hermes resume`, a bare resume skips one-shot, cron, delegated,
         // and kanban sessions and prefers snapshots recorded in this workspace.
-        let workspace = std::env::current_dir().ok();
+        let workspace = crate::commands::snapshot_workspace();
         if let Some((name, path, _)) = pick_workspace_resume_entry(&entries, workspace.as_deref()) {
             return load_session_from_path(app, name, path, true);
         }

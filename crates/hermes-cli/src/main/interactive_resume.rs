@@ -427,7 +427,7 @@ fn follow_resume_compression_tip(
     }
     match resolve_resume_session_file(source_sessions_dir, Some(&tip)) {
         Ok((resolved_id, source_path)) if automatic => {
-            let workspace = std::env::current_dir().ok();
+            let workspace = hermes_cli::commands::snapshot_workspace();
             let Some((_, raw)) = hermes_cli::app::read_interactive_snapshot(
                 &source_path,
                 workspace.as_deref(),
@@ -532,10 +532,7 @@ fn parse_resume_payload(
             ))
         })?;
 
-    let messages = messages_value
-        .iter()
-        .filter_map(hermes_cli::app::resume_snapshot_message)
-        .collect();
+    let messages = hermes_cli::app::resume_snapshot_messages(messages_value);
 
     Ok(ResumeSessionPayload {
         resolved_id,
@@ -653,7 +650,7 @@ fn select_latest_for_workspace(
 fn resolve_latest_nonempty_session_file(
     sessions_dir: &Path,
 ) -> Result<(String, PathBuf), AgentError> {
-    let workspace = std::env::current_dir().ok();
+    let workspace = hermes_cli::commands::snapshot_workspace();
     resolve_latest_nonempty_session_file_in(sessions_dir, workspace.as_deref())
 }
 
@@ -758,7 +755,7 @@ fn resolve_resume_session_file(
     sessions_dir: &Path,
     requested: Option<&str>,
 ) -> Result<(String, PathBuf), AgentError> {
-    let workspace = std::env::current_dir().ok();
+    let workspace = hermes_cli::commands::snapshot_workspace();
     resolve_resume_session_file_in(sessions_dir, requested, workspace.as_deref())
 }
 
