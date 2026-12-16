@@ -408,17 +408,18 @@ pub fn format_code_block(code: &str, lang: Option<&str>) -> String {
     }
 }
 
-/// Sanitize HTML by stripping tags, comments, and script/style blocks, keeping
-/// only text content with common HTML entities decoded.
+/// Sanitize HTML by stripping tags, comments, and script/style blocks into
+/// whitespace-normalized text (replacing stripped markup and `&nbsp;` with
+/// spaces) with common HTML entities decoded.
 pub fn sanitize_html(text: &str) -> String {
-    let cleaned = hermes_core::html_strip::strip_html_to_normalized_text(text);
+    let stripped = hermes_core::html_strip::strip_html_to_text(text).replace("&nbsp;", " ");
+    let cleaned = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
     // Decode common HTML entities (decode `&amp;` last to avoid double-unescaping).
     cleaned
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
         .replace("&amp;", "&")
 }
 
@@ -646,6 +647,12 @@ mod tests {
         assert_eq!(
             sanitize_html("<script>alert(1)</script><!-- comment --><b>safe</b> &amp;lt;"),
             "safe &lt;"
+        );
+        assert_eq!(sanitize_html("&nbsp;a&nbsp;&nbsp;b&nbsp;"), "a b");
+        assert_eq!(sanitize_html("<a title=x&nbsp;y>ok</a>"), "ok");
+        assert_eq!(
+            sanitize_html("&amp;gt; &amp;quot; &amp;#39; &amp;nbsp; &amp;amp;"),
+            "&gt; &quot; &#39; &nbsp; &amp;"
         );
     }
 
