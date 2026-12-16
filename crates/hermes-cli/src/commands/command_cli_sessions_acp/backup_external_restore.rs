@@ -475,6 +475,10 @@ include!("backup_external_restore_archive.rs");
 mod tests;
 
 #[cfg(test)]
+#[path = "backup_external_restore_limit_tests.rs"]
+mod limit_tests;
+
+#[cfg(test)]
 #[path = "backup_external_restore_hardening_tests.rs"]
 mod hardening_tests;
 
