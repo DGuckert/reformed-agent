@@ -20,6 +20,7 @@ pub mod schema_sanitizer;
 pub mod secret_values;
 pub mod subprocess;
 pub mod subprocess_env;
+pub mod sync;
 pub mod time;
 pub mod tool_call_parser;
 pub mod tool_schema;
