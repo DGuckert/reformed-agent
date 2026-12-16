@@ -525,9 +525,12 @@ impl CodexProvider {
             }
             return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
         }
-        if let Some(parsed) =
+        if let Some(mut parsed) =
             completed_response.and_then(|response| Self::parse_response(&response).ok())
         {
+            parsed
+                .finish_reason
+                .get_or_insert_with(|| "stop".to_string());
             return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
         }
         let finish_reason = if saw_completed { "stop" } else { "incomplete" };

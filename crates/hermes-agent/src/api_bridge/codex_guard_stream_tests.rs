@@ -278,7 +278,7 @@ fn final_arguments_replace_deltas_without_duplicating_them() {
 
 #[test]
 fn collected_stream_keeps_reasoning_and_fails_closed_on_conflicting_terminals() {
-    let completed = json!({"status":"completed","output":[
+    let completed = json!({"output":[
         {"type":"reasoning","summary":[{"type":"summary_text","text":"Check"}]}
     ]});
     let summary = CodexProvider::finalize_collected_stream(
@@ -289,6 +289,7 @@ fn collected_stream_keeps_reasoning_and_fails_closed_on_conflicting_terminals() 
         true,
     );
     assert_eq!(summary.message.reasoning_content.as_deref(), Some("Check"));
+    assert_eq!(summary.finish_reason.as_deref(), Some("stop"));
     let live = responses_terminal(Some(&completed), "stop".into());
     let extra = live.delta.unwrap().extra.unwrap();
     assert_eq!(extra["thinking"], "Check");
