@@ -1095,18 +1095,20 @@ mod tests {
         let live_interrupt = InterruptController::new();
         let entered = Arc::new(tokio::sync::Notify::new());
         let entered_in_provider = entered.clone();
+        let turn = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let live_provider = TestProvider(move |_: &[Message], _: &[ToolSchema]| {
+            let n = turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             entered_in_provider.notify_one();
-            async {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+            async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 Ok(LlmResponse {
                     message: Message::assistant_with_tool_calls(
                         None,
                         vec![hermes_core::ToolCall {
-                            id: "call-1".into(),
+                            id: format!("call-{n}"),
                             function: hermes_core::FunctionCall {
                                 name: "missing_tool".into(),
-                                arguments: "{}".into(),
+                                arguments: format!(r#"{{"turn":{n}}}"#),
                             },
                             extra_content: None,
                         }],
