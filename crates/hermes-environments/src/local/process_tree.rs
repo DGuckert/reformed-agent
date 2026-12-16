@@ -95,6 +95,10 @@ pub fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     spawn_locked(cmd)
 }
 
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod session_jobs;
+#[cfg(target_os = "macos")]
+use session_jobs::list_pgrp_pids;
 #[cfg(unix)]
 mod supervised;
 #[cfg(unix)]
@@ -214,42 +218,6 @@ impl ProcessTree {
     /// Stops every process in the tree (SIGKILL).
     pub fn kill(&self) -> io::Result<()> {
         self.signal(libc::SIGKILL)
-    }
-
-    /// Finish local groups left by a supervised gateway. Call only before
-    /// reaping its private session leader so that the session ID stays reserved.
-    #[cfg(target_os = "macos")]
-    pub fn kill_session_jobs(&self) -> io::Result<()> {
-        use rustix::process::{getpgid, getsid, Pid};
-
-        // A failed wait cannot establish that we still own this session ID.
-        has_exited_unreaped(self.pgid as u32)?;
-        let pids = list_pids(None, 256).ok_or_else(io::Error::last_os_error)?;
-        let mut result = Ok(());
-        for pid in pids {
-            // Check membership on both sides of the group lookup. A PID can
-            // disappear or be reused between the listing and either query.
-            if pid <= 1 || pid == self.pgid {
-                continue;
-            }
-            let pid = Pid::from_raw(pid);
-            let in_session = || getsid(pid).map(Pid::as_raw_pid) == Ok(self.pgid);
-            if !in_session() {
-                continue;
-            }
-            let Ok(group) = getpgid(pid).map(Pid::as_raw_pid) else {
-                continue;
-            };
-            if group <= 1 || group == self.pgid || !in_session() {
-                continue;
-            }
-            if let Err(err) = kill_group(group, libc::SIGKILL) {
-                if err.raw_os_error() != Some(libc::ESRCH) && !group_has_exited(group) {
-                    result = Err(err);
-                }
-            }
-        }
-        result
     }
 
     /// Whether every member has ended within 2 seconds of a kill. kill(2)
@@ -548,39 +516,6 @@ fn parse_proc_stat(pid: libc::pid_t, stat: &[u8]) -> Option<ProcStat> {
 /// it cannot leave. False when the group cannot be listed or a member's state
 /// cannot be read (another user's process, for one), so a live member that
 /// refused a signal is never taken for one that has ended.
-#[cfg(target_os = "macos")]
-fn list_pgrp_pids(pgid: libc::pid_t, initial_cap: usize) -> Option<Vec<libc::pid_t>> {
-    list_pids(Some(pgid), initial_cap)
-}
-
-#[cfg(target_os = "macos")]
-fn list_pids(group: Option<libc::pid_t>, initial_cap: usize) -> Option<Vec<libc::pid_t>> {
-    let mut pids: Vec<libc::pid_t> = vec![0; initial_cap];
-    loop {
-        let bytes = std::mem::size_of_val(pids.as_slice()).try_into().ok()?;
-        // SAFETY: `pids` holds `bytes` bytes and the call writes at most
-        // that many. It returns the number of pids, zombies included, and 0
-        // on failure.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let listed = unsafe {
-            let buffer = pids.as_mut_ptr().cast();
-            match group {
-                Some(pgid) => libc::proc_listpgrppids(pgid, buffer, bytes),
-                None => libc::proc_listallpids(buffer, bytes),
-            }
-        };
-        if listed <= 0 {
-            return None;
-        }
-        let count = listed as usize;
-        if count < pids.len() {
-            pids.truncate(count);
-            return Some(pids);
-        }
-        pids.resize(pids.len() * 2, 0);
-    }
-}
-
 #[cfg(target_os = "macos")]
 pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
     group_has_exited_from(list_pgrp_pids(pgid, 16))
