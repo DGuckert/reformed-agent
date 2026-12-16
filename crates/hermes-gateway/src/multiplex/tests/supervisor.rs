@@ -1,20 +1,22 @@
 use std::ffi::OsString;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
 use crate::multiplex::{
-    backoff_delay, park, ready_line, request_restart, supervisor_token, unpark, ChildState,
-    LockCheck, Supervisor, SupervisorConfig, CHILDREN_FILE, SUPERVISOR_TOKEN_VAR,
+    backoff_delay, ready_line, request_restart, supervisor_token, ChildState, LockCheck,
+    Supervisor, SupervisorConfig, CHILDREN_FILE, SUPERVISOR_TOKEN_VAR,
 };
+
+mod profiles;
 
 /// The test the supervisor runs as its child gateway.
 const FAKE_CHILD: &str = "multiplex::tests::supervisor::fake_child";
 
 /// Not a test of its own: the child gateway these tests supervise, run as this test binary with
-/// only this test selected. Its home's `mode` file picks what it does: `crash` exits at once,
-/// `stubborn` ignores its closed stdin, anything else serves until stdin closes. Each start adds
+/// only this test selected. Its home's `mode` file picks what it does. A child can exit
+/// before or after readiness, ignore closed stdin or serve until stdin closes. Each start adds
 /// a line to `starts`, and it writes its environment after loading its own configuration, and
 /// the environment its tools would get. Run any other way, it does nothing.
 #[test]
@@ -52,11 +54,13 @@ fn fake_child() {
         // Pass a second pipe's worth of output before signalling the test.
         println!("{}", "x".repeat(1024 * 1024));
         fs::write(home.join("sent"), []).unwrap();
-        while !home.join("proceed").exists() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_release(&home);
     }
     println!("\n{}", ready_line(&token));
+    if mode == "exit-after-ready" {
+        wait_for_release(&home);
+        return;
+    }
     if mode == "stubborn" {
         std::thread::sleep(Duration::from_secs(600));
     }
@@ -65,6 +69,18 @@ fn fake_child() {
         // More than a pipe buffer, after the supervisor has closed stdin.
         std::io::Write::write_all(&mut std::io::stdout(), &vec![b'\n'; 1024 * 1024]).unwrap();
         fs::write(home.join("flushed"), []).unwrap();
+    }
+}
+
+fn wait_for_release(home: &Path) {
+    let marker = home.join("proceed");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !marker.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "child was never released"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -332,32 +348,6 @@ async fn a_canary_secret_never_reaches_another_profiles_child() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_crashing_child_restarts_with_backoff_and_the_others_keep_serving() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let crash = child(root, "crash", "crash", "A=1");
-    let steady = child(root, "steady", "serve", "B=2");
-    let homes = [crash.1.clone(), steady.1.clone()];
-    let supervisor =
-        Supervisor::start(config(root, Arc::new(no_lock)), vec![crash, steady], vec![]);
-    until(&supervisor, "steady to serve", |c| {
-        running(c, "steady").is_some()
-    })
-    .await;
-    let pid = running(&supervisor.status().children, "steady");
-    for _ in 0..1200 {
-        if starts(&homes[0]) >= 3 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(starts(&homes[0]) >= 3);
-    assert_eq!(running(&supervisor.status().children, "steady"), pid);
-    assert_eq!(starts(&homes[1]), 1);
-    supervisor.stop().await;
-}
-
 /// The wait shown after each of the first two crashes, with runs counted stable after `stable`.
 async fn waits_after_two_crashes(stable: Duration) -> Vec<u64> {
     let tmp = tempfile::tempdir().unwrap();
@@ -390,107 +380,6 @@ async fn crashes_in_a_row_wait_longer_and_a_stable_run_starts_again_from_the_bas
         [1, 2]
     );
     assert_eq!(waits_after_two_crashes(Duration::ZERO).await, [1, 1]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_profile_whose_lock_another_gateway_holds_is_skipped_until_it_is_free() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let solo = child(root, "solo", "serve", "A=1");
-    let home = solo.1.clone();
-    let held = Arc::new(AtomicBool::new(true));
-    let lock_held = held.clone();
-    let lock: LockCheck =
-        Arc::new(move |_: &Path| lock_held.load(Ordering::SeqCst).then_some(Some(4242)));
-    let supervisor = Supervisor::start(config(root, lock), vec![solo], vec![]);
-    until(&supervisor, "the skip", |c| {
-        c.get("solo") == Some(&ChildState::Elsewhere { pid: Some(4242) })
-    })
-    .await;
-    assert_eq!(starts(&home), 0);
-    held.store(false, Ordering::SeqCst);
-    until(&supervisor, "the start", |c| running(c, "solo").is_some()).await;
-    assert_eq!(starts(&home), 1);
-    supervisor.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn park_unpark_and_restart_act_on_one_child_only() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let (work, other) = (
-        child(root, "work", "serve", "A=1"),
-        child(root, "other", "serve", "B=2"),
-    );
-    let homes = [work.1.clone(), other.1.clone()];
-    let supervisor = Supervisor::start(config(root, Arc::new(no_lock)), vec![work, other], vec![]);
-    let both = |c: &States| running(c, "work").is_some() && running(c, "other").is_some();
-    until(&supervisor, "both children", both).await;
-    let other_pid = running(&supervisor.status().children, "other");
-
-    park(&homes[0]).unwrap();
-    until(&supervisor, "the park", |c| {
-        c.get("work") == Some(&ChildState::Parked)
-    })
-    .await;
-    request_restart(&homes[0]).unwrap();
-    until(&supervisor, "the parked restart to be consumed", |_| {
-        !homes[0].join(crate::multiplex::RESTART_MARKER).exists()
-    })
-    .await;
-    assert_eq!(starts(&homes[0]), 1);
-    assert!(unpark(&homes[0]).unwrap());
-    until(&supervisor, "the unpark", |c| running(c, "work").is_some()).await;
-    assert_eq!(starts(&homes[0]), 2);
-
-    request_restart(&homes[0]).unwrap();
-    until(&supervisor, "the restart", |c| {
-        starts(&homes[0]) == 3 && both(c)
-    })
-    .await;
-    assert_eq!(running(&supervisor.status().children, "other"), other_pid);
-    assert_eq!(starts(&homes[1]), 1);
-    supervisor.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_child_that_ignores_its_closed_stdin_is_killed_and_held_profiles_never_start() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let stubborn = child(root, "stubborn", "stubborn", "A=1");
-    let mut config = config(root, Arc::new(no_lock));
-    config.stop_grace = Duration::from_millis(200);
-    let held = vec![("twin".to_string(), "shares a bot credential".to_string())];
-    let supervisor = Supervisor::start(config, vec![stubborn], held);
-    until(&supervisor, "the child", |c| {
-        running(c, "stubborn").is_some()
-    })
-    .await;
-    let twin = supervisor.status().children.get("twin").cloned();
-    assert_eq!(
-        twin,
-        Some(ChildState::Held {
-            reason: "shares a bot credential".into()
-        })
-    );
-    tokio::time::timeout(Duration::from_secs(30), supervisor.stop())
-        .await
-        .expect("the stubborn child is killed");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_child_that_cannot_start_waits_and_tries_again() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let work = child(root, "work", "serve", "A=1");
-    let mut config = config(root, Arc::new(no_lock));
-    config.program = root.join("no-such-program");
-    let supervisor = Supervisor::start(config, vec![work], vec![]);
-    until(&supervisor, "the wait", |c| {
-        matches!(c.get("work"), Some(ChildState::Waiting { .. }))
-    })
-    .await;
-    supervisor.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
