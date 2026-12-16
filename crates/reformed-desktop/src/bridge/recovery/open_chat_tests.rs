@@ -1,6 +1,36 @@
 use super::*;
 use crate::chat::{ChatEffect, SessionLifecycle};
 
+#[test]
+fn saved_session_ids_round_trip_without_relaxing_operation_ids() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("pending");
+    let mut record = Interrupted {
+        session_id: "20261117_130257_ddafe3".into(),
+        input_id: "op-2".into(),
+        gateway_epoch: Some("epoch-3".into()),
+    };
+    let read = |record: &Interrupted| {
+        std::fs::write(&path, serde_json::to_vec(record).unwrap()).unwrap();
+        Interrupted::read(&path).map(|pair| pair.unwrap().0)
+    };
+    assert_eq!(read(&record).unwrap(), record);
+    record.session_id = "_".repeat(128);
+    assert_eq!(read(&record).unwrap(), record);
+    for invalid in ["", "../other", "a b", "é", &"a".repeat(129)] {
+        record.session_id = invalid.into();
+        assert!(read(&record).is_err());
+    }
+    record.session_id = "cli_notes".into();
+    record.input_id = "op_2".into();
+    assert!(read(&record).is_err());
+    record.input_id = "op-2".into();
+    record.gateway_epoch = Some("epoch_3".into());
+    assert!(read(&record).is_err());
+    record.gateway_epoch = None;
+    assert_eq!(read(&record).unwrap(), record);
+}
+
 fn bridge_with_unsaved_reply(path: &Path) -> (crate::bridge::Bridge, SessionLifecycle) {
     let bridge = crate::bridge::Bridge::stopped(String::new());
     let source = {
