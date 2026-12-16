@@ -483,15 +483,10 @@ fn apply_env_overrides_slack_env_token_respects_explicit_disable_marker() {
         std::env::set_var("SLACK_BOT_TOKEN", "[REDACTED_SLACK_TOKEN]");
     }
 
-    let mut cfg = GatewayConfig::default();
-    let slack = cfg
-        .platforms
-        .entry("slack".to_string())
-        .or_insert_with(crate::platform::PlatformConfig::default);
-    slack.enabled = false;
-    slack
-        .extra
-        .insert("_enabled_explicit".to_string(), serde_json::json!(true));
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    std::fs::write(&path, "platforms: {slack: {enabled: false}}\n").unwrap();
+    let mut cfg = load_user_config_file(&path).unwrap();
 
     apply_env_overrides(&mut cfg);
 
