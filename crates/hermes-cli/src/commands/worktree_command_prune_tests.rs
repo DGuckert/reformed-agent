@@ -1,5 +1,37 @@
 use super::*;
 
+#[test]
+fn prune_preserves_edits_hidden_by_index_flags() {
+    let (_tmp, root) = repo();
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let tree = new_tree(&root, flag);
+        run_git(&tree.path, &["update-index", flag, "a.txt"]);
+        let file = tree.path.join("a.txt");
+        std::fs::write(&file, "edited").unwrap();
+        assert_eq!(run_git(&tree.path, &["status", "--porcelain"]), "");
+        let result = text(&["prune"], &root, None);
+        assert!(
+            result.contains("cannot verify all tracked files"),
+            "{result}"
+        );
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "edited");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_paths_are_never_trimmed_or_replaced() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_tmp, root) = repo();
+    let sibling = root.with_file_name("proj ");
+    std::fs::create_dir(&sibling).unwrap();
+    run_git(&sibling, &["init", "-q"]);
+    assert_eq!(repo_root(&sibling).unwrap(), Some(sibling.clone()));
+    let invalid = root.with_file_name(OsStr::from_bytes(b"proj\xff"));
+    std::fs::rename(sibling, &invalid).unwrap();
+    assert!(repo_root(&invalid).is_err());
+}
+
 /// `worktree remove` deletes ignored files without asking, and the
 /// repository's config can hide untracked ones from a plain status.
 #[test]
@@ -71,7 +103,8 @@ fn a_failed_create_forces_nothing_away() {
     assert!(err.contains("Failed to create worktree"), "{err}");
     let listed = run_git(&root, &["worktree", "list", "--porcelain"]);
     assert!(listed.contains(".worktrees/gone"), "{listed}");
-    assert_eq!(branches(&root), "kept\nmain");
+    assert!(err.contains("branch hermes/gone"), "{err}");
+    assert_eq!(branches(&root), "hermes/gone\nkept\nmain");
 }
 
 #[test]

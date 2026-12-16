@@ -160,6 +160,16 @@ fn not_made_here(
 
 /// Why `tree` must stay, or `None` when it is clean and merged.
 fn judge(tree: &Path, trunk: Option<&str>) -> Result<Option<String>, String> {
+    // Status can miss edits under assume-unchanged or skip-worktree.
+    // Only an ordinary cached entry has an uppercase H with ls-files -v.
+    let (ok, files) = read(tree, GitRead::LsFiles, ["-v", "-z"], GIT_TIMEOUT)?;
+    if !ok
+        || files
+            .split_terminator('\0')
+            .any(|file| !file.starts_with("H "))
+    {
+        return Ok(Some("cannot verify all tracked files".to_string()));
+    }
     // `worktree remove` deletes ignored files, and the repository's
     // `status.showUntrackedFiles` could hide untracked ones, so both are
     // asked for. A status git cannot read counts as uncommitted work.

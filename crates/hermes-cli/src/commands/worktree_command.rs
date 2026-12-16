@@ -186,7 +186,10 @@ fn write(dir: &Path, op: WorktreeOp, timeout: Duration) -> Result<(bool, String)
 
 fn finish(out: Option<Output>) -> Result<(bool, String), String> {
     let out = out.ok_or("git timed out or could not start.")?;
-    let text = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    let mut text = String::from_utf8(out.stdout).map_err(|_| "Git output is not UTF-8.")?;
+    if text.ends_with('\n') {
+        text.pop();
+    }
     Ok((out.status.success(), text))
 }
 
@@ -286,7 +289,11 @@ fn create(root: &Path, raw: &str) -> Result<(Active, String), String> {
         path: &path,
     };
     if !write(root, add, ADD_TIMEOUT).is_ok_and(|(ok, _)| ok) {
-        return Err(add_failed(root, &path, &branch));
+        // Another process may have created the branch since our preflight.
+        return Err(format!(
+            "✗ Failed to create worktree: git worktree add failed or timed out. Inspect {} and branch {branch} before retrying.",
+            path.display()
+        ));
     }
     let note = match mark(root, &path, &branch) {
         Ok(()) => String::new(),
@@ -295,23 +302,6 @@ fn create(root: &Path, raw: &str) -> Result<(Active, String), String> {
         ),
     };
     Ok((Active { path, branch }, note))
-}
-
-/// `worktree add` is not transactional, and a timed-out one is killed part
-/// way. A tree it left stays for the user to inspect, as files may already
-/// have been written into it. Without one, the branch, which did not exist
-/// before and points at HEAD, goes with `branch -d`, so a retry is not
-/// blocked.
-fn add_failed(root: &Path, path: &Path, branch: &str) -> String {
-    let failed = "✗ Failed to create worktree: git worktree add failed or timed out.";
-    if path.symlink_metadata().is_ok() {
-        return format!(
-            "{failed}\n  Left in place for inspection: {} (branch {branch})",
-            path.display()
-        );
-    }
-    let _ = write(root, WorktreeOp::DeleteBranch(branch), GIT_TIMEOUT);
-    failed.to_string()
 }
 
 /// Writes [`OWNER_MARK`], holding `branch`, into the git admin folder of the
