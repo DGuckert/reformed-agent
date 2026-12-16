@@ -271,6 +271,10 @@ async fn goal_guard_caps_both_loops_without_a_summary_request() {
             assert_eq!(effective_max_turns(20, true), Some(1));
             let first = run().await.unwrap();
             assert!(first.finished_naturally);
+            let mut ctx = ContextManager::new(1000);
+            let summary = agent.handle_tool_loop_guard_summary(&mut ctx, 2, 1, 1).await.unwrap();
+            assert!(summary.is_none());
+            assert!(ctx.get_messages().is_empty());
             let stopped = run().await.unwrap();
             assert_eq!(stopped.total_turns, 0);
             assert!(!stopped.finished_naturally);

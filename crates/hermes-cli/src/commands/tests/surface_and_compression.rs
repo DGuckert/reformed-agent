@@ -408,8 +408,14 @@
         assert_eq!(entry.decision, "objective_continue");
         assert_eq!(entry.evidence_commands, ["/objective continue 40"]);
         crate::alpha_runtime::set_objective_contract_wait_seconds(30, None).unwrap();
+        // An unreadable learning ledger must not undo or duplicate the continuation.
+        let path = crate::alpha_runtime::alpha_state_dir().join("objective_learning_ledger.json");
+        std::fs::write(&path, b"{").unwrap();
         handle_slash_command(&mut app, "/goal", &["continue", "1"]).await.unwrap();
         let resumed = load_objective_contract().unwrap().unwrap();
+        assert_eq!(resumed.id, initial.id);
+        assert_eq!(resumed.turn_budget, 541);
+        assert_eq!(std::fs::read(path).unwrap(), b"{");
         assert_eq!(crate::alpha_runtime::objective_wait_target(&resumed), None);
 
         for bad in [

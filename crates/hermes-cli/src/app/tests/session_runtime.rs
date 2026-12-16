@@ -1896,6 +1896,7 @@ fn goal_budget_stops_automatic_continuation_and_resume_cannot_bypass_it() {
     let _env = EnvSnapshot::capture(&["HERMES_HOME", "HERMES_OBJECTIVE_CONTEXT_AUTOPIN"]);
     std::env::set_var("HERMES_HOME", tmp.path());
     std::env::set_var("HERMES_OBJECTIVE_CONTEXT_AUTOPIN", "0");
+    assert!(!crate::alpha_runtime::take_objective_turn("missing").unwrap());
     let mut contract = upsert_objective_contract("fixture", false).unwrap();
     contract.turn_budget = 1;
     contract.behavior_mode = "mission".into();
@@ -1921,18 +1922,34 @@ fn goal_budget_stops_automatic_continuation_and_resume_cannot_bypass_it() {
     assert_eq!(saved().turns_used, 1);
     assert!(app.session_objective.is_none());
     assert!(crate::alpha_runtime::set_objective_contract_lifecycle_status("active", None).is_err());
-    crate::alpha_runtime::continue_objective_contract(1).unwrap();
+    let continued = crate::alpha_runtime::continue_objective_contract(1).unwrap();
+    assert_eq!(continued.id, contract.id);
     app.set_session_objective(Some("fixture".into()));
     app.messages.push(hermes_core::Message::user("again"));
     block_on_test(app.run_agent()).unwrap();
     assert_eq!(saved().lifecycle_status, "budget_limited");
     assert_eq!(recorder.offered.lock().unwrap().len(), 2);
+    // A stale session hint must not reactivate the exhausted goal.
+    app.set_session_objective(Some("fixture".into()));
+    app.messages.push(hermes_core::Message::user("unrelated"));
+    block_on_test(app.run_agent()).unwrap();
+    assert!(app.session_objective.is_none());
+    assert_eq!(saved().turns_used, 2);
+    assert_eq!(recorder.offered.lock().unwrap().len(), 3);
     let same = upsert_objective_contract("fixture", false).unwrap();
     assert_eq!((same.turns_used, same.turn_budget), (2, 2));
     assert!(!crate::alpha_runtime::take_objective_turn(&same.id).unwrap());
     let next = upsert_objective_contract("replacement", false).unwrap();
     assert!(!crate::alpha_runtime::take_objective_turn(&same.id).unwrap());
     assert_eq!((next.turns_used, next.turn_budget), (0, 250));
+    app.set_session_objective(Some("replacement".into()));
+    app.messages.push(hermes_core::Message::user("start"));
+    block_on_test(app.run_agent()).unwrap();
+    let active = saved();
+    assert_eq!(active.id, next.id);
+    assert_eq!(active.lifecycle_status, "active");
+    assert_eq!(active.turns_used, 1);
+    assert_eq!(app.session_objective.as_deref(), Some("replacement"));
 }
 
 #[test]
