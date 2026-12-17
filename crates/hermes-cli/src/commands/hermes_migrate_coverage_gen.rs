@@ -132,7 +132,7 @@ fn oversized_cron_jobs_is_an_error() {
     let (_root, from, to) = homes();
     fs::create_dir(from.join("cron")).unwrap();
     let file = File::create(from.join("cron").join("jobs.json")).unwrap();
-    file.set_len(MAX_JOBS_BYTES + 1).unwrap();
+    file.set_len(MAX_DOCUMENT_BYTES + 1).unwrap();
     drop(file);
     let report = dry_run(&from, &to);
     assert!(report.failed);
@@ -155,7 +155,7 @@ fn unparsable_cron_jobs_is_an_error() {
         .any(|line| line.starts_with("error: cron/jobs.json: ")));
     assert_eq!(
         report.lines.last().map(String::as_str),
-        Some("Dry run: nothing was written. Run again with --apply to migrate.")
+        Some("Nothing was written: fix the errors above, then run again.")
     );
 }
 
