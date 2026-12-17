@@ -91,9 +91,26 @@ async fn start_gateway(
     (addr, handle)
 }
 
-async fn stop_gateway(handle: tokio::task::JoinHandle<std::io::Result<()>>) {
+async fn stop_gateway(home: &Path, handle: tokio::task::JoinHandle<std::io::Result<()>>) {
     handle.abort();
     let _ = handle.await;
+    // Upgraded connections outlive the listener. Let them drop the old gateway
+    // before the next one tries to take the same home's admissions lock.
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(home.join("desktop_admissions.lock"))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Err(error) = lock.try_lock() {
+            assert!(
+                matches!(error, std::fs::TryLockError::WouldBlock),
+                "{error}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("old gateway still owns admissions after shutdown");
 }
 
 async fn rpc_and_wait_turn(addr: SocketAddr, session_id: Option<&str>, prompt: &str) -> String {
@@ -146,6 +163,9 @@ async fn rpc_and_wait_turn(addr: SocketAddr, session_id: Option<&str>, prompt: &
                 assert!(v.get("error").is_none(), "prompt.submit failed: {v}");
             }
             if v["params"]["type"] == "message.complete" {
+                let payload = &v["params"]["payload"];
+                assert_eq!(payload["status"], "complete");
+                assert_ne!(payload["reply_saved"], false);
                 break;
             }
         }
@@ -171,7 +191,7 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
     // 1. Permitted local private-launch gateway (host_read = true): Turn 1 pins V1 rule.
     let (gw1, h1) = start_gateway(home.path(), &ws, true).await;
     let sid = rpc_and_wait_turn(gw1, None, "turn 1").await;
-    stop_gateway(h1).await;
+    stop_gateway(home.path(), h1).await;
     {
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 1);
@@ -185,7 +205,7 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
     std::fs::write(ws.join("AGENTS.md"), "EDITED_V2_RULE").unwrap();
     let (gw2, h2) = start_gateway(home.path(), &ws, true).await;
     let _ = rpc_and_wait_turn(gw2, Some(&sid), "turn 2").await;
-    stop_gateway(h2).await;
+    stop_gateway(home.path(), h2).await;
     {
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 2);
@@ -204,7 +224,7 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
     let (gw_restricted, h3) = start_gateway(home.path(), &ws, false).await;
     let sid_restricted = rpc_and_wait_turn(gw_restricted, None, "restricted fresh").await;
     let _ = rpc_and_wait_turn(gw_restricted, Some(&sid), "restricted downgrade").await;
-    stop_gateway(h3).await;
+    stop_gateway(home.path(), h3).await;
     {
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 4);
@@ -238,7 +258,7 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
     )
     .await;
     let _ = rpc_and_wait_turn(gw_priv_after, Some(&sid), "priv resume after downgrade").await;
-    stop_gateway(h4).await;
+    stop_gateway(home.path(), h4).await;
     {
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 6);
