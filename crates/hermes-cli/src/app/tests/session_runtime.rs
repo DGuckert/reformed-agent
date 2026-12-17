@@ -1,4 +1,43 @@
 #[test]
+fn cli_sessions_prune_yields_to_completed_saves_in_both_runtimes() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+
+    let _guard = env_test_lock();
+    for app_runtime in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_owned();
+        let store = SessionPersistence::new(&home);
+        store.ensure_db().unwrap();
+        let pruning = store.lock_snapshots(true).unwrap();
+        let (tx, rx) = channel();
+        let save = std::thread::spawn(move || {
+            let messages = vec![hermes_core::Message::assistant("saved reply")];
+            let app = app_runtime.then(|| build_minimal_test_app_with_memory(home.clone(), false));
+            tx.send(()).unwrap();
+            if let Some(mut app) = app {
+                app.messages = messages;
+                app.persist_session_snapshot(None).unwrap();
+            } else {
+                assert!(save_oneshot_session(&home, "test", None, &messages, &[]).unwrap());
+            }
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let while_pruning = rx.recv_timeout(Duration::from_millis(250));
+        drop(pruning);
+        assert_eq!(while_pruning, Err(RecvTimeoutError::Timeout));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        save.join().unwrap();
+        let mut snapshots = std::fs::read_dir(tmp.path().join("sessions")).unwrap();
+        let snapshot = snapshots.next().unwrap().unwrap().path();
+        assert!(snapshots.next().is_none());
+        let id = snapshot.file_stem().unwrap().to_str().unwrap();
+        let saved = store.load_session(id).unwrap();
+        assert_eq!(saved[0].content.as_deref(), Some("saved reply"));
+    }
+}
+
+#[test]
 fn test_persist_session_snapshot_writes_default_session_file() {
     let _guard = env_test_lock();
     let prev_home = std::env::var("HERMES_HOME").ok();

@@ -182,7 +182,9 @@ fn latest_nonempty_with_fallback_finds_primary() {
             "messages": [{"role": "user", "content": "hi"}]
         }),
     );
-    let (id, path) = resolve_latest_nonempty_session_file_with_legacy_fallback(dir.path()).unwrap();
+    let (id, path) =
+        resolve_with_legacy_fallback(dir.path(), &mut None, resolve_latest_nonempty_session_file)
+            .unwrap();
     assert_eq!(id, "good");
     assert_eq!(path, dir.path().join("good.json"));
 }
@@ -217,7 +219,12 @@ fn resume_without_home_keeps_profile_lookup_errors() {
     );
     assert_eq!(
         error_text(
-            resolve_latest_nonempty_session_file_with_legacy_fallback(&sessions).unwrap_err()
+            resolve_with_legacy_fallback(
+                &sessions,
+                &mut None,
+                resolve_latest_nonempty_session_file
+            )
+            .unwrap_err()
         ),
         error_text(resolve_latest_nonempty_session_file(&sessions).unwrap_err())
     );

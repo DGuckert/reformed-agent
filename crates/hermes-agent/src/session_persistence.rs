@@ -581,6 +581,38 @@ impl SessionPersistence {
         &self.db_path
     }
 
+    fn open_snapshot_lock(&self) -> std::io::Result<std::fs::File> {
+        let path = self.db_path.with_file_name(".session-snapshots.lock");
+        std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+    }
+
+    /// A completed reply must wait for the current removal before opening SQLite.
+    /// Keep this guard through both the database and snapshot writes.
+    pub fn lock_for_snapshot_save(&self) -> Result<std::fs::File, AgentError> {
+        std::fs::create_dir_all(self.db_path.parent().expect("sessions db path has parent"))?;
+        let file = self.open_snapshot_lock()?;
+        file.lock_shared()?;
+        Ok(file)
+    }
+
+    /// Interactive sessions and initial database creation can run together.
+    /// Pruning needs the snapshots to itself, even before sessions.db exists.
+    pub fn lock_snapshots(&self, pruning: bool) -> Result<std::fs::File, AgentError> {
+        let file = self.open_snapshot_lock()?;
+        let held = if pruning {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        held.map_err(|e| AgentError::Io(format!("Session snapshots are in use: {e}")))?;
+        Ok(file)
+    }
+
     fn snapshot_file_is_empty_session(path: &Path, session_id: &str) -> bool {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return false;
@@ -884,6 +916,9 @@ impl SessionPersistence {
         std::fs::create_dir_all(parent)
             .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
 
+        let _creating = (!self.db_path.try_exists()?)
+            .then(|| self.lock_snapshots(false))
+            .transpose()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
