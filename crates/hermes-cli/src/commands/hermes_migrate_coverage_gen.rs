@@ -128,18 +128,21 @@ fn cron_jobs_folder_is_skipped() {
 }
 
 #[test]
-fn oversized_cron_jobs_is_an_error() {
+fn cron_size_limit_includes_exactly_64_mib() {
     let (_root, from, to) = homes();
     fs::create_dir(from.join("cron")).unwrap();
     let file = File::create(from.join("cron").join("jobs.json")).unwrap();
-    file.set_len(MAX_DOCUMENT_BYTES + 1).unwrap();
-    drop(file);
-    let report = dry_run(&from, &to);
-    assert!(report.failed);
-    assert!(report
-        .lines
-        .iter()
-        .any(|line| line == "error: cron/jobs.json: larger than 64 MiB"));
+    for (size, reason) in [
+        (64 << 20, "not valid JSON"),
+        ((64 << 20) + 1, "larger than 64 MiB"),
+    ] {
+        file.set_len(size).unwrap();
+        let report = dry_run(&from, &to);
+        assert!(report.failed);
+        assert!(report
+            .lines
+            .contains(&format!("error: cron/jobs.json: {reason}")));
+    }
 }
 
 #[test]

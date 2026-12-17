@@ -69,6 +69,8 @@ fn invalid_or_incompatible_maps_stop_before_writing_anything() {
         "{}",
         "{command: tool, url: 'https://example.invalid'}",
         "{command: tool, args: not-a-list}",
+        "{command: tool, headers: {}}",
+        "{url: 'https://example.invalid', args: []}",
         "{command: tool, enabled: wrong}",
         "{command: tool, enabled: null}",
         "{command: '${TOOL}', enabled: false}",
@@ -101,32 +103,43 @@ fn malformed_server_names_and_shapes_do_not_leak_values() {
     let from = root.path().join("hermes");
     let to = root.path().join("new");
     fs::create_dir(&from).unwrap();
-    for servers in [
-        "false",
-        "{42: {}}",
-        "{'': {}}",
-        "{' foo': {}}",
-        "{servers: {}}",
+    let bad_name = "blank, padded or reserved name";
+    for (servers, reason) in [
+        ("false", "must be a map or a list"),
+        ("{42: {command: tool}}", "names must be text"),
+        ("{'': {command: tool}}", bad_name),
+        ("{' foo': {command: tool}}", bad_name),
+        ("{servers: {command: tool}}", bad_name),
     ] {
         let yaml = format!("private: {SECRET}\nmcp_servers: {servers}\n");
         fs::write(from.join("config.yaml"), yaml).unwrap();
         let report = run(&from, &to, true, false);
         assert!(report.failed);
+        assert!(report.lines.join("\n").contains(reason), "{servers}");
         assert_no_secret(&report);
         assert!(!to.exists());
     }
 }
 
 #[test]
-fn large_config_is_rejected_during_preview() {
+fn config_size_limit_includes_exactly_64_mib() {
     let root = tempfile::tempdir().unwrap();
     let file = fs::File::create(root.path().join("config.yaml")).unwrap();
-    file.set_len(super::super::MAX_DOCUMENT_BYTES + 1).unwrap();
-    drop(file);
     let to = tempfile::tempdir().unwrap();
-    let report = run(root.path(), &to.path().join("new"), false, false);
-    assert!(report.failed);
-    assert!(report.lines.join("\n").contains("larger than 64 MiB"));
+    // At the limit the zero-filled document reaches the YAML parser.
+    for (size, reason) in [
+        (64 << 20, "invalid YAML"),
+        ((64 << 20) + 1, "larger than 64 MiB"),
+    ] {
+        file.set_len(size).unwrap();
+        let report = run(root.path(), &to.path().join("new"), false, false);
+        assert!(report.failed);
+        assert!(
+            report.lines.join("\n").contains(reason),
+            "{:?}",
+            report.lines
+        );
+    }
 }
 
 #[test]
