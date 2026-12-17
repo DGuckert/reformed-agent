@@ -25,9 +25,12 @@ pub const MAX_TEXT_CHARS: usize = 512;
 /// Maximum accepted on-disk journal file size in bytes (1 MiB).
 pub const MAX_JOURNAL_BYTES: u64 = 1_048_576;
 
-// A receipt ID is ASCII. Each retained non-control scalar takes at most four
-// JSON bytes. The remaining 128 cover field names, punctuation and a u64 time.
-const MAX_OUTCOME_GROWTH: u64 = (MAX_ID_LEN + 4 * MAX_TEXT_CHARS + 128) as u64;
+// `inspect_ref` is `receipt:<session_id>:<intent_id>`, which is longer than a
+// single receipt ID (`MAX_ID_LEN`). Each retained non-control scalar takes at
+// most four JSON bytes; the remaining 256 cover field names, pretty-printed
+// indentation, punctuation, a u64 timestamp, and headroom for future fields.
+const MAX_INSPECT_REF_LEN: usize = "receipt::".len() + 2 * MAX_ID_LEN;
+const MAX_OUTCOME_GROWTH: u64 = (MAX_INSPECT_REF_LEN + 4 * MAX_TEXT_CHARS + 256) as u64;
 const JOURNAL_VERSION: u32 = 1;
 
 #[cfg(windows)]
@@ -246,6 +249,43 @@ impl WriteReceiptJournal {
         Ok(updated)
     }
 
+    /// Transition an `InFlight` write intent to `OutcomeUnknown` when dispatch
+    /// fails without a confirmed external acknowledgement.
+    pub fn record_outcome_unknown(
+        &self,
+        intent_id: &str,
+        reason: &str,
+        marked_at_ms: u64,
+    ) -> Result<WriteReceiptRecord, RecoveryReceiptError> {
+        let intent_id = validate_identifier("intent_id", intent_id)?;
+        let sanitized = sanitize_bounded_text(reason);
+        let reason = if sanitized.is_empty() {
+            "external write outcome unknown".to_string()
+        } else {
+            sanitized
+        };
+
+        let _guard = self.lock_for_update()?;
+        let mut records = self.load_records()?;
+        let Some(record) = records.get_mut(&intent_id) else {
+            return Err(RecoveryReceiptError::NotFound { intent_id });
+        };
+        if !matches!(record.outcome, WriteOutcome::InFlight) {
+            return Err(RecoveryReceiptError::InvalidTransition {
+                intent_id,
+                detail: "only InFlight intents may transition to OutcomeUnknown".to_string(),
+            });
+        }
+        record.outcome = WriteOutcome::OutcomeUnknown {
+            reason,
+            inspect_ref: format!("receipt:{}:{}", self.session_id, record.intent_id),
+            marked_at_ms,
+        };
+        let updated = record.clone();
+        self.save_records(records, 0)?;
+        Ok(updated)
+    }
+
     /// Reconcile a persisted write intent after a restart or dropped connection.
     ///
     /// Always returns `ReplayPolicy::DoNotReplay` so unacknowledged writes are
@@ -296,18 +336,33 @@ impl WriteReceiptJournal {
         Ok((updated, ReplayPolicy::DoNotReplay))
     }
 
+    /// Return the persisted receipt record for `intent_id`, if present.
+    pub fn get_record(
+        &self,
+        intent_id: &str,
+    ) -> Result<Option<WriteReceiptRecord>, RecoveryReceiptError> {
+        let intent_id = validate_identifier("intent_id", intent_id)?;
+        let mut records = self.load_existing_records()?;
+        Ok(records.remove(&intent_id))
+    }
+
     /// Return all unresolved (`InFlight` or `OutcomeUnknown`) records sorted by `intent_id`.
     pub fn inspect_unresolved(&self) -> Result<Vec<WriteReceiptRecord>, RecoveryReceiptError> {
-        match self.journal_dir(false) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(RecoveryReceiptError::Io(e.to_string())),
-        }
-        let records = self.load_records()?;
+        let records = self.load_existing_records()?;
         Ok(records
             .into_values()
             .filter(|r| r.outcome.is_unresolved())
             .collect())
+    }
+
+    fn load_existing_records(
+        &self,
+    ) -> Result<BTreeMap<String, WriteReceiptRecord>, RecoveryReceiptError> {
+        match self.journal_dir(false) {
+            Ok(_) => self.load_records(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(RecoveryReceiptError::Io(e.to_string())),
+        }
     }
 
     fn load_records(&self) -> Result<BTreeMap<String, WriteReceiptRecord>, RecoveryReceiptError> {

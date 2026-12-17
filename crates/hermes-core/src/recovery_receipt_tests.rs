@@ -474,7 +474,7 @@ fn dispatch_leaves_room_for_all_outstanding_receipts() {
     assert!(len() - before <= MAX_OUTCOME_GROWTH);
     let before = len();
     journal
-        .reconcile_after_restart(&full_id(1), None, u64::MAX)
+        .record_outcome_unknown(&full_id(1), &summary, u64::MAX)
         .unwrap();
     assert!(len() - before <= MAX_OUTCOME_GROWTH);
     let receipt = ExternalReceipt {
@@ -698,4 +698,91 @@ fn rejects_symlink_journal_file_on_unix() {
         blocked.inspect_unresolved().unwrap_err(),
         RecoveryReceiptError::Io(_)
     ));
+}
+
+#[test]
+fn get_record_handles_missing_present_and_error_states() {
+    let root = tempdir().unwrap();
+    let journal = WriteReceiptJournal::open(root.path(), "sess-lookup").unwrap();
+
+    assert_eq!(journal.get_record("intent-1").unwrap(), None);
+    assert!(matches!(
+        journal.get_record("../bad").unwrap_err(),
+        RecoveryReceiptError::InvalidIdentifier { .. }
+    ));
+
+    let in_flight = journal
+        .record_dispatch("intent-1", "send_message", "idem-1", "hash-1", 10)
+        .unwrap();
+    assert_eq!(journal.get_record("intent-1").unwrap(), Some(in_flight));
+    assert_eq!(journal.get_record("absent").unwrap(), None);
+
+    let confirmed = journal
+        .record_confirmed("intent-1", "rcpt-1", "sent", 20)
+        .unwrap();
+    assert_eq!(journal.get_record("intent-1").unwrap(), Some(confirmed));
+
+    let blocked_root = tempdir().unwrap();
+    fs::write(blocked_root.path().join("sessions"), b"not-a-dir").unwrap();
+    let blocked = WriteReceiptJournal::open(blocked_root.path(), "sess-blocked").unwrap();
+    assert!(matches!(
+        blocked.get_record("intent-1").unwrap_err(),
+        RecoveryReceiptError::Io(_)
+    ));
+}
+
+#[test]
+fn record_outcome_unknown_validates_transitions_and_sanitizes_reason() {
+    let root = tempdir().unwrap();
+    let journal = WriteReceiptJournal::open(root.path(), "sess-unknown").unwrap();
+
+    journal
+        .record_dispatch("intent-1", "send_message", "idem-1", "hash-1", 10)
+        .unwrap();
+    let unknown = journal
+        .record_outcome_unknown("intent-1", "  timeout\x1b[0m after send  ", 20)
+        .unwrap();
+    assert_eq!(
+        unknown.outcome,
+        WriteOutcome::OutcomeUnknown {
+            reason: "timeout[0m after send".to_string(),
+            inspect_ref: "receipt:sess-unknown:intent-1".to_string(),
+            marked_at_ms: 20,
+        }
+    );
+    assert_eq!(journal.get_record("intent-1").unwrap(), Some(unknown));
+
+    assert!(matches!(
+        journal
+            .record_outcome_unknown("intent-1", "second", 30)
+            .unwrap_err(),
+        RecoveryReceiptError::InvalidTransition { .. }
+    ));
+    assert!(matches!(
+        journal
+            .record_outcome_unknown("missing", "nope", 30)
+            .unwrap_err(),
+        RecoveryReceiptError::NotFound { .. }
+    ));
+    assert!(matches!(
+        journal
+            .record_outcome_unknown("bad/id", "nope", 30)
+            .unwrap_err(),
+        RecoveryReceiptError::InvalidIdentifier { .. }
+    ));
+
+    journal
+        .record_dispatch("intent-2", "write_file", "idem-2", "hash-2", 40)
+        .unwrap();
+    let fallback = journal
+        .record_outcome_unknown("intent-2", " \x07\n\t ", 50)
+        .unwrap();
+    assert_eq!(
+        fallback.outcome,
+        WriteOutcome::OutcomeUnknown {
+            reason: "external write outcome unknown".to_string(),
+            inspect_ref: "receipt:sess-unknown:intent-2".to_string(),
+            marked_at_ms: 50,
+        }
+    );
 }
