@@ -104,6 +104,7 @@ fn plugin_compat_warns_only_for_plugin_folders_that_will_be_copied() {
     let root = temp.path();
     let dir = root.join("old/plugins/nested");
     fixture(&dir, "nested");
+    fixture(&root.join("old/plugins/plain"), "plain");
     fs::create_dir(dir.join("src")).unwrap();
     fs::write(dir.join("src/plugin.py"), "").unwrap();
     let args = [
@@ -115,7 +116,8 @@ fn plugin_compat_warns_only_for_plugin_folders_that_will_be_copied() {
         "--into-existing",
     ];
     let plan = success(&mut cli(root, &args));
-    assert!(plan.contains("Python"));
+    assert!(plan.contains("plugins/nested: files only"), "{plan}");
+    assert_eq!(plan.matches("files only").count(), 1, "{plan}");
     fs::create_dir_all(root.join("existing/plugins")).unwrap();
     let skipped = success(cli(root, &args).arg("--apply"));
     assert!(skipped.contains("plugins/: skipped") && !skipped.contains("Python"));
