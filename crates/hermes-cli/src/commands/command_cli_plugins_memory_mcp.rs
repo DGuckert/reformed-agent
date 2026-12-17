@@ -89,16 +89,26 @@ async fn handle_cli_plugins_from(
                     "Missing plugin name. Usage: hermes plugins enable <name>".into(),
                 )
             })?;
-            let marker = plugin_folder(&plugins_dir, &plugin_name)
-                .filter(|folder| hermes_agent::plugin_provenance::plain_dir(folder))
+            let folder = plugin_folder(&plugins_dir, &plugin_name)
+                .filter(|folder| hermes_agent::plugin_provenance::plain_dir(folder));
+            let python_only = folder.as_deref().is_some_and(python_plugin);
+            let marker = folder
                 .map(|folder| folder.join(".disabled"))
                 .filter(|marker| hermes_agent::plugin_provenance::present(marker));
             if let Some(marker) = marker {
                 tokio::fs::remove_file(&marker).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to enable plugin: {}", e))
                 })?;
+                if python_only {
+                    println!("Removed the disabled marker for '{}'. Reformed Agent cannot run Python plugins.", shown(&plugin_name));
+                    return Ok(());
+                }
                 println!("Plugin '{}' enabled.", shown(&plugin_name));
             } else {
+                if python_only {
+                    println!("Reformed Agent cannot run Python plugins.");
+                    return Ok(());
+                }
                 println!(
                     "Plugin '{}' is already enabled (or not installed).",
                     shown(&plugin_name)
@@ -598,7 +608,7 @@ async fn handle_cli_plugins_from(
                 println!("Source: {}", row.source.label());
                 println!(
                     "Status: {}",
-                    if row.enabled { "enabled" } else { "disabled" }
+                    plugin_status(row.path.as_deref(), row.enabled)
                 );
                 let version = format_plugin_surface_version(&row.version);
                 println!("Version: {}", shown(version));
@@ -634,7 +644,7 @@ async fn handle_cli_plugins_from(
                 println!("Plugin: {}", shown(&plugin_name));
                 println!("Path:   {}", target.display());
                 let disabled = hermes_agent::plugin_provenance::present(&target.join(".disabled"));
-                println!("Status: {}", if disabled { "disabled" } else { "enabled" });
+                println!("Status: {}", plugin_status(Some(&target), !disabled));
                 println!("\n--- plugin.yaml ---");
                 for line in content.lines() {
                     println!("{}", shown(line));

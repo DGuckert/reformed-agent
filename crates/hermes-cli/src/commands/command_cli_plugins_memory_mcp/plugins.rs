@@ -255,13 +255,34 @@ fn record_lines(
     (lines, note)
 }
 
+/// A marker records a preference. It does not give this runtime Python support.
+fn python_plugin(dir: &Path) -> bool {
+    use hermes_agent::plugin_provenance::{plain_dir, plain_file};
+    plain_dir(dir)
+        && plain_file(&dir.join("plugin.yaml"))
+        && !plain_file(&dir.join("plugin.json"))
+        && matches!(
+            plugin_catalogue::package_format(dir),
+            plugin_catalogue::PackageFormat::NativePython
+        )
+}
+
+fn plugin_status(path: Option<&Path>, enabled: bool) -> &'static str {
+    match (path.is_some_and(python_plugin), enabled) {
+        (true, true) => "unavailable (Python plugin)",
+        (true, false) => "disabled (Python plugin, unavailable)",
+        (false, true) => "enabled",
+        (false, false) => "disabled",
+    }
+}
+
 fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {
     if rows.is_empty() {
         return "  (no plugins discovered)".to_string();
     }
     let mut out = String::new();
     for row in rows {
-        let status = if row.enabled { "enabled" } else { "disabled" };
+        let status = plugin_status(row.path.as_deref(), row.enabled);
         let mut meta_parts = vec![format!("source={}", row.source.label())];
         if let Some(kind) = row.kind.as_deref().filter(|k| !k.trim().is_empty()) {
             meta_parts.push(format!("kind={}", shown(kind)));
@@ -379,11 +400,12 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
         }
         let mark = if row.enabled { "✓" } else { " " };
         println!(
-            "  {:>2}. [{}] {} (source={})",
+            "  {:>2}. [{}] {} (source={}, {})",
             idx + 1,
             mark,
             shown(&row.name),
-            row.source.label()
+            row.source.label(),
+            plugin_status(row.path.as_deref(), row.enabled)
         );
     }
 
@@ -394,12 +416,13 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
             let row = &rows[*idx];
             let mark = if row.enabled { "✓" } else { " " };
             println!(
-                "  {:>2}. [{}] {} (source={}, kind={})",
+                "  {:>2}. [{}] {} (source={}, kind={}, {})",
                 idx + 1,
                 mark,
                 shown(&row.name),
                 row.source.label(),
-                shown(row.kind.as_deref().unwrap_or("provider"))
+                shown(row.kind.as_deref().unwrap_or("provider")),
+                plugin_status(row.path.as_deref(), row.enabled)
             );
         }
     }

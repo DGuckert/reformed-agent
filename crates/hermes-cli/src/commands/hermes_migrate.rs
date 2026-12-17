@@ -435,6 +435,14 @@ impl<'a> Run<'a> {
             let (from, to, relative) = (from.join(&name), to.join(&name), relative.join(&name));
             match source(&from) {
                 Source::Dir => {
+                    if relative.parent() == Some(Path::new("plugins"))
+                        && super::python_plugin(&from)
+                    {
+                        self.line(format!(
+                            "  plugins/{}: files only. Reformed Agent cannot run Python plugins.",
+                            hermes_agent::plugin_provenance::shown(name.to_string_lossy().as_ref())
+                        ));
+                    }
                     if let Some(writer) = self.writer.as_deref_mut() {
                         writer.mkdir(&to)?;
                     }
