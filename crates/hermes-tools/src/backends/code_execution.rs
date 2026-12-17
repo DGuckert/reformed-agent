@@ -2,11 +2,14 @@
 
 use async_trait::async_trait;
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
 use tokio::process::Command as TokioCommand;
 
 use crate::ansi_strip::strip_ansi;
-use crate::tools::code_execution::CodeExecutionBackend;
+use crate::tools::code_execution::{
+    apply_msix_git_path_in_env, resolve_windows_shell_or_default, CodeExecutionBackend,
+};
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
 
 /// Code execution backend using local non-Python interpreters.
@@ -52,28 +55,28 @@ impl LocalCodeExecutionBackend {
                 )))
             }
         };
-        let interpreter = interpreter_override.unwrap_or(default_interpreter);
+        // Model-written code gets the environment without provider keys and
+        // other credentials, except those the user passed through, as the
+        // terminal tool does. On Windows, inherited MSIX Git directories on
+        // PATH are swapped for a verified non-WindowsApps Git copy in place.
+        let passthrough = crate::tools::env_passthrough::get_all_passthrough();
+        let env = prepare_code_subprocess_env(&passthrough);
+        let interpreter =
+            resolve_interpreter(lang, default_interpreter, interpreter_override, &env);
 
-        let mut cmd = TokioCommand::new(interpreter);
+        let mut cmd = TokioCommand::new(&interpreter);
         if lang == "typescript" {
             // For TypeScript, write to temp file and run with ts-node
             let tmp = temp_dir.join(format!("hermes_exec_{}.ts", uuid::Uuid::new_v4()));
             tokio::fs::write(&tmp, code).await.map_err(|e| {
                 ToolError::ExecutionFailed(format!("Failed to write temp file: {}", e))
             })?;
-            cmd = TokioCommand::new(interpreter);
             cmd.arg("ts-node").arg(tmp.to_str().unwrap_or(""));
         } else {
             cmd.arg(flag).arg(code);
         }
 
-        // Model-written code gets the environment without provider keys and
-        // other credentials, except those the user passed through, as the
-        // terminal tool does.
-        let passthrough = crate::tools::env_passthrough::get_all_passthrough();
-        cmd.env_clear().envs(
-            hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(&passthrough),
-        );
+        cmd.env_clear().envs(&env);
         apply_code_subprocess_home(&mut cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -117,6 +120,47 @@ impl Default for LocalCodeExecutionBackend {
     fn default() -> Self {
         Self::new(30)
     }
+}
+
+fn prepare_code_subprocess_env(passthrough: &BTreeSet<String>) -> BTreeMap<String, String> {
+    let mut env = hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(passthrough);
+    #[cfg(windows)]
+    let sep = Some(';');
+    #[cfg(not(windows))]
+    let sep = None;
+    apply_msix_git_path_in_env(
+        &mut env,
+        sep,
+        hermes_home_dir().as_deref(),
+        std::path::Path::is_file,
+        std::path::Path::is_dir,
+    );
+    env
+}
+
+fn resolve_interpreter(
+    lang: &str,
+    default_interpreter: &str,
+    interpreter_override: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> String {
+    if let Some(custom) = interpreter_override {
+        return custom.to_string();
+    }
+    if matches!(lang, "bash" | "sh") {
+        #[cfg(windows)]
+        let sep = Some(';');
+        #[cfg(not(windows))]
+        let sep = None;
+        return resolve_windows_shell_or_default(
+            lang,
+            default_interpreter,
+            env,
+            sep,
+            std::path::Path::is_file,
+        );
+    }
+    default_interpreter.to_string()
 }
 
 fn hermes_home_dir() -> Option<std::path::PathBuf> {
@@ -289,6 +333,95 @@ mod tests {
             std::env::remove_var("HERMES_SUBPROCESS_ENV_PASSTHROUGH");
         });
         assert_eq!(seen, "sk-canary");
+    }
+
+    fn sub(root: &std::path::Path, segs: &[&str]) -> std::path::PathBuf {
+        segs.iter().fold(root.to_path_buf(), |p, s| p.join(s))
+    }
+
+    #[test]
+    fn subprocess_env_preserves_msix_git_rewrite_without_leaking_secrets() {
+        let _global_env = test_lock::lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pkg_cmd = sub(tmp.path(), &["WindowsApps", "Pkg", "git", "cmd"]);
+        let copy_cmd = sub(tmp.path(), &["hermes", "tools", "git", "cmd"]);
+        for dir in [&pkg_cmd, &copy_cmd] {
+            std::fs::create_dir_all(dir).expect("mkdir");
+            std::fs::write(dir.join("git.exe"), b"stub").expect("git");
+        }
+        let _oai = EnvGuard::set("OPENAI_API_KEY", "canary-oai");
+        let _ant = EnvGuard::set("ANTHROPIC_API_KEY", "canary-ant");
+        let _or = EnvGuard::set("OPENROUTER_API_KEY", "canary-or");
+        let _gh = EnvGuard::set("GH_TOKEN", "canary-gh");
+        let hermes = tmp.path().join("hermes");
+        let _home = EnvGuard::set("HERMES_HOME", hermes.to_str().unwrap());
+        let mut env = prepare_code_subprocess_env(&BTreeSet::new());
+        for key in [
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GH_TOKEN",
+        ] {
+            assert!(!env.keys().any(|k| k.eq_ignore_ascii_case(key)), "{key}");
+        }
+        env.insert("PATH".into(), pkg_cmd.display().to_string());
+        apply_msix_git_path_in_env(
+            &mut env,
+            Some(';'),
+            Some(&hermes),
+            std::path::Path::is_file,
+            std::path::Path::is_dir,
+        );
+        assert_eq!(env["PATH"], copy_cmd.display().to_string());
+        assert_eq!(resolve_interpreter("node", "node", None, &env), "node");
+    }
+
+    #[test]
+    fn windows_shell_resolution_skips_system32_windowsapps_and_uses_git_siblings() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let (sys32, apps, git) = (
+            root.join("System32"),
+            root.join("WindowsApps"),
+            root.join("Git"),
+        );
+        for rel in [
+            sys32.join("bash.exe"),
+            apps.join("bash.exe"),
+            sub(&git, &["cmd", "git.exe"]),
+            sub(&git, &["usr", "bin", "bash.exe"]),
+        ] {
+            std::fs::create_dir_all(rel.parent().unwrap()).expect("mkdir");
+            std::fs::write(rel, b"stub").expect("write");
+        }
+        let pick = |lang, env: &BTreeMap<String, String>, sep| {
+            resolve_windows_shell_or_default(lang, "bash", env, sep, std::path::Path::is_file)
+        };
+        let mut env = BTreeMap::new();
+        assert_eq!(pick("bash", &env, Some(';')), "bash");
+        env.insert(
+            "Path".into(),
+            format!(
+                ";rel;\\\\u\\s;{};{};\"{}\"",
+                sys32.display(),
+                apps.display(),
+                git.join("cmd").display()
+            ),
+        );
+        assert_eq!(pick("bash", &env, None), "bash");
+        let usr_bash = sub(&git, &["usr", "bin", "bash.exe"]);
+        assert_eq!(pick("bash", &env, Some(';')), usr_bash.to_string_lossy());
+        assert_eq!(pick("sh", &env, Some(';')), usr_bash.to_string_lossy());
+        let direct_sh = sub(&git, &["bin", "sh.exe"]);
+        std::fs::create_dir_all(direct_sh.parent().unwrap()).expect("bin");
+        std::fs::write(&direct_sh, b"stub").expect("sh");
+        env.insert(
+            "Path".into(),
+            format!("{};{}", sys32.display(), git.join("bin").display()),
+        );
+        assert_eq!(pick("sh", &env, Some(';')), direct_sh.to_string_lossy());
+        env.insert("Path".into(), root.join("empty").display().to_string());
+        assert_eq!(pick("bash", &env, Some(';')), "bash");
     }
 
     #[test]
