@@ -4,7 +4,7 @@ use futures::FutureExt as _;
 use serde_json::json;
 
 use super::super::{Chat, Conn, Origin, Request};
-use super::path::{dropped, home, resolve, split_path_input};
+use super::path::{dropped, home, resolve, resolve_with, split_path_input};
 use super::*;
 
 /// Only a local connection with the host-read capability attaches by path; any other is
@@ -498,4 +498,463 @@ fn session_and_path_rejects_missing_or_non_string_session_id() {
         session_and_path(&non_string).unwrap_err(),
         (INVALID_PARAMS, "session_id must be a string".to_string())
     );
+}
+
+/// Normal desktop/project image paths (including look-alike names and `.hermes/images`) stay
+/// allowed with zero false positives.
+#[test]
+fn sensitive_policy_allows_normal_image_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().join("home");
+    let hermes_home = dir.path().join("gateway_home");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::create_dir_all(&hermes_home).unwrap();
+    let policy = SensitivePolicy::new(std::slice::from_ref(&home_dir), Some(&hermes_home)).unwrap();
+    for rel in [
+        "Desktop/shot.png",
+        "Documents/screenshots/report.jpg",
+        "Downloads/avatar.webp",
+        "Pictures/env_chart.png",
+        "Pictures/ssh_architecture.png",
+        "Pictures/aws_diagram.png",
+        "Pictures/credentials_flow.png",
+        "Pictures/key_layout.png",
+        "Pictures/pem_guide.png",
+        "projects/app/auth/logo.png",
+        ".hermes/images/staged.png",
+        ".hermes/attachments/clip.png",
+        "AppData/Local/Temp/shot.png",
+    ] {
+        let candidate = home_dir.join(rel);
+        std::fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+        std::fs::write(&candidate, b"png").unwrap();
+        assert!(
+            resolve_with(candidate.to_str().unwrap(), dir.path(), &policy)
+                .unwrap()
+                .is_some(),
+            "{rel}"
+        );
+    }
+    let trailing = format!(
+        "{} compare with ~/.ssh/id_rsa",
+        home_dir.join("Desktop/shot.png").display()
+    );
+    let (_, rest) = path::dropped_with(&trailing, dir.path(), &policy)
+        .unwrap()
+        .expect("dropped path allowed");
+    assert_eq!(rest, "compare with ~/.ssh/id_rsa");
+}
+
+const REFUSED_SENSITIVE_PATHS: &[&str] = &[
+    ".ssh/id_rsa",
+    ".ssh/shot.png",
+    ".SSH/SHOT.PNG",
+    ".aws/credentials",
+    ".Aws/shot.png",
+    ".gnupg/secring.gpg",
+    ".GNUPG/shot.png",
+    ".kube/config",
+    ".docker/config.json",
+    ".azure/accessTokens.json",
+    ".config/gh/hosts.yml",
+    ".Config/GH/shot.png",
+    ".config/gcloud/credentials.db",
+    ".local/share/keyrings/login.keyring",
+    ".password-store/work.gpg",
+    ".mozilla/firefox/profile/shot.png",
+    "Library/Keychains/login.keychain-db",
+    "Library/Application Support/Google/Chrome/shot.png",
+    "AppData/Roaming/Microsoft/Credentials/blob.png",
+    "APPDATA/ROAMING/MICROSOFT/PROTECT/key.png",
+    "AppData/Roaming/Microsoft/Crypto/rsa.png",
+    "AppData/Roaming/Microsoft/Vault/vault.png",
+    "AppData/Roaming/gnupg/secring.png",
+    "AppData/Roaming/gh/hosts.yml",
+    "AppData/Local/Microsoft/Credentials/cred.png",
+    "AppData/Local/Google/Chrome/User Data/shot.png",
+    ".hermes/.env",
+    ".hermes/auth/tokens.json",
+    ".hermes/auth/shot.png",
+    ".HERMES/AUTH/shot.png",
+    ".hermes/profiles/work/auth/shot.png",
+    ".hermes/mcp-tokens/token.png",
+    ".hermes/vault/vault.png",
+    ".hermes/skills/.hub/cache.png",
+    ".reformed-agent/auth/shot.png",
+    ".env",
+    ".ENV",
+    ".env.local",
+    ".Env.Production",
+    ".env.png",
+    ".env/shot.png",
+    ".envrc",
+    ".op.env",
+    ".netrc",
+    ".NetRc",
+    "_netrc",
+    "_NETRC",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".git-credentials",
+    ".dockercfg",
+    "credentials.json",
+    "Credentials.JSON",
+    "id_rsa",
+    "ID_RSA",
+    "id_ed25519",
+    "Id_Ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "authorized_keys",
+    "auth.json",
+    "mcp_auth.json",
+    "hub_token",
+    "vault.json.enc",
+    "session-token",
+    "secrets.json",
+    "service_account.json",
+    "server.pem",
+    "CERT.PEM",
+    "private.key",
+    "tls.KEY",
+    "client.p12",
+    "bundle.pfx",
+    "passwords.kdbx",
+    "store.jks",
+    "app.keystore",
+    "putty.ppk",
+    ".pem",
+];
+
+/// Sensitive credential directories, agent secret stores, filenames, extensions, and mixed-case
+/// variants are refused before opening.
+#[test]
+fn sensitive_policy_refuses_credential_dirs_files_extensions_and_case_variants() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().join("home");
+    let hermes_home = dir.path().join("custom_agent");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::create_dir_all(&hermes_home).unwrap();
+    let policy = SensitivePolicy::new(std::slice::from_ref(&home_dir), Some(&hermes_home)).unwrap();
+
+    for rel in REFUSED_SENSITIVE_PATHS {
+        let candidate = home_dir.join(rel);
+        assert_eq!(
+            resolve_with(candidate.to_str().unwrap(), dir.path(), &policy).err(),
+            Some(Refused::SensitivePath),
+            "{rel}"
+        );
+    }
+
+    // Active custom gateway home secret stores are refused even when not named `.hermes`.
+    let custom_auth = hermes_home.join("auth").join("shot.png");
+    assert_eq!(
+        resolve_with(custom_auth.to_str().unwrap(), dir.path(), &policy).err(),
+        Some(Refused::SensitivePath)
+    );
+}
+
+/// Unknown user home, relative user/gateway home roots, and relative candidate paths fail closed;
+/// `fold_parts` drops leading `.` rather than treating it as a root.
+#[test]
+fn fail_closed_unknown_home_and_relative_paths() {
+    assert_eq!(
+        SensitivePolicy::new(&[], None).err(),
+        Some(Refused::UnknownHome)
+    );
+    assert_eq!(
+        SensitivePolicy::new(&[std::path::PathBuf::from("relative/home")], None).err(),
+        Some(Refused::UnknownHome)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().join("home");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    assert_eq!(
+        SensitivePolicy::new(
+            std::slice::from_ref(&home_dir),
+            Some(std::path::Path::new("relative_hermes")),
+        )
+        .err(),
+        Some(Refused::UnknownHome)
+    );
+    assert_eq!(
+        fold_parts(std::path::Path::new("./sub/../shot.png")),
+        (
+            vec!["sub".to_string(), "shot.png".to_string()],
+            vec!["shot.png".to_string()],
+            0,
+        )
+    );
+    let policy = SensitivePolicy::new(&[home_dir], None).unwrap();
+    assert_eq!(
+        policy.check_path(std::path::Path::new("relative/shot.png")),
+        Err(Refused::UnknownHome)
+    );
+    assert_eq!(
+        resolve_with("shot.png", std::path::Path::new("relative_cwd"), &policy).err(),
+        Some(Refused::UnknownHome)
+    );
+}
+
+/// Home-relative secrets respect exact component boundaries, handle non-existent homes lexically,
+/// and protect canonicalized symlinked home directories.
+#[test]
+fn home_relative_secrets_respect_boundaries_and_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_dir = dir.path().join("home");
+    let sibling = dir.path().join("home2");
+    let absent_home = dir.path().join("absent_home");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    let policy = SensitivePolicy::new(&[home_dir.clone(), absent_home.clone()], None).unwrap();
+
+    for rel in [
+        ".bashrc",
+        ".bash_profile",
+        ".zshrc",
+        ".zprofile",
+        ".profile",
+        ".gitconfig",
+        ".bash_history",
+        ".zsh_history",
+        ".config/git/config",
+        ".honcho/config.json",
+        ".hindsight/config.json",
+        ".hindsight/profiles/work.png",
+    ] {
+        assert_eq!(
+            policy.check_path(&home_dir.join(rel)),
+            Err(Refused::SensitivePath),
+            "{rel}"
+        );
+    }
+    assert_eq!(
+        policy.check_path(&absent_home.join(".bashrc")),
+        Err(Refused::SensitivePath)
+    );
+    // Component-exact home prefix: sibling `home2` does not falsely inherit `home` rules.
+    assert!(policy.check_path(&sibling.join(".gitconfig")).is_ok());
+
+    // Canonicalized symlinked home protects the real target directory as well.
+    let link_home = dir.path().join("home_link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&home_dir, &link_home).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&home_dir, &link_home).unwrap();
+    let link_policy = SensitivePolicy::new(&[link_home], None).unwrap();
+    assert_eq!(
+        link_policy.check_path(&home_dir.join(".gitconfig")),
+        Err(Refused::SensitivePath)
+    );
+}
+
+/// Nested `..` traversal, traversal through sensitive dirs, root clamping, and `file://` URLs
+/// (including percent-encoded `.ssh`) are refused before opening.
+#[test]
+fn nested_traversal_and_file_urls_to_sensitive_paths_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = SensitivePolicy::new(&[dir.path().to_path_buf()], None).unwrap();
+    let sub = dir.path().join("Pictures");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    for raw in [
+        "Pictures/../.ssh/shot.png",
+        ".ssh/../Pictures/shot.png",
+        ".config/other/../gh/shot.png",
+        "Pictures/../.env",
+        "Pictures/../.gitconfig",
+        "../../../../../../../../.ssh/id_rsa",
+    ] {
+        assert_eq!(
+            resolve_with(raw, dir.path(), &policy).err(),
+            Some(Refused::SensitivePath),
+            "{raw}"
+        );
+    }
+
+    let ssh_url = url::Url::from_file_path(dir.path().join(".ssh/id_rsa"))
+        .unwrap()
+        .to_string()
+        .replace(".ssh", "%2essh");
+    assert_eq!(
+        resolve_with(&ssh_url, dir.path(), &policy).err(),
+        Some(Refused::SensitivePath)
+    );
+}
+
+/// Symlinks to sensitive files, relative `..` links to `.env`, and split-component directory
+/// links (`.config` + `gh/...`) are refused on Unix before opening the target.
+#[cfg(unix)]
+#[test]
+fn unix_symlinks_cannot_smuggle_sensitive_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let policy = SensitivePolicy::new(&[cwd.to_path_buf()], None).unwrap();
+    std::fs::create_dir_all(cwd.join(".ssh")).unwrap();
+    std::fs::create_dir_all(cwd.join(".config/gh")).unwrap();
+    std::fs::create_dir_all(cwd.join("sub")).unwrap();
+    std::fs::write(cwd.join(".ssh/shot.png"), b"png").unwrap();
+    std::fs::write(cwd.join(".env"), b"SECRET=1").unwrap();
+    std::fs::write(cwd.join(".config/gh/shot.png"), b"png").unwrap();
+    std::fs::write(cwd.join(".gitconfig"), b"[user]\n").unwrap();
+
+    std::os::unix::fs::symlink(cwd.join(".ssh/shot.png"), cwd.join("abs_ssh.png")).unwrap();
+    std::os::unix::fs::symlink("../.env", cwd.join("sub/rel_env.png")).unwrap();
+    std::os::unix::fs::symlink(cwd.join(".config"), cwd.join("cfg_link")).unwrap();
+    std::os::unix::fs::symlink(cwd.join(".gitconfig"), cwd.join("home_git.png")).unwrap();
+
+    for raw in [
+        "abs_ssh.png",
+        "sub/rel_env.png",
+        "cfg_link/gh/shot.png",
+        "home_git.png",
+    ] {
+        assert_eq!(
+            resolve_with(raw, cwd, &policy).err(),
+            Some(Refused::SensitivePath),
+            "{raw}"
+        );
+    }
+
+    // OS-account fallback resolves the current UID's absolute home and returns `None` for an
+    // unallocated UID so stripped Unix environments stay protected without breaking `~/...`.
+    // SAFETY: `geteuid` has no preconditions and always succeeds.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let uid = unsafe { libc::geteuid() };
+    assert!(os_home_for_uid(uid).is_some_and(|p| p.is_absolute()));
+    assert_eq!(os_home_for_uid(999_999_999), None);
+}
+
+/// Symlinks and junctions are refused on Windows before opening sensitive targets.
+#[cfg(windows)]
+#[test]
+fn windows_links_and_junctions_cannot_smuggle_sensitive_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let policy = SensitivePolicy::new(&[cwd.to_path_buf()], None).unwrap();
+    std::fs::create_dir_all(cwd.join(".ssh")).unwrap();
+    std::fs::create_dir_all(cwd.join(r".config\gh")).unwrap();
+    std::fs::create_dir_all(cwd.join("sub")).unwrap();
+    std::fs::write(cwd.join(r".ssh\shot.png"), b"png").unwrap();
+    std::fs::write(cwd.join(".env"), b"SECRET=1").unwrap();
+    std::fs::write(cwd.join(r".config\gh\shot.png"), b"png").unwrap();
+    std::fs::write(cwd.join(".gitconfig"), b"[user]\n").unwrap();
+
+    std::os::windows::fs::symlink_file(cwd.join(r".ssh\shot.png"), cwd.join("abs_ssh.png"))
+        .unwrap();
+    std::os::windows::fs::symlink_file(r"..\.env", cwd.join(r"sub\rel_env.png")).unwrap();
+    std::os::windows::fs::symlink_file(cwd.join(".gitconfig"), cwd.join("home_git.png")).unwrap();
+    let junc = cwd.join("cfg_junc");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junc)
+        .arg(cwd.join(".config"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+
+    for raw in [
+        "abs_ssh.png",
+        r"sub\rel_env.png",
+        r"cfg_junc\gh\shot.png",
+        "home_git.png",
+    ] {
+        assert_eq!(
+            resolve_with(raw, cwd, &policy).err(),
+            Some(Refused::SensitivePath),
+            "{raw}"
+        );
+    }
+}
+
+/// A `subst` drive mapped onto a sensitive directory and a non-filesystem handle are refused on
+/// Windows before reading any bytes.
+#[cfg(windows)]
+#[test]
+fn windows_subst_roots_and_non_fs_handles_are_refused() {
+    use std::os::windows::io::{FromRawHandle as _, IntoRawHandle as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let policy = SensitivePolicy::new(&[cwd.to_path_buf()], None).unwrap();
+    std::fs::create_dir_all(cwd.join(".ssh")).unwrap();
+    std::fs::write(cwd.join(r".ssh\shot.png"), b"png").unwrap();
+
+    struct SubstGuard(String);
+    impl Drop for SubstGuard {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("subst")
+                .args([self.0.as_str(), "/D"])
+                .status();
+        }
+    }
+    let drive = ('M'..='Z')
+        .rev()
+        .map(|letter| format!("{letter}:"))
+        .find(|d| {
+            std::process::Command::new("subst")
+                .arg(d)
+                .arg(cwd.join(".ssh"))
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+        .expect("no free drive letter");
+    let _guard = SubstGuard(drive.clone());
+    assert_eq!(
+        resolve_with(&format!(r"{drive}\shot.png"), cwd, &policy).err(),
+        Some(Refused::SensitivePath)
+    );
+
+    let (reader, _writer) = std::io::pipe().unwrap();
+    // SAFETY: `reader` transfers unique ownership of its raw handle to `File`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let pipe = unsafe { std::fs::File::from_raw_handle(reader.into_raw_handle()) };
+    assert_eq!(
+        path::check_handle_path(&pipe, &policy),
+        Err(Refused::UnknownHome)
+    );
+}
+
+/// End-to-end `attach_now` refuses sensitive files with a clear, non-leaking diagnostic, and
+/// `refusal_error` maps every refusal kind cleanly.
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_refuses_sensitive_paths_without_leaking_secret_paths() {
+    let home = tempfile::tempdir().unwrap();
+    let request = local_attach(home.path());
+    let chat = Arc::clone(&request.chat);
+    let id = request.params["session_id"].as_str().unwrap().to_string();
+    let png_bytes = [
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, b'S', b'E', b'C',
+    ];
+
+    let ssh_secret = home.path().join(".ssh").join("secret_token.png");
+    let auth_secret = home.path().join("auth").join("vault_shot.png");
+    for file in [&ssh_secret, &auth_secret] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, png_bytes).unwrap();
+        let params = json!({"session_id": id, "path": file.display().to_string()})
+            .as_object()
+            .unwrap()
+            .clone();
+        let (code, message) = attach_now(&chat, &params).unwrap_err();
+        assert_eq!(code, IMAGE_UNSUPPORTED);
+        assert!(message.starts_with("image path refused:"), "{message}");
+        assert!(!message.contains("secret_token"), "{message}");
+        assert!(!message.contains("vault_shot"), "{message}");
+        assert!(!message.contains(".ssh"), "{message}");
+        assert!(!message.contains("SEC"), "{message}");
+    }
+    assert!(chat
+        .lock_sessions()
+        .values()
+        .all(|session| session.images().is_empty()));
+
+    let (code, msg) = refusal_error(Refused::UnknownHome);
+    assert_eq!(code, IMAGE_UNSUPPORTED);
+    assert!(msg.starts_with("image path refused:"), "{msg}");
+    assert!(msg.contains("home directory"), "{msg}");
+    let (code, msg) = refusal_error(Refused::UnsafePath("NUL.png".into()));
+    assert_eq!(code, IMAGE_UNSUPPORTED);
+    assert!(msg.contains("NUL.png"), "{msg}");
 }

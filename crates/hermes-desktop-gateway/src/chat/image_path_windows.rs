@@ -3,7 +3,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use super::{check_safe_path, has_dir_suffix, Refused, MAX_SYMLINK_DEPTH};
+use super::super::{Refused, SensitivePolicy};
+use super::{check_safe_path, has_dir_suffix, MAX_SYMLINK_DEPTH};
 
 fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt as _;
@@ -163,31 +164,74 @@ fn drive_path(name: &[u16]) -> Option<&[u16]> {
     plain.then_some(path)
 }
 
+/// Verifies the normalized final path of an already-opened handle (expanding 8.3 short names
+/// and `subst` drive mappings without re-opening by path), failing closed if unavailable.
+pub(in super::super) fn check_handle_path(
+    handle: &std::fs::File,
+    policy: &SensitivePolicy,
+) -> Result<(), Refused> {
+    use std::os::windows::{ffi::OsStringExt as _, io::AsRawHandle as _};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED,
+    };
+
+    const CAP: u32 = 32_768;
+    let mut buf = vec![0u16; CAP as usize];
+    // SAFETY: `buf` is valid for `CAP` UTF-16 writes and `handle` stays open for the call.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            handle.as_raw_handle(),
+            buf.as_mut_ptr(),
+            CAP,
+            FILE_NAME_NORMALIZED,
+        )
+    } as usize;
+    if n == 0 || n >= buf.len() {
+        return Err(Refused::UnknownHome);
+    }
+    policy.check_path(&PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
+}
+
 fn expand_windows_link(
     link: &std::fs::File,
     cur: &mut PathBuf,
     raw: &str,
     hops: &mut usize,
     tail: &Path,
+    policy: &SensitivePolicy,
 ) -> Result<Option<PathBuf>, Refused> {
     let Some(target) = reparse_target(link) else {
         return Ok(None);
     };
-    if tail.as_os_str().is_empty() && has_dir_suffix(&target) {
+    if (tail.as_os_str().is_empty() && has_dir_suffix(&target)) || *hops >= MAX_SYMLINK_DEPTH {
         return Ok(None);
     }
     *hops += 1;
-    if *hops > MAX_SYMLINK_DEPTH {
-        return Ok(None);
-    }
     check_safe_path(&target, raw)?;
     cur.pop();
-    let next = cur.join(target);
-    Ok(Some(if tail.as_os_str().is_empty() {
-        next
-    } else {
-        next.join(tail)
-    }))
+    let mut next = cur.join(target);
+    if !tail.as_os_str().is_empty() {
+        next.push(tail);
+    }
+    policy.check_path(&next)?;
+    Ok(Some(next))
+}
+
+fn pin_root(
+    cur: &Path,
+    root: &mut Option<(PathBuf, std::fs::File)>,
+    policy: &SensitivePolicy,
+) -> Result<Option<std::fs::File>, Refused> {
+    let Ok(held) = root
+        .take()
+        .filter(|(at, _)| at == cur)
+        .map_or_else(|| open_dir_pinned(cur), |(_, dir)| Ok(dir))
+    else {
+        return Ok(None);
+    };
+    check_handle_path(&held, policy)?;
+    Ok(Some(held))
 }
 
 /// Walks `path` component by component on Windows. Only the volume root is opened by its path;
@@ -197,26 +241,25 @@ fn expand_windows_link(
 /// already checked (a directory must be empty to become a junction, so the lookup then finds
 /// nothing). A link the walk meets is read from the handle that opened it ([`reparse_target`]),
 /// not by its path, so redefining the drive letter cannot change the target read. Every target
-/// is checked ([`check_safe_path`]) and walked afresh from the volume root, using the root
-/// handle already held when the target is on the same root.
+/// is checked ([`check_safe_path`] and [`SensitivePolicy::check_path`]) and walked afresh from
+/// the volume root, using the root handle already held when the target is on the same root.
 ///
 /// The one call that takes a path is [`open_dir_pinned`] on a volume root (`X:\`): the path's own
 /// and that of a target naming another root, as nothing holds a handle above a root. A drive
 /// letter names whatever volume it maps to when opened (the accepted mounted-volume policy);
 /// every component below is opened inside that handle, so a later redefinition reaches nothing
 /// the walk has opened.
-pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File>, Refused> {
-    let mut work = path.to_path_buf();
-    let mut hops = 0usize;
-    // The root handle the last pass walked from, and the path that opened it.
-    let mut root: Option<(PathBuf, std::fs::File)> = None;
+pub(super) fn open_target(
+    path: &Path,
+    raw: &str,
+    policy: &SensitivePolicy,
+) -> Result<Option<std::fs::File>, Refused> {
+    let (mut work, mut hops, mut root) = (path.to_path_buf(), 0usize, None);
     'walk: loop {
         if has_dir_suffix(&work) {
             return Ok(None);
         }
-        let mut cur = PathBuf::new();
-        let mut at = PathBuf::new();
-        let mut pinned: Vec<std::fs::File> = Vec::new();
+        let (mut cur, mut at, mut pinned) = (PathBuf::new(), PathBuf::new(), Vec::new());
         let mut parts = work.components().peekable();
         while let Some(part) = parts.next() {
             match part {
@@ -228,12 +271,7 @@ pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File
                 }
                 Component::Normal(name) => {
                     if pinned.is_empty() {
-                        let held = match root.take() {
-                            Some((held_at, dir)) if held_at == cur => Ok(dir),
-                            // The one open by path: a volume root has no handle above it.
-                            _ => open_dir_pinned(&cur),
-                        };
-                        let Ok(held) = held else {
+                        let Some(held) = pin_root(&cur, &mut root, policy)? else {
                             return Ok(None);
                         };
                         pinned.push(held);
@@ -249,7 +287,8 @@ pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File
                     };
                     if is_reparse_point(&meta) {
                         let tail: PathBuf = parts.collect();
-                        let next = expand_windows_link(&handle, &mut cur, raw, &mut hops, &tail);
+                        let next =
+                            expand_windows_link(&handle, &mut cur, raw, &mut hops, &tail, policy);
                         root = Some((at, pinned.swap_remove(0)));
                         drop((handle, pinned));
                         let Some(next) = next? else {
@@ -259,7 +298,10 @@ pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File
                         continue 'walk;
                     }
                     if is_leaf {
-                        return Ok(meta.is_file().then_some(handle));
+                        return meta
+                            .is_file()
+                            .then(|| check_handle_path(&handle, policy).map(|()| handle))
+                            .transpose();
                     }
                     if !meta.is_dir() {
                         return Ok(None);
@@ -422,13 +464,14 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "mklink /J failed");
+        let policy = SensitivePolicy::from_env(None).unwrap();
         for (path, want) in [
             ("relative.png", "shot"),
             ("absolute.png", "shot"),
             (r"junction\shot.png", "shot"),
             ("lone.png", "lone"),
         ] {
-            let mut file = open_target(&folder.path().join(path), path)
+            let mut file = open_target(&folder.path().join(path), path, &policy)
                 .unwrap()
                 .expect(path);
             let mut bytes = Vec::new();
@@ -437,7 +480,7 @@ mod tests {
         }
         let dir_suffix = folder.path().join("dir_suffix.png");
         std::os::windows::fs::symlink_file(r"real\", &dir_suffix).unwrap();
-        assert!(open_target(&dir_suffix, "dir_suffix.png")
+        assert!(open_target(&dir_suffix, "dir_suffix.png", &policy)
             .unwrap()
             .is_none());
     }
@@ -445,6 +488,7 @@ mod tests {
     /// A handle to a file that is no reparse point has no link target.
     #[test]
     fn a_plain_file_has_no_link_target() {
+        let policy = SensitivePolicy::from_env(None).unwrap();
         let folder = tempfile::tempdir().unwrap();
         let shot = folder.path().join("shot.png");
         std::fs::write(&shot, b"shot").unwrap();
@@ -452,12 +496,17 @@ mod tests {
         assert!(reparse_target(&file).is_none());
         let mut cur = shot;
         let mut hops = 0;
-        assert!(
-            expand_windows_link(&file, &mut cur, "shot.png", &mut hops, Path::new(""))
-                .unwrap()
-                .is_none()
-        );
-        assert!(open_target(Path::new("shot.png"), "shot.png")
+        assert!(expand_windows_link(
+            &file,
+            &mut cur,
+            "shot.png",
+            &mut hops,
+            Path::new(""),
+            &policy,
+        )
+        .unwrap()
+        .is_none());
+        assert!(open_target(Path::new("shot.png"), "shot.png", &policy)
             .unwrap()
             .is_none());
         let (j1, j2) = (folder.path().join("j1"), folder.path().join("j2"));
@@ -470,7 +519,9 @@ mod tests {
                 .unwrap();
             assert!(status.success(), "mklink /J failed");
         }
-        assert!(open_target(&j1.join("shot.png"), "loop").unwrap().is_none());
+        assert!(open_target(&j1.join("shot.png"), "loop", &policy)
+            .unwrap()
+            .is_none());
         let _ = std::fs::remove_dir(&j1);
         let _ = std::fs::remove_dir(&j2);
     }
