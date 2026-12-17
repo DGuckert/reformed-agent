@@ -51,7 +51,8 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
         eprintln!("Error: --multiplex is only valid with 'gateway migrate'.");
         return ExitCode::FAILURE;
     }
-    let runs_before_oneshot = runs_before_oneshot(&effective_command);
+    let runs_before_oneshot = runs_before_oneshot(&effective_command)
+        || matches!(effective_command, CliCommand::Storage(_));
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
             &effective_command,
@@ -764,6 +765,10 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
         }
         CliCommand::Backup(BackupArgs { output }) => {
             hermes_cli::commands::handle_cli_backup(output).await
+        }
+        CliCommand::Storage(hermes_cli::cli::StorageArgs { json }) => {
+            println!("{}", hermes_cli::commands::handle_cli_storage(json));
+            Ok(())
         }
         CliCommand::Import(ImportArgs { path }) => {
             hermes_cli::commands::handle_cli_import(path).await
