@@ -8,6 +8,7 @@ all_features = true
 exclude_globs = [
     "crates/hermes-config/src/managed_policy/windows.rs",
     "crates/hermes-config/src/pinned_dir/windows.rs",
+    "crates/hermes-desktop-gateway/src/chat/image_path_windows.rs",
     # The Linux runner has no battery hardware and cannot exercise the Windows API.
     # Keep the sysfs and Win32 decoding, caching and status text in the mutation gate.
     "crates/hermes-cli/src/battery/hardware.rs",

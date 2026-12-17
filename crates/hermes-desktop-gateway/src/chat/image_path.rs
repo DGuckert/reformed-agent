@@ -80,16 +80,24 @@ pub(super) fn dropped_with(
             Ok(Some(found)) => return Ok(Some((found, rest.to_string()))),
             Ok(None) => {}
             Err(err) => {
-                if refused.is_none() {
-                    refused = Some(err);
-                }
+                refused.get_or_insert(err);
             }
         }
     }
-    match refused {
-        Some(err) => Err(err),
-        None => Ok(None),
+    refused.map_or(Ok(None), Err)
+}
+
+fn split_quoted_path(raw: &str, quote: u8) -> (String, String) {
+    let mut iter = raw.bytes().enumerate().skip(1);
+    while let Some((pos, byte)) = iter.next() {
+        if byte == b'\\' {
+            let _ = iter.next();
+        } else if byte == quote {
+            let (head, tail) = raw.split_at(pos);
+            return (head[1..].to_string(), tail[1..].trim().to_string());
+        }
     }
+    (raw[1..].to_string(), String::new())
 }
 
 /// Upstream's `_split_path_input`: a leading path token, quoted or with `\ ` escapes, and the
@@ -98,18 +106,7 @@ pub(super) fn split_path_input(raw: &str) -> (String, String) {
     let raw = raw.trim();
     let bytes = raw.as_bytes();
     if let Some(&quote @ (b'"' | b'\'')) = bytes.first() {
-        let mut pos = 1;
-        while pos < bytes.len() {
-            if bytes[pos] == b'\\' && pos + 1 < bytes.len() {
-                pos += 2;
-                continue;
-            }
-            if bytes[pos] == quote {
-                return (raw[1..pos].to_string(), raw[pos + 1..].trim().to_string());
-            }
-            pos += 1;
-        }
-        return (raw[1..].to_string(), String::new());
+        return split_quoted_path(raw, quote);
     }
     let mut pos = 0;
     while pos < bytes.len() {
@@ -138,6 +135,11 @@ fn is_drive_relative(bytes: &[u8]) -> bool {
     !matches!(rest.first(), Some(b'/' | b'\\'))
 }
 
+fn has_double_leading_separator(shown: &str) -> bool {
+    let mut lead = shown.chars();
+    matches!(lead.next(), Some('/' | '\\')) && matches!(lead.next(), Some('/' | '\\'))
+}
+
 /// Refuses 2 leading separators in any mix (`\\host\share`, `\\?\`, `\\.\`, `//host`, `/\host`,
 /// `\/host`), the `\??\` prefix, Windows drive-relative paths (`C:foo`, `C:..\bar`, `C:`), or any
 /// component naming a Windows reserved device name, or, on Windows, a `:` in a name, which names
@@ -145,11 +147,9 @@ fn is_drive_relative(bytes: &[u8]) -> bool {
 /// which Win32 strips, so a path-based open would name another file than the walk opened.
 fn check_safe_path(path: &Path, raw: &str) -> Result<(), Refused> {
     let shown = path.as_os_str().to_string_lossy();
-    let mut lead = shown.chars();
-    let separator = |c: Option<char>| matches!(c, Some('/' | '\\'));
     let ambiguous = |part: Component| matches!(part, Component::Normal(n) if ambiguous_name(n));
-    if (separator(lead.next()) && separator(lead.next()))
-        || shown.starts_with(r"\??\")
+    if has_double_leading_separator(&shown)
+        || shown.starts_with("\\??\\")
         || is_drive_relative(shown.as_bytes())
         || shown.split(['/', '\\']).any(reserved_name)
         || (cfg!(windows) && path.components().any(ambiguous))
@@ -251,7 +251,7 @@ pub(super) fn open_leaf_at(
 struct WalkState<'a> {
     dir: std::os::fd::OwnedFd,
     cur: PathBuf,
-    hops: usize,
+    remaining_hops: usize,
     queue: std::collections::VecDeque<Step>,
     raw: &'a str,
     policy: &'a SensitivePolicy,
@@ -282,10 +282,10 @@ fn follow_link(
     if is_leaf && has_dir_suffix(target) {
         return Err(WalkError::NotFound);
     }
-    state.hops += 1;
-    if state.hops > MAX_SYMLINK_DEPTH {
+    let Some(remaining) = state.remaining_hops.checked_sub(1) else {
         return Err(WalkError::NotFound);
-    }
+    };
+    state.remaining_hops = remaining;
     check_safe_path(target, state.raw)?;
     for step in collect_steps(target).into_iter().rev() {
         state.queue.push_front(step);
@@ -294,6 +294,57 @@ fn follow_link(
         .policy
         .check_path(&planned_path(&state.cur, &state.queue))?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn open_unix_name(
+    state: &mut WalkState<'_>,
+    name: std::ffi::OsString,
+) -> Result<Option<std::fs::File>, WalkError> {
+    if state.queue.is_empty() {
+        match open_leaf_at(&state.dir, &name) {
+            Ok(fd) => {
+                let file = std::fs::File::from(fd);
+                return file
+                    .metadata()
+                    .is_ok_and(|m| m.is_file())
+                    .then_some(Some(file))
+                    .ok_or(WalkError::NotFound);
+            }
+            Err(_) => {
+                follow_link(state, &name, true)?;
+                return Ok(None);
+            }
+        }
+    }
+    match open_dir_at(&state.dir, &name) {
+        Ok(next) => {
+            state.dir = next;
+            state.cur.push(name);
+        }
+        Err(_) => follow_link(state, &name, false)?,
+    }
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn walk_unix_step(
+    state: &mut WalkState<'_>,
+    step: Step,
+) -> Result<Option<std::fs::File>, WalkError> {
+    match step {
+        Step::Root => {
+            state.dir = open_root()?;
+            state.cur = PathBuf::from("/");
+            Ok(None)
+        }
+        Step::Parent => {
+            state.dir = open_dir_at(&state.dir, std::ffi::OsStr::new(".."))?;
+            state.cur.pop();
+            Ok(None)
+        }
+        Step::Name(name) => open_unix_name(state, name),
+    }
 }
 
 /// Traverses `path` component by component relative to pinned directory file descriptors using
@@ -308,39 +359,14 @@ fn open_unix(path: &Path, raw: &str, policy: &SensitivePolicy) -> Result<std::fs
     let mut state = WalkState {
         dir: open_root()?,
         cur: PathBuf::from("/"),
-        hops: 0,
+        remaining_hops: MAX_SYMLINK_DEPTH,
         queue: collect_steps(path).into(),
         raw,
         policy,
     };
     while let Some(step) = state.queue.pop_front() {
-        match step {
-            Step::Root => {
-                state.dir = open_root()?;
-                state.cur = PathBuf::from("/");
-            }
-            Step::Parent => {
-                state.dir = open_dir_at(&state.dir, std::ffi::OsStr::new(".."))?;
-                state.cur.pop();
-            }
-            Step::Name(name) if state.queue.is_empty() => match open_leaf_at(&state.dir, &name) {
-                Ok(fd) => {
-                    let file = std::fs::File::from(fd);
-                    return file
-                        .metadata()
-                        .is_ok_and(|m| m.is_file())
-                        .then_some(file)
-                        .ok_or(WalkError::NotFound);
-                }
-                Err(_) => follow_link(&mut state, &name, true)?,
-            },
-            Step::Name(name) => match open_dir_at(&state.dir, &name) {
-                Ok(next) => {
-                    state.dir = next;
-                    state.cur.push(name);
-                }
-                Err(_) => follow_link(&mut state, &name, false)?,
-            },
+        if let Some(file) = walk_unix_step(&mut state, step)? {
+            return Ok(file);
         }
     }
     Err(WalkError::NotFound)
@@ -362,10 +388,12 @@ fn open_target(
 #[cfg(windows)]
 #[path = "image_path_windows.rs"]
 mod windows;
-#[cfg(all(test, windows))]
-pub(super) use windows::check_handle_path;
+#[cfg(windows)]
+pub(super) use windows::expand_short_names;
 #[cfg(windows)]
 use windows::open_target;
+#[cfg(all(test, windows))]
+pub(super) use windows::{check_handle_path, SUBST_LOCK};
 
 /// Upstream's `_resolve_attachment_path`: quotes, `\ ` escapes, `file://` and a leading `~`
 /// are undone, a relative path is taken from `cwd`, and only an existing regular file is returned.
@@ -380,43 +408,54 @@ pub(super) fn resolve(raw: &str, cwd: &Path) -> Result<Option<Found>, Refused> {
     resolve_with(raw, cwd, &policy)
 }
 
+fn unquote_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unquoted = trimmed
+        .strip_prefix(['"', '\''])
+        .and_then(|rest| rest.strip_suffix(&trimmed[..1]))
+        .map_or(trimmed, str::trim);
+    unquoted.replace("\\ ", " ")
+}
+
+fn parse_file_url(token: &str, raw: &str) -> Result<PathBuf, Refused> {
+    let Ok(url) = url::Url::parse(token) else {
+        return Ok(PathBuf::from(token));
+    };
+    if url
+        .host_str()
+        .is_some_and(|h| !matches!(h, "" | "localhost"))
+    {
+        return Err(Refused::UnsafePath(raw.trim().to_string()));
+    }
+    Ok(url.to_file_path().unwrap_or_else(|()| PathBuf::from(token)))
+}
+
+fn expand_tilde(token: &str) -> Option<PathBuf> {
+    let rest = token.strip_prefix('~')?;
+    let tail = rest
+        .strip_prefix(['/', '\\'])
+        .or_else(|| rest.is_empty().then_some(""))?;
+    Some(home()?.join(tail.trim_start_matches(['/', '\\'])))
+}
+
+fn token_to_path(token: &str, raw: &str) -> Result<PathBuf, Refused> {
+    if is_file_url(token) {
+        return parse_file_url(token, raw);
+    }
+    Ok(expand_tilde(token).unwrap_or_else(|| PathBuf::from(token)))
+}
+
 pub(super) fn resolve_with(
     raw: &str,
     cwd: &Path,
     policy: &SensitivePolicy,
 ) -> Result<Option<Found>, Refused> {
-    let mut token = raw.trim();
-    if token.len() >= 2 && token.starts_with(['"', '\'']) && token.ends_with(&token[..1]) {
-        token = token[1..token.len() - 1].trim();
-    }
-    let token = token.replace("\\ ", " ");
+    let token = unquote_token(raw);
     if token.is_empty() {
         return Ok(None);
     }
-    let path = if is_file_url(&token) {
-        match url::Url::parse(&token) {
-            Ok(url)
-                if url
-                    .host_str()
-                    .is_some_and(|h| !h.is_empty() && h != "localhost") =>
-            {
-                return Err(Refused::UnsafePath(raw.trim().to_string()));
-            }
-            Ok(url) => url
-                .to_file_path()
-                .unwrap_or_else(|()| PathBuf::from(&token)),
-            Err(_) => PathBuf::from(&token),
-        }
-    } else if let Some(expanded) = token
-        .strip_prefix('~')
-        .filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
-        .and_then(|rest| Some(home()?.join(rest.trim_start_matches(['/', '\\']))))
-    {
-        // With no `HOME` or `USERPROFILE`, `~` stays as written.
-        expanded
-    } else {
-        PathBuf::from(&token)
-    };
+    // With no `HOME` or `USERPROFILE`, `~` stays as written.
+    let path = token_to_path(&token, raw)?;
     check_safe_path(&path, raw)?;
     // A relative path takes the working folder's spelling, which may name a share.
     let path = cwd.join(path);

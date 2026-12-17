@@ -26,7 +26,7 @@ use super::{
     IMAGE_INVALID, IMAGE_TOO_LARGE, IMAGE_UNSUPPORTED, IMAGE_WRITE_FAILED, INVALID_PARAMS,
     SESSION_NOT_FOUND,
 };
-use crate::attach::{stage_image_bytes, ImageError, MAX_IMAGE_BYTES};
+use crate::attach::{stage_image_bytes, ImageError, StagedImage, MAX_IMAGE_BYTES};
 
 #[path = "image_path.rs"]
 mod path;
@@ -216,10 +216,21 @@ impl SensitivePolicy {
 
     /// Refuses `path` if it is not absolute or if either its raw or lexically folded components
     /// match a sensitive credential directory, filename, extension, or protected home subpath.
+    /// On Windows, also checks the 8.3-expanded form (`GetLongPathNameW`, without following
+    /// symlinks) so short-name aliases like `RUNNER~1` match canonical home and secret prefixes.
     pub(super) fn check_path(&self, path: &Path) -> Result<(), Refused> {
         if !path.is_absolute() {
             return Err(Refused::UnknownHome);
         }
+        self.check_lexical_path(path)?;
+        #[cfg(windows)]
+        if let Some(expanded) = path::expand_short_names(path) {
+            self.check_lexical_path(&expanded)?;
+        }
+        Ok(())
+    }
+
+    fn check_lexical_path(&self, path: &Path) -> Result<(), Refused> {
         let (raw_normals, folded, root_len) = fold_parts(path);
         let folded_normals = &folded[root_len..];
         let leaf = folded_normals.last().is_some_and(|n| is_sensitive_leaf(n));
@@ -314,7 +325,7 @@ fn fold_parts(path: &Path) -> (Vec<String>, Vec<String>, usize) {
             }
             Component::Prefix(_) | Component::RootDir => {
                 let text = component.as_os_str().to_string_lossy();
-                folded.push(fold_text(text.strip_prefix(r"\\?\").unwrap_or(&text)));
+                folded.push(fold_text(text.strip_prefix("\\\\?\\").unwrap_or(&text)));
                 root_len = folded.len();
             }
         }
@@ -329,6 +340,13 @@ fn expand_roots(roots: &[PathBuf]) -> Vec<Vec<String>> {
             continue;
         }
         out.push(fold_parts(root).1);
+        #[cfg(windows)]
+        if let Some(long) = path::expand_short_names(root) {
+            out.push(fold_parts(&long).1);
+        }
+        if let (Some(parent), Ok(target)) = (root.parent(), std::fs::read_link(root)) {
+            out.push(fold_parts(&parent.join(target)).1);
+        }
         if let Ok(canon) = std::fs::canonicalize(root) {
             out.push(fold_parts(&canon).1);
         }
@@ -347,17 +365,26 @@ fn has_pattern(parts: &[String], pattern: &str) -> bool {
     (0..parts.len()).any(|start| matches_at(&parts[start..], pattern))
 }
 
+fn has_hermes_secret_dir(mut normals: &[String]) -> bool {
+    while let Some((part, tail)) = normals.split_first() {
+        if HERMES_AGENT_DIRS.contains(&part.as_str())
+            && HERMES_SECRET_SUBDIRS
+                .iter()
+                .any(|sub| has_pattern(tail, sub))
+        {
+            return true;
+        }
+        normals = tail;
+    }
+    false
+}
+
 fn has_sensitive_dir(normals: &[String]) -> bool {
     normals
         .iter()
         .any(|part| part == ".env" || part.starts_with(".env."))
         || SENSITIVE_DIRS.iter().any(|dir| has_pattern(normals, dir))
-        || normals.iter().enumerate().any(|(idx, part)| {
-            HERMES_AGENT_DIRS.contains(&part.as_str())
-                && HERMES_SECRET_SUBDIRS
-                    .iter()
-                    .any(|sub| has_pattern(&normals[idx + 1..], sub))
-        })
+        || has_hermes_secret_dir(normals)
 }
 
 fn is_sensitive_leaf(name: &str) -> bool {
@@ -451,11 +478,10 @@ fn refusal_error(refused: Refused) -> RpcError {
              reserved device names and names ending in a dot or space are not read: {token}"
         ),
         Refused::SensitivePath => {
-            "image path refused: sensitive credential directories and files are not read"
-                .to_string()
+            "image path refused: sensitive credential directories and files are not read".into()
         }
         Refused::UnknownHome => {
-            "image path refused: user home directory could not be determined".to_string()
+            "image path refused: user home directory could not be determined".into()
         }
     };
     (IMAGE_UNSUPPORTED, message)
@@ -483,33 +509,11 @@ fn attach_now(chat: &Chat, params: &Map<String, Value>) -> Result<Value, RpcErro
         return Err((SESSION_NOT_FOUND, "session not found".into()));
     };
     let (found, remainder) = resolve_for_attach(raw, &chat.home)?;
-    let name = found
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let unsupported = || (IMAGE_UNSUPPORTED, format!("unsupported image: {name}"));
-    let ext = found
-        .path
-        .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase());
-    if !ext.is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str())) {
-        return Err(unsupported());
-    }
+    let name = supported_image_name(&found.path)?;
     if !session.has_room_for_image(0) {
         return Err(session_full());
     }
-    let data = read_image(found.file)
-        .map_err(|e| (IMAGE_WRITE_FAILED, format!("cannot read {name}: {e}")))?;
-    let staged = stage_image_bytes(&chat.home.join("images"), &data).map_err(|e| match e {
-        ImageError::Unsupported => unsupported(),
-        ImageError::TooLarge => (
-            IMAGE_TOO_LARGE,
-            format!("image larger than {MAX_IMAGE_BYTES} bytes"),
-        ),
-        ImageError::Invalid(message) => (IMAGE_INVALID, message),
-        ImageError::Write(message) => (IMAGE_WRITE_FAILED, message),
-    })?;
+    let staged = stage_opened_image(&chat.home, found.file, &name)?;
     let (path, bytes) = (staged.path.clone(), staged.bytes);
     match session.stage_image(staged) {
         Ok(count) => Ok(attach_reply(&name, &path, bytes, &remainder, count)),
@@ -518,6 +522,41 @@ fn attach_now(chat: &Chat, params: &Map<String, Value>) -> Result<Value, RpcErro
             Err(session_full())
         }
     }
+}
+
+fn supported_image_name(path: &Path) -> Result<String, RpcError> {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let supported = path.extension().is_some_and(|e| {
+        IMAGE_EXTENSIONS.contains(&e.to_string_lossy().to_ascii_lowercase().as_str())
+    });
+    if !supported {
+        return Err((IMAGE_UNSUPPORTED, format!("unsupported image: {name}")));
+    }
+    Ok(name)
+}
+
+fn map_stage_error(err: ImageError, name: &str) -> RpcError {
+    match err {
+        ImageError::Unsupported => (IMAGE_UNSUPPORTED, format!("unsupported image: {name}")),
+        ImageError::TooLarge => (
+            IMAGE_TOO_LARGE,
+            format!("image larger than {MAX_IMAGE_BYTES} bytes"),
+        ),
+        ImageError::Invalid(message) => (IMAGE_INVALID, message),
+        ImageError::Write(message) => (IMAGE_WRITE_FAILED, message),
+    }
+}
+
+fn stage_opened_image(
+    home: &Path,
+    file: std::fs::File,
+    name: &str,
+) -> Result<StagedImage, RpcError> {
+    let data =
+        read_image(file).map_err(|e| (IMAGE_WRITE_FAILED, format!("cannot read {name}: {e}")))?;
+    stage_image_bytes(&home.join("images"), &data).map_err(|err| map_stage_error(err, name))
 }
 
 /// The bytes of the already-opened regular file `file`, at most one byte past [`MAX_IMAGE_BYTES`]
