@@ -5,6 +5,9 @@ pub mod gateway;
 pub mod instance;
 pub mod ipc;
 pub mod markdown;
+pub mod onboarding;
+pub mod rpc;
+pub mod sessions;
 pub mod state;
 
 use std::ffi::OsString;
@@ -84,7 +87,12 @@ pub fn prepare_launch(
         message: err.to_string(),
         exit_code: 1,
     })?;
-    let app_state = AppState::new(cli.attach_gateway, cli.exit_after_first_frame, endpoint);
+    let app_state = AppState::with_home(
+        cli.attach_gateway,
+        cli.exit_after_first_frame,
+        endpoint,
+        Some(home),
+    );
 
     Ok(LaunchPlan::Launch {
         state: app_state,

@@ -9,8 +9,10 @@ use serde::Serialize;
 use url::Host;
 use url::Url;
 
-/// Subprotocol negotiated with the local desktop gateway.
+/// Canonical subprotocol negotiated with ticket and private-child desktop gateways.
 pub const GATEWAY_PROTOCOL: &str = "hermes-gateway-v1";
+/// Wire protocol label reported when attached to a shared token-mode gateway without subprotocol.
+pub const SHARED_GATEWAY_PROTOCOL: &str = "json-rpc-2.0";
 
 /// Rejection reason for a candidate gateway URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
