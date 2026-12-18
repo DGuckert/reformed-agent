@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::json;
 
+#[path = "trust_edge_tests.rs"]
+mod trust_edge_tests;
+
 fn trust_adapter() -> WhatsAppAdapter {
     WhatsAppAdapter::new(WhatsAppConfig {
         allow_from: vec!["15551234567".into(), "*".into(), " ".into()],

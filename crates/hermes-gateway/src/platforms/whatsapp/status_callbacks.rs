@@ -2,10 +2,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tracing::warn;
 
-use super::{non_empty_str, normalize_cloud_recipient};
+use super::context_trust::identity::{clean_str, is_valid_cloud_recipient};
+use super::normalize_cloud_recipient;
 
 pub(super) const DEFAULT_MAX_TRACKED_STATUS_MESSAGES: usize = 4096;
 
@@ -243,32 +244,44 @@ fn validate_change_envelope(
         return Err(WhatsAppStatusRejectionReason::InvalidEnvelope);
     }
 
-    let expected_phone = expected_phone_number_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let expected_phone = match expected_phone_number_id {
+        Some(raw) => {
+            Some(clean_str(raw).ok_or(WhatsAppStatusRejectionReason::PhoneNumberIdMismatch)?)
+        }
+        None => None,
+    };
+    validate_phone_metadata(value, expected_phone)
+}
+
+fn validate_phone_metadata(
+    value: &Value,
+    expected_phone: Option<&str>,
+) -> Result<(), WhatsAppStatusRejectionReason> {
     let Some(metadata) = value.get("metadata").filter(|m| !m.is_null()) else {
-        return match expected_phone {
-            Some(_) => Err(WhatsAppStatusRejectionReason::PhoneNumberIdMismatch),
-            None => Ok(()),
-        };
+        return require_unpinned_phone(expected_phone);
     };
     let meta_obj = metadata
         .as_object()
         .ok_or(WhatsAppStatusRejectionReason::InvalidEnvelope)?;
     let Some(raw_phone) = meta_obj.get("phone_number_id") else {
-        return match expected_phone {
-            Some(_) => Err(WhatsAppStatusRejectionReason::PhoneNumberIdMismatch),
-            None => Ok(()),
-        };
+        return require_unpinned_phone(expected_phone);
     };
-    let phone_id = non_empty_str(Some(raw_phone))
+    let phone_id = clean_non_empty_str(Some(raw_phone))
         .ok_or(WhatsAppStatusRejectionReason::PhoneNumberIdMismatch)?;
-    if let Some(expected) = expected_phone {
-        if phone_id != expected {
-            return Err(WhatsAppStatusRejectionReason::PhoneNumberIdMismatch);
-        }
+    if expected_phone.is_some_and(|expected| phone_id != expected) {
+        return Err(WhatsAppStatusRejectionReason::PhoneNumberIdMismatch);
     }
     Ok(())
+}
+
+fn require_unpinned_phone(
+    expected_phone: Option<&str>,
+) -> Result<(), WhatsAppStatusRejectionReason> {
+    if expected_phone.is_some() {
+        Err(WhatsAppStatusRejectionReason::PhoneNumberIdMismatch)
+    } else {
+        Ok(())
+    }
 }
 
 fn parse_single_status(item: &Value) -> Result<WhatsAppStatusCallback, RejectedStatusCallback> {
@@ -278,28 +291,39 @@ fn parse_single_status(item: &Value) -> Result<WhatsAppStatusCallback, RejectedS
             reason: WhatsAppStatusRejectionReason::MalformedEntry,
         });
     };
-    let Some(message_id) = parse_clean_id(obj.get("id")) else {
+    let Some(message_id) = clean_non_empty_str(obj.get("id")) else {
         return Err(RejectedStatusCallback {
             message_id: None,
             reason: WhatsAppStatusRejectionReason::MissingMessageId,
         });
     };
+    parse_status_fields(obj, message_id)
+}
+
+fn parse_status_fields(
+    obj: &Map<String, Value>,
+    message_id: String,
+) -> Result<WhatsAppStatusCallback, RejectedStatusCallback> {
     let reject = |reason| RejectedStatusCallback {
         message_id: Some(message_id.clone()),
         reason,
     };
-
-    let recipient_id = parse_recipient_id(obj.get("recipient_id"))
-        .ok_or_else(|| reject(WhatsAppStatusRejectionReason::MissingRecipientId))?;
-    let status = obj
+    let Some(recipient_id) = parse_recipient_id(obj.get("recipient_id")) else {
+        return Err(reject(WhatsAppStatusRejectionReason::MissingRecipientId));
+    };
+    let Some(status) = obj
         .get("status")
         .and_then(Value::as_str)
         .and_then(WhatsAppDeliveryStatus::parse)
-        .ok_or_else(|| reject(WhatsAppStatusRejectionReason::InvalidStatus))?;
-    let timestamp = parse_unix_timestamp(obj.get("timestamp"))
-        .ok_or_else(|| reject(WhatsAppStatusRejectionReason::InvalidTimestamp))?;
-    let error_codes = parse_status_errors(obj.get("errors"))
-        .ok_or_else(|| reject(WhatsAppStatusRejectionReason::MalformedErrors))?;
+    else {
+        return Err(reject(WhatsAppStatusRejectionReason::InvalidStatus));
+    };
+    let Some(timestamp) = parse_unix_timestamp(obj.get("timestamp")) else {
+        return Err(reject(WhatsAppStatusRejectionReason::InvalidTimestamp));
+    };
+    let Some(error_codes) = parse_status_errors(obj.get("errors")) else {
+        return Err(reject(WhatsAppStatusRejectionReason::MalformedErrors));
+    };
     if !error_codes.is_empty() && status != WhatsAppDeliveryStatus::Failed {
         return Err(reject(
             WhatsAppStatusRejectionReason::ContradictoryErrorsOnNonFailedStatus,
@@ -318,7 +342,7 @@ fn parse_single_status(item: &Value) -> Result<WhatsAppStatusCallback, RejectedS
 fn reconcile_status_groups(
     parsed: Vec<WhatsAppStatusCallback>,
     mut rejected: Vec<RejectedStatusCallback>,
-    mut tracker: Option<&mut WhatsAppStatusTracker>,
+    tracker: Option<&mut WhatsAppStatusTracker>,
 ) -> WhatsAppStatusBatch {
     let poisoned_ids: HashSet<String> = rejected
         .iter()
@@ -326,6 +350,7 @@ fn reconcile_status_groups(
         .collect();
     let (group_order, mut groups) = group_statuses_by_id(parsed);
     let mut accepted = Vec::new();
+    let mut pending_updates = Vec::new();
 
     for message_id in group_order {
         let group = groups
@@ -342,9 +367,7 @@ fn reconcile_status_groups(
         let prior = tracker.as_deref().and_then(|t| t.recorded(&message_id));
         match simulate_status_group(prior, &group) {
             Ok(final_state) => {
-                if let Some(t) = tracker.as_deref_mut() {
-                    t.record(&final_state);
-                }
+                pending_updates.push(final_state);
                 accepted.extend(group);
             }
             Err(reason) => push_group_rejections(&group, reason, &mut rejected),
@@ -352,6 +375,9 @@ fn reconcile_status_groups(
     }
 
     if let Some(t) = tracker {
+        for final_state in &pending_updates {
+            t.record(final_state);
+        }
         t.record_rejections(&rejected);
     }
     WhatsAppStatusBatch { accepted, rejected }
@@ -430,32 +456,28 @@ fn optional_exact_str(value: Option<&Value>, expected: &str) -> bool {
     }
 }
 
-fn parse_clean_id(value: Option<&Value>) -> Option<String> {
-    non_empty_str(value).filter(|id| !id.chars().any(char::is_control))
+fn clean_non_empty_str(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .and_then(clean_str)
+        .map(str::to_string)
 }
 
 fn extract_optional_id(item: &Value) -> Option<String> {
     item.as_object()
-        .and_then(|obj| parse_clean_id(obj.get("id")))
+        .and_then(|obj| clean_non_empty_str(obj.get("id")))
 }
 
 fn parse_recipient_id(value: Option<&Value>) -> Option<String> {
-    let raw = non_empty_str(value)?;
-    if raw.chars().any(char::is_control) {
-        return None;
-    }
-    let normalized = normalize_cloud_recipient(&raw);
-    normalized
-        .chars()
-        .any(|ch| ch.is_ascii_alphanumeric())
-        .then_some(normalized)
+    let raw = clean_non_empty_str(value)?;
+    is_valid_cloud_recipient(&raw).then(|| normalize_cloud_recipient(&raw))
 }
 
 fn parse_unix_timestamp(value: Option<&Value>) -> Option<u64> {
     let parsed = match value? {
         Value::String(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            let trimmed = clean_str(raw)?;
+            if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             trimmed.parse::<u64>().ok()?
