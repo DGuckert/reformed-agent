@@ -774,7 +774,12 @@ mod tests {
         };
         assert_eq!(
             wire("terminal")["annotations"],
-            json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true})
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            })
         );
         assert!(wire("not_a_built_in").get("annotations").is_none());
     }
