@@ -29,6 +29,7 @@ fn sensitive_policy_allows_normal_image_paths() {
         "projects/app/auth/logo.png",
         "auth/.hermes/images/staged.png",
         ".hermes/images/staged.png",
+        ".hermes/safe/.reformed-agent/images/shot.png",
         ".hermes/attachments/clip.png",
         "AppData/Local/Temp/shot.png",
     ] {
@@ -87,6 +88,7 @@ const REFUSED_SENSITIVE_PATHS: &[&str] = &[
     ".hermes/mcp-tokens/token.png",
     ".hermes/vault/vault.png",
     ".hermes/skills/.hub/cache.png",
+    ".hermes/safe/.reformed-agent/auth/shot.png",
     ".reformed-agent/auth/shot.png",
     ".env",
     ".ENV",
@@ -183,7 +185,7 @@ fn fail_closed_unknown_home_and_relative_paths() {
             Some(std::path::Path::new("relative_hermes")),
         )
         .err(),
-        Some(Refused::UnknownHome)
+        Some(Refused::RelativeGatewayHome)
     );
     assert_eq!(
         fold_parts(std::path::Path::new("./sub/../shot.png")),
@@ -258,6 +260,36 @@ fn home_relative_secrets_respect_boundaries_and_symlinks() {
     let link_policy = SensitivePolicy::new(&[link_home], None).unwrap();
     assert_eq!(
         link_policy.check_path(&home_dir.join(".gitconfig")),
+        Err(Refused::SensitivePath)
+    );
+}
+
+/// A relative gateway-home symlink beneath a symlinked ancestor resolves against the canonical
+/// parent, avoiding false positives on unrelated siblings and covering dangling targets.
+#[test]
+fn relative_home_symlink_resolves_against_canonical_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (actual_nested, work) = (root.join("actual/nested"), root.join("work"));
+    std::fs::create_dir_all(&actual_nested).unwrap();
+    std::fs::create_dir_all(work.join("profile/auth")).unwrap();
+    let (work_link, home_link) = (work.join("link"), actual_nested.join("home"));
+    let rel_profile = std::path::Path::new("..").join("profile");
+    #[cfg(unix)]
+    let link_dir =
+        |src: &std::path::Path, dst: &std::path::Path| std::os::unix::fs::symlink(src, dst);
+    #[cfg(windows)]
+    let link_dir =
+        |src: &std::path::Path, dst: &std::path::Path| std::os::windows::fs::symlink_dir(src, dst);
+    link_dir(&actual_nested, &work_link).unwrap();
+    link_dir(&rel_profile, &home_link).unwrap();
+    let policy =
+        SensitivePolicy::new(std::slice::from_ref(&root), Some(&work_link.join("home"))).unwrap();
+    assert!(policy
+        .check_path(&work.join("profile/auth/shot.png"))
+        .is_ok());
+    assert_eq!(
+        policy.check_path(&root.join("actual/profile/auth/shot.png")),
         Err(Refused::SensitivePath)
     );
 }
@@ -381,47 +413,53 @@ fn windows_links_and_junctions_cannot_smuggle_sensitive_paths() {
     }
 }
 
+#[cfg(windows)]
+fn windows_short_alias(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: `wide` is NUL-terminated and `buf` holds `buf.len()` UTF-16 units.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 32_768) } as usize;
+    assert!(n > 0 && n < buf.len());
+    let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+    (fold_parts(&short).1 != fold_parts(path).1).then_some(short)
+}
+
 /// Windows 8.3 short-path spellings of a user home directory are refused pre-open against a
 /// long-name or symlinked policy root, even when the sensitive leaf does not yet exist.
 #[cfg(windows)]
 #[test]
 fn windows_short_paths_are_refused_before_opening() {
-    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
-
-    let to_short = |p: &std::path::Path| {
-        let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut buf = vec![0u16; 32_768];
-        // SAFETY: `wide` is NUL-terminated and `buf` holds `buf.len()` UTF-16 units.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 32_768) } as usize;
-        assert!(n > 0 && n < buf.len());
-        std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]))
-    };
-
-    // System `ProgramFiles` (`C:\Program Files` -> `C:\PROGRA~1`) gives a genuine 8.3 short alias
-    // even on volumes where new temp folders disable 8.3 generation (read-only path check).
-    if let Some(pf) = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from) {
-        let short_pf = to_short(&pf);
-        let pf_policy = SensitivePolicy::new(&[pf], None).unwrap();
-        assert_eq!(
-            pf_policy.check_path(&short_pf.join(".gitconfig")),
-            Err(Refused::SensitivePath)
-        );
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let long_parent = dir.path().join("runneradmin_long_profile");
     let home_dir = long_parent.join("home");
     let link_home = long_parent.join("home_link");
     std::fs::create_dir_all(&home_dir).unwrap();
     std::os::windows::fs::symlink_dir(&home_dir, &link_home).unwrap();
-    let short_home = to_short(&home_dir);
     let link_policy = SensitivePolicy::new(&[link_home], None).unwrap();
-    assert_eq!(
-        link_policy.check_path(&short_home.join(".gitconfig")),
-        Err(Refused::SensitivePath)
-    );
+    let mut checked = false;
+
+    // System `ProgramFiles` (`C:\Program Files` -> `C:\PROGRA~1`) supplies a real 8.3 alias
+    // even on volumes where temp folders disable 8.3 generation (read-only path check).
+    if let Some((pf, short_pf)) = std::env::var_os("ProgramFiles")
+        .map(std::path::PathBuf::from)
+        .and_then(|pf| windows_short_alias(&pf).map(|short| (pf, short)))
+    {
+        let pf_policy = SensitivePolicy::new(&[pf], None).unwrap();
+        let target = short_pf.join(".gitconfig");
+        assert!(pf_policy.check_lexical_path(&target).is_ok());
+        assert_eq!(pf_policy.check_path(&target), Err(Refused::SensitivePath));
+        checked = true;
+    }
+    if let Some(short_home) = windows_short_alias(&home_dir) {
+        let target = short_home.join(".gitconfig");
+        assert!(link_policy.check_lexical_path(&target).is_ok());
+        assert_eq!(link_policy.check_path(&target), Err(Refused::SensitivePath));
+        checked = true;
+    }
     let missing_drive = ('M'..='Z')
         .rev()
         .map(|letter| std::path::PathBuf::from(format!("{letter}:\\absent\\shot.png")))
@@ -429,55 +467,9 @@ fn windows_short_paths_are_refused_before_opening() {
     if let Some(path) = missing_drive {
         assert!(link_policy.check_path(&path).is_ok());
     }
-}
-
-/// A `subst` drive mapped onto a sensitive directory and a non-filesystem handle are refused on
-/// Windows before reading any bytes.
-#[cfg(windows)]
-#[test]
-fn windows_subst_roots_and_non_fs_handles_are_refused() {
-    use std::os::windows::io::{FromRawHandle as _, IntoRawHandle as _};
-    let _subst_lock = path::SUBST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path();
-    let policy = SensitivePolicy::new(&[cwd.to_path_buf()], None).unwrap();
-    std::fs::create_dir_all(cwd.join(".ssh")).unwrap();
-    std::fs::write(cwd.join(".ssh\\shot.png"), b"png").unwrap();
-
-    struct SubstGuard(String);
-    impl Drop for SubstGuard {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("subst")
-                .args([self.0.as_str(), "/D"])
-                .status();
-        }
+    if !checked {
+        eprintln!("skipping 8.3 alias assertions: filesystem supplied no distinct short path");
     }
-    let drive = ('M'..='Z')
-        .rev()
-        .map(|letter| format!("{letter}:"))
-        .find(|d| {
-            std::process::Command::new("subst")
-                .arg(d)
-                .arg(cwd.join(".ssh"))
-                .status()
-                .is_ok_and(|s| s.success())
-        })
-        .expect("no free drive letter");
-    let _guard = SubstGuard(drive.clone());
-    assert_eq!(
-        resolve_with(&format!("{drive}\\shot.png"), cwd, &policy).err(),
-        Some(Refused::SensitivePath)
-    );
-
-    let (reader, _writer) = std::io::pipe().unwrap();
-    // SAFETY: `reader` transfers unique ownership of its raw handle to `File`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let pipe = unsafe { std::fs::File::from_raw_handle(reader.into_raw_handle()) };
-    assert_eq!(
-        path::check_handle_path(&pipe, &policy),
-        Err(Refused::UnknownHome)
-    );
 }
 
 /// End-to-end `attach_now` refuses sensitive files with a clear, non-leaking diagnostic, and
@@ -520,6 +512,12 @@ async fn attach_refuses_sensitive_paths_without_leaking_secret_paths() {
     assert_eq!(code, IMAGE_UNSUPPORTED);
     assert!(msg.starts_with("image path refused:"), "{msg}");
     assert!(msg.contains("home directory"), "{msg}");
+    let (code, msg) = refusal_error(Refused::RelativeGatewayHome);
+    assert_eq!(code, IMAGE_UNSUPPORTED);
+    assert!(
+        msg.starts_with("image path refused:") && msg.contains("absolute"),
+        "{msg}"
+    );
     let (code, msg) = refusal_error(Refused::UnsafePath("NUL.png".into()));
     assert_eq!(code, IMAGE_UNSUPPORTED);
     assert!(msg.contains("NUL.png"), "{msg}");

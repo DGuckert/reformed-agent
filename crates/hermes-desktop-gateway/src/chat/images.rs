@@ -45,6 +45,8 @@ pub(super) enum Refused {
     /// The user home directory could not be determined, or the candidate path could not be
     /// resolved cleanly against home-relative refusal rules.
     UnknownHome,
+    /// The configured gateway home directory is not an absolute path.
+    RelativeGatewayHome,
 }
 
 /// Credential and secret-store directories refused wherever they appear (consecutive
@@ -187,7 +189,8 @@ pub(super) struct SensitivePolicy {
 
 impl SensitivePolicy {
     /// Builds a policy from candidate user home directories and an optional active gateway home.
-    /// Fails closed with [`Refused::UnknownHome`] when no absolute user home directory is known.
+    /// Fails closed with [`Refused::UnknownHome`] when no absolute user home directory is known,
+    /// or [`Refused::RelativeGatewayHome`] when a configured gateway home is not absolute.
     pub(super) fn new(user_homes: &[PathBuf], hermes_home: Option<&Path>) -> Result<Self, Refused> {
         let homes = expand_roots(user_homes);
         if homes.is_empty() {
@@ -197,7 +200,7 @@ impl SensitivePolicy {
             Some(path) => {
                 let roots = expand_roots(&[path.to_path_buf()]);
                 if roots.is_empty() {
-                    return Err(Refused::UnknownHome);
+                    return Err(Refused::RelativeGatewayHome);
                 }
                 roots
             }
@@ -345,7 +348,9 @@ fn expand_roots(roots: &[PathBuf]) -> Vec<Vec<String>> {
             out.push(fold_parts(&long).1);
         }
         if let (Some(parent), Ok(target)) = (root.parent(), std::fs::read_link(root)) {
-            out.push(fold_parts(&parent.join(target)).1);
+            if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+                out.push(fold_parts(&canon_parent.join(target)).1);
+            }
         }
         if let Ok(canon) = std::fs::canonicalize(root) {
             out.push(fold_parts(&canon).1);
@@ -365,18 +370,12 @@ fn has_pattern(parts: &[String], pattern: &str) -> bool {
     (0..parts.len()).any(|start| matches_at(&parts[start..], pattern))
 }
 
-fn has_hermes_secret_dir(mut normals: &[String]) -> bool {
-    while let Some((part, tail)) = normals.split_first() {
-        if HERMES_AGENT_DIRS.contains(&part.as_str())
-            && HERMES_SECRET_SUBDIRS
-                .iter()
-                .any(|sub| has_pattern(tail, sub))
-        {
-            return true;
-        }
-        normals = tail;
-    }
-    false
+fn has_hermes_secret_dir(normals: &[String]) -> bool {
+    let mut iter = normals.iter();
+    iter.any(|part| HERMES_AGENT_DIRS.contains(&part.as_str()))
+        && HERMES_SECRET_SUBDIRS
+            .iter()
+            .any(|sub| has_pattern(iter.as_slice(), sub))
 }
 
 fn has_sensitive_dir(normals: &[String]) -> bool {
@@ -482,6 +481,10 @@ fn refusal_error(refused: Refused) -> RpcError {
         }
         Refused::UnknownHome => {
             "image path refused: user home directory could not be determined".into()
+        }
+        Refused::RelativeGatewayHome => {
+            "image path refused: gateway home directory must be configured as an absolute path"
+                .into()
         }
     };
     (IMAGE_UNSUPPORTED, message)

@@ -302,3 +302,34 @@ fn reparse_data_gives_only_link_and_junction_targets() {
     odd[10] = 1; // a substitute name of 1 byte is not UTF-16
     assert_eq!(parse_reparse(&odd), None);
 }
+
+/// A `subst` drive mapped onto a sensitive directory and a non-filesystem handle are refused on
+/// Windows before reading any bytes.
+#[test]
+fn windows_subst_roots_and_non_fs_handles_are_refused() {
+    use std::os::windows::io::{FromRawHandle as _, IntoRawHandle as _};
+    let _subst_lock = SUBST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let policy = SensitivePolicy::new(&[cwd.to_path_buf()], None).unwrap();
+    std::fs::create_dir_all(cwd.join(".ssh")).unwrap();
+    std::fs::write(cwd.join(".ssh\\shot.png"), b"png").unwrap();
+
+    let drive = ('M'..='Z')
+        .rev()
+        .map(|letter| format!("{letter}:"))
+        .find(|d| subst(d, &cwd.join(".ssh")))
+        .expect("no free drive letter");
+    let _mapping = Mapping(drive.clone());
+    assert_eq!(
+        super::super::resolve_with(&format!("{drive}\\shot.png"), cwd, &policy).err(),
+        Some(Refused::SensitivePath)
+    );
+
+    let (reader, _writer) = std::io::pipe().unwrap();
+    // SAFETY: `reader` transfers unique ownership of its raw handle to `File`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let pipe = unsafe { std::fs::File::from_raw_handle(reader.into_raw_handle()) };
+    assert_eq!(check_handle_path(&pipe, &policy), Err(Refused::UnknownHome));
+}

@@ -63,7 +63,7 @@ fn path_spellings() {
         "shot.png/child",
         "shot.png/.",
         "shot.png/",
-        r"shot.png\",
+        "shot.png\\",
         "sub",
         "sub/..",
     ] {
@@ -93,19 +93,19 @@ fn path_spellings() {
 #[test]
 fn relative_and_loop_symlinks() {
     let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path();
+    let cwd = dir.path().canonicalize().unwrap();
     std::fs::create_dir(cwd.join("sub")).unwrap();
     std::fs::write(cwd.join("sub/real.png"), b"x").unwrap();
     std::os::unix::fs::symlink("./sub/real.png", cwd.join("rel.png")).unwrap();
     assert_eq!(
-        resolve("rel.png", cwd).ok().flatten().map(|f| f.path),
+        resolve("rel.png", &cwd).ok().flatten().map(|f| f.path),
         Some(cwd.join("rel.png"))
     );
     std::os::unix::fs::symlink("sub/real.png/", cwd.join("dir_slash.png")).unwrap();
-    assert!(matches!(resolve("dir_slash.png", cwd), Ok(None)));
+    assert!(matches!(resolve("dir_slash.png", &cwd), Ok(None)));
     std::os::unix::fs::symlink(cwd.join("loop_b.png"), cwd.join("loop_a.png")).unwrap();
     std::os::unix::fs::symlink(cwd.join("loop_a.png"), cwd.join("loop_b.png")).unwrap();
-    assert!(matches!(resolve("loop_a.png", cwd), Ok(None)));
+    assert!(matches!(resolve("loop_a.png", &cwd), Ok(None)));
 
     let mut target = std::path::PathBuf::from("sub/real.png");
     for step in 1..=41 {
@@ -113,8 +113,8 @@ fn relative_and_loop_symlinks() {
         std::os::unix::fs::symlink(&target, cwd.join(&link_name)).unwrap();
         target = std::path::PathBuf::from(link_name);
     }
-    assert!(resolve("hop_40.png", cwd).unwrap().is_some());
-    assert!(resolve("hop_41.png", cwd).unwrap().is_none());
+    assert!(resolve("hop_40.png", &cwd).unwrap().is_some());
+    assert!(resolve("hop_41.png", &cwd).unwrap().is_none());
 }
 
 /// Quoted backslash escapes, NT `\??\` prefixes, drive-relative/device names, `file://` URL

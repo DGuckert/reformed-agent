@@ -236,10 +236,7 @@ pub(in super::super) fn expand_short_names(path: &Path) -> Option<PathBuf> {
 
 /// Verifies the normalized final path of an already-opened handle (expanding 8.3 short names
 /// and `subst` drive mappings without re-opening by path), failing closed if unavailable.
-pub(in super::super) fn check_handle_path(
-    handle: &std::fs::File,
-    policy: &SensitivePolicy,
-) -> Result<(), Refused> {
+fn check_handle_path(handle: &std::fs::File, policy: &SensitivePolicy) -> Result<(), Refused> {
     use std::os::windows::{ffi::OsStringExt as _, io::AsRawHandle as _};
     use windows_sys::Win32::Storage::FileSystem::{
         GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED,
@@ -458,7 +455,7 @@ pub(super) fn open_target(
 }
 
 #[cfg(test)]
-pub(in super::super) static SUBST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SUBST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 #[path = "image_path_windows_tests.rs"]

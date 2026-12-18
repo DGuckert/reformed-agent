@@ -250,6 +250,7 @@ pub(super) fn open_leaf_at(
 #[cfg(unix)]
 struct WalkState<'a> {
     dir: std::os::fd::OwnedFd,
+    ancestors: Vec<std::os::fd::OwnedFd>,
     cur: PathBuf,
     remaining_hops: usize,
     queue: std::collections::VecDeque<Step>,
@@ -319,7 +320,8 @@ fn open_unix_name(
     }
     match open_dir_at(&state.dir, &name) {
         Ok(next) => {
-            state.dir = next;
+            let prev = std::mem::replace(&mut state.dir, next);
+            state.ancestors.push(prev);
             state.cur.push(name);
         }
         Err(_) => follow_link(state, &name, false)?,
@@ -335,12 +337,15 @@ fn walk_unix_step(
     match step {
         Step::Root => {
             state.dir = open_root()?;
+            state.ancestors.clear();
             state.cur = PathBuf::from("/");
             Ok(None)
         }
         Step::Parent => {
-            state.dir = open_dir_at(&state.dir, std::ffi::OsStr::new(".."))?;
-            state.cur.pop();
+            if let Some(parent) = state.ancestors.pop() {
+                state.dir = parent;
+                state.cur.pop();
+            }
             Ok(None)
         }
         Step::Name(name) => open_unix_name(state, name),
@@ -358,6 +363,7 @@ fn open_unix(path: &Path, raw: &str, policy: &SensitivePolicy) -> Result<std::fs
     }
     let mut state = WalkState {
         dir: open_root()?,
+        ancestors: Vec::new(),
         cur: PathBuf::from("/"),
         remaining_hops: MAX_SYMLINK_DEPTH,
         queue: collect_steps(path).into(),
@@ -392,8 +398,6 @@ mod windows;
 pub(super) use windows::expand_short_names;
 #[cfg(windows)]
 use windows::open_target;
-#[cfg(all(test, windows))]
-pub(super) use windows::{check_handle_path, SUBST_LOCK};
 
 /// Upstream's `_resolve_attachment_path`: quotes, `\ ` escapes, `file://` and a leading `~`
 /// are undone, a relative path is taken from `cwd`, and only an existing regular file is returned.
@@ -496,4 +500,49 @@ pub(super) fn home() -> Option<PathBuf> {
         .iter()
         .find_map(|key| std::env::var_os(key).filter(|home| !home.is_empty()))
         .map(PathBuf::from)
+}
+
+/// `Step::Parent` pops the pinned checked ancestor rather than following `..` after a rename,
+/// and `Step::Root` clears pinned ancestors so a subsequent `Step::Parent` clamps at `/`.
+#[cfg(all(test, unix))]
+#[test]
+fn parent_step_uses_pinned_ancestor_after_rename_and_clamps_at_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let work = cwd.join("work");
+    let child = work.join("child");
+    let secret = cwd.join(".ssh");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::create_dir_all(&secret).unwrap();
+    std::fs::write(work.join("shot.png"), b"SAFE").unwrap();
+    std::fs::write(secret.join("shot.png"), b"SECRET").unwrap();
+
+    let policy = SensitivePolicy::new(std::slice::from_ref(&cwd), None).unwrap();
+    let mut state = WalkState {
+        dir: open_root().unwrap(),
+        ancestors: Vec::new(),
+        cur: PathBuf::from("/"),
+        remaining_hops: MAX_SYMLINK_DEPTH,
+        queue: collect_steps(&child.join("../shot.png")).into(),
+        raw: "shot.png",
+        policy: &policy,
+    };
+    while !matches!(state.queue.front(), Some(Step::Parent)) {
+        let step = state.queue.pop_front().unwrap();
+        assert!(matches!(walk_unix_step(&mut state, step), Ok(None)));
+    }
+    std::fs::rename(&child, secret.join("child")).unwrap();
+    let parent = state.queue.pop_front().unwrap();
+    assert!(matches!(walk_unix_step(&mut state, parent), Ok(None)));
+    let leaf = state.queue.pop_front().unwrap();
+    let file = walk_unix_step(&mut state, leaf)
+        .ok()
+        .flatten()
+        .expect("pinned parent step opens safe leaf");
+    assert_eq!(std::io::read_to_string(file).unwrap(), "SAFE");
+
+    assert!(matches!(walk_unix_step(&mut state, Step::Root), Ok(None)));
+    assert!(state.ancestors.is_empty());
+    assert!(matches!(walk_unix_step(&mut state, Step::Parent), Ok(None)));
+    assert_eq!(state.cur, Path::new("/"));
 }
