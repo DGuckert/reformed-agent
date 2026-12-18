@@ -272,7 +272,9 @@ jobs:
           # P2 (R1-02 / R2-01): if the tag already exists at SHA (with no release),
           # reuse it for recovery; reject any mismatched SHA; otherwise atomically
           # create the tag ref (fails with 422 on collision) before gh release create --verify-tag.
-          existing_ref_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.sha' 2>/dev/null || true)"
+          # A missing tag returns an empty list. Ignore longer tags sharing its prefix.
+          existing_ref_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" |
+            jq -er --arg ref "refs/tags/${TAG}" 'arrays | map(select(.ref == $ref)) | if length == 0 then "" else .[0].object.sha end')"
           if [ -n "${existing_ref_sha}" ]; then
             if [ "${existing_ref_sha}" != "${SHA}" ]; then
               echo "::error::Tag ${TAG} points to ${existing_ref_sha}, not ${SHA}."
