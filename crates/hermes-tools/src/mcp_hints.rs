@@ -3,9 +3,12 @@
 //! or delete things and which reach outside the machine. They are hints, not
 //! enforcement: approval and execution do not read them.
 //!
-//! A hint is stated only where the tool's code shows it. An absent hint, and a
-//! tool missing from [`TOOL_HINTS`], means the MCP default, which is the
-//! cautious value: may write, may destroy, not idempotent, open world.
+//! Every classified built-in tool states all four hints explicitly. Where the
+//! tool's code does not prove a narrower bound, the hint carries the cautious
+//! MCP 2025-03-26 default: may write (`readOnlyHint: false`), may destroy
+//! (`destructiveHint: true`), not idempotent (`idempotentHint: false`), open
+//! world (`openWorldHint: true`). An unclassified tool missing from
+//! [`TOOL_HINTS`] still returns `None`, falling back to those same defaults.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,22 +27,21 @@ pub struct ToolAnnotations {
 }
 
 const fn hints(
-    read_only: Option<bool>,
-    destructive: Option<bool>,
-    idempotent: Option<bool>,
-    open_world: Option<bool>,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    open_world: bool,
 ) -> ToolAnnotations {
     ToolAnnotations {
-        read_only_hint: read_only,
-        destructive_hint: destructive,
-        idempotent_hint: idempotent,
-        open_world_hint: open_world,
+        read_only_hint: Some(read_only),
+        destructive_hint: Some(destructive),
+        idempotent_hint: Some(idempotent),
+        open_world_hint: Some(open_world),
     }
 }
 
-const T: Option<bool> = Some(true);
-const F: Option<bool> = Some(false);
-const UNSURE: Option<bool> = None;
+const T: bool = true;
+const F: bool = false;
 
 /// Reads this machine only.
 const READS_HERE: ToolAnnotations = hints(T, F, T, F);
@@ -47,30 +49,29 @@ const READS_HERE: ToolAnnotations = hints(T, F, T, F);
 /// sandbox: `read_file` reads through it, and `ops_snapshot` and
 /// `tool_policy_simulate` check it is up, which for Docker runs
 /// `docker version` against a daemon that may be remote.
-const READS: ToolAnnotations = hints(T, F, T, UNSURE);
+const READS: ToolAnnotations = hints(T, F, T, T);
 /// Reads only, over the network.
 const READS_ONLINE: ToolAnnotations = hints(T, F, T, T);
 /// Only creates its own state folders on this machine.
 const ADDS_HERE: ToolAnnotations = hints(F, F, T, F);
 /// Changes or deletes files or state on this machine.
-const CHANGES_HERE: ToolAnnotations = hints(F, T, UNSURE, F);
+const CHANGES_HERE: ToolAnnotations = hints(F, T, F, F);
 /// Changes or deletes files or state, possibly beyond this machine.
-const CHANGES: ToolAnnotations = hints(F, T, UNSURE, UNSURE);
+const CHANGES: ToolAnnotations = hints(F, T, F, T);
 /// Writes something; how far it reaches is not shown.
-const WRITES: ToolAnnotations = hints(F, UNSURE, UNSURE, UNSURE);
+const WRITES: ToolAnnotations = hints(F, T, F, T);
 /// Runs commands or code, which can do anything.
-const RUNS_ANYTHING: ToolAnnotations = hints(F, T, UNSURE, T);
+const RUNS_ANYTHING: ToolAnnotations = hints(F, T, F, T);
 /// Changes or deletes things in another system.
-const CHANGES_ONLINE: ToolAnnotations = hints(F, T, UNSURE, T);
+const CHANGES_ONLINE: ToolAnnotations = hints(F, T, F, T);
 /// Acts on another system, such as a browser page or a player.
-const ACTS_ONLINE: ToolAnnotations = hints(F, UNSURE, UNSURE, T);
+const ACTS_ONLINE: ToolAnnotations = hints(F, T, F, T);
 /// Only adds to another system: a message sent, an item queued.
-const ADDS_ONLINE: ToolAnnotations = hints(F, F, UNSURE, T);
+const ADDS_ONLINE: ToolAnnotations = hints(F, F, F, T);
 /// Reaches the network; what else it touches is not shown.
-const ONLINE: ToolAnnotations = hints(UNSURE, UNSURE, UNSURE, T);
+const ONLINE: ToolAnnotations = hints(F, T, F, T);
 
-/// The hints for each built-in tool, by name. `ultra-feature-11` is left out
-/// because its effects are not clear from its code.
+/// The hints for each built-in tool, by name.
 pub const TOOL_HINTS: &[(&str, ToolAnnotations)] = &[
     ("auth_snapshot", READS_HERE),
     ("clarify", READS_HERE),
@@ -100,7 +101,9 @@ pub const TOOL_HINTS: &[(&str, ToolAnnotations)] = &[
     ("web_crawl", READS_ONLINE),
     ("web_extract", READS_ONLINE),
     ("web_search", READS_ONLINE),
+    ("x_search", READS_ONLINE),
     ("ultra-feature-1", ADDS_HERE),
+    ("ultra-feature-11", ADDS_HERE),
     ("ultra-feature-14", ADDS_HERE),
     ("disk_cleanup", CHANGES_HERE),
     ("patch", CHANGES_HERE),
@@ -130,6 +133,7 @@ pub const TOOL_HINTS: &[(&str, ToolAnnotations)] = &[
     ("ultra-feature-16", WRITES),
     ("ultra_autonomy", WRITES),
     ("voice_mode", WRITES),
+    ("computer_use", RUNS_ANYTHING),
     ("delegate_task", RUNS_ANYTHING),
     ("execute_code", RUNS_ANYTHING),
     ("terminal", RUNS_ANYTHING),
@@ -175,35 +179,84 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const ALL_HINT_KEYS: [&str; 4] = [
+        "readOnlyHint",
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint",
+    ];
+
     fn wire(name: &str) -> serde_json::Value {
-        serde_json::to_value(mcp_tool_annotations(name)).unwrap()
+        serde_json::to_value(mcp_tool_annotations(name)).expect("serialize annotations")
+    }
+
+    fn registered_built_in_tool_names() -> std::collections::BTreeSet<String> {
+        use crate::register_builtins::tests::{MockSkillProvider, MockTerminalBackend};
+        use std::sync::Arc;
+
+        let home = tempfile::tempdir().expect("create tempdir");
+        let hermes_home = home.path().join("hermes");
+        crate::test_env::with_env(
+            &[
+                ("HOME", Some(home.path())),
+                ("USERPROFILE", Some(home.path())),
+                ("HERMES_HOME", Some(&hermes_home)),
+                ("TERMINAL_ENV", Some(std::path::Path::new("local"))),
+            ],
+            || {
+                let registry = crate::ToolRegistry::new();
+                crate::register_builtin_tools(
+                    &registry,
+                    Arc::new(MockTerminalBackend),
+                    Arc::new(MockSkillProvider),
+                );
+                registry
+                    .list_tools()
+                    .into_iter()
+                    .map(|tool| tool.name)
+                    .collect()
+            },
+        )
     }
 
     #[test]
     fn each_kind_of_tool_carries_the_hints_its_code_supports() {
-        let r = "readOnlyHint";
-        let d = "destructiveHint";
-        let i = "idempotentHint";
-        let o = "openWorldHint";
+        let [r, d, i, o] = ALL_HINT_KEYS;
         let cases = [
             (
                 "project_facts",
                 json!({r: true, d: false, i: true, o: false}),
             ),
-            ("read_file", json!({r: true, d: false, i: true})),
+            ("read_file", json!({r: true, d: false, i: true, o: true})),
             ("web_search", json!({r: true, d: false, i: true, o: true})),
+            (
+                "ultra-feature-11",
+                json!({r: false, d: false, i: true, o: false}),
+            ),
             (
                 "ultra-feature-14",
                 json!({r: false, d: false, i: true, o: false}),
             ),
-            ("patch", json!({r: false, d: true, o: false})),
-            ("memory", json!({r: false, d: true})),
-            ("voice_mode", json!({r: false})),
-            ("terminal", json!({r: false, d: true, o: true})),
-            ("ha_call_service", json!({r: false, d: true, o: true})),
-            ("browser_click", json!({r: false, o: true})),
-            ("send_message", json!({r: false, d: false, o: true})),
-            ("vision_analyze", json!({o: true})),
+            ("patch", json!({r: false, d: true, i: false, o: false})),
+            ("memory", json!({r: false, d: true, i: false, o: true})),
+            ("voice_mode", json!({r: false, d: true, i: false, o: true})),
+            ("terminal", json!({r: false, d: true, i: false, o: true})),
+            (
+                "ha_call_service",
+                json!({r: false, d: true, i: false, o: true}),
+            ),
+            (
+                "browser_click",
+                json!({r: false, d: true, i: false, o: true}),
+            ),
+            (
+                "send_message",
+                json!({r: false, d: false, i: false, o: true}),
+            ),
+            (
+                "vision_analyze",
+                json!({r: false, d: true, i: false, o: true}),
+            ),
         ];
         for (name, expected) in cases {
             assert_eq!(wire(name), expected, "{name}");
@@ -212,19 +265,25 @@ mod tests {
 
     #[test]
     fn a_tool_without_a_classification_has_no_hints() {
-        assert_eq!(mcp_tool_annotations("ultra-feature-11"), None);
         assert_eq!(mcp_tool_annotations("a_tool_added_later"), None);
         assert_eq!(wire("a_tool_added_later"), serde_json::Value::Null);
         assert_eq!(
-            hints(UNSURE, UNSURE, UNSURE, UNSURE),
-            ToolAnnotations::default()
+            ToolAnnotations::default(),
+            ToolAnnotations {
+                read_only_hint: None,
+                destructive_hint: None,
+                idempotent_hint: None,
+                open_world_hint: None,
+            }
         );
         assert_eq!(hints(T, F, T, F), READS_HERE);
+        assert_eq!(hints(F, T, F, T), RUNS_ANYTHING);
     }
 
     #[test]
     fn tools_that_run_commands_or_change_files_are_never_marked_read_only() {
         for name in [
+            "computer_use",
             "terminal",
             "process",
             "execute_code",
@@ -248,36 +307,48 @@ mod tests {
 
     #[test]
     fn every_classified_name_is_a_registered_built_in_tool_listed_once() {
-        use crate::register_builtins::tests::{MockSkillProvider, MockTerminalBackend};
-        use std::sync::Arc;
-
-        let home = tempfile::tempdir().unwrap();
-        let hermes_home = home.path().join("hermes");
-        let names = crate::test_env::with_env(
-            &[
-                ("HOME", Some(home.path())),
-                ("USERPROFILE", Some(home.path())),
-                ("HERMES_HOME", Some(&hermes_home)),
-                ("TERMINAL_ENV", Some(std::path::Path::new("local"))),
-            ],
-            || {
-                let registry = crate::ToolRegistry::new();
-                crate::register_builtin_tools(
-                    &registry,
-                    Arc::new(MockTerminalBackend),
-                    Arc::new(MockSkillProvider),
-                );
-                registry
-                    .list_tools()
-                    .into_iter()
-                    .map(|tool| tool.name)
-                    .collect::<std::collections::BTreeSet<_>>()
-            },
-        );
+        let names = registered_built_in_tool_names();
         let mut seen = std::collections::BTreeSet::new();
         for (name, _) in TOOL_HINTS {
-            assert!(seen.insert(*name), "{name} is listed twice");
+            assert!(seen.insert((*name).to_string()), "{name} is listed twice");
             assert!(names.contains(*name), "{name} is not a built-in tool");
+        }
+        assert_eq!(
+            seen, names,
+            "every registered built-in tool must be classified in TOOL_HINTS"
+        );
+    }
+
+    #[test]
+    fn every_built_in_tool_serializes_all_four_explicit_boolean_hints() {
+        let names = registered_built_in_tool_names();
+        for idx in 1..=16 {
+            let ultra = format!("ultra-feature-{idx}");
+            assert!(
+                names.contains(&ultra),
+                "{ultra} should be a registered built-in tool"
+            );
+        }
+        let mut all_names: std::collections::BTreeSet<&str> =
+            names.iter().map(String::as_str).collect();
+        for (name, _) in TOOL_HINTS {
+            all_names.insert(name);
+        }
+        for name in all_names {
+            let value = wire(name);
+            assert!(value.is_object(), "{name} must serialize as a JSON object");
+            let obj = value.as_object().expect("checked JSON object");
+            assert_eq!(
+                obj.len(),
+                ALL_HINT_KEYS.len(),
+                "{name} must emit all four hints without omissions: {obj:?}"
+            );
+            for key in ALL_HINT_KEYS {
+                assert!(
+                    obj.get(key).is_some_and(serde_json::Value::is_boolean),
+                    "{name} must emit boolean {key}, got {obj:?}"
+                );
+            }
         }
     }
 
