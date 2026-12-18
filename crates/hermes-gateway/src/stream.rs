@@ -333,6 +333,7 @@ impl StreamManager {
                 }
             }
             chunks.push(content[start..break_at].to_string());
+            assert!(break_at > start, "split_content must advance");
             start = break_at;
         }
         chunks

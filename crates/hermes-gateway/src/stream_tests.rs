@@ -131,6 +131,8 @@ fn stream_manager_split_content_long() {
     let manager = StreamManager::new(config);
     let long = "abc\ndefghij\nklmn";
     assert_eq!(manager.config().max_message_length, 10);
+    assert!(!manager.should_split("1234567890"));
+    assert!(manager.should_split("12345678901"));
     assert!(manager.should_split(long));
     let chunks = manager.split_content(long);
     assert_eq!(chunks, ["abc\n", "defghij\n", "klmn"]);

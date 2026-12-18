@@ -12,7 +12,10 @@ use regex::Regex;
 mod scan;
 
 #[cfg(test)]
-use scan::{has_unclosed_inline_code, is_gfm_table_divider, is_in_code_block};
+use scan::{
+    find_crossing_link_start, gfm_table_header_matches_divider, has_unclosed_inline_code,
+    is_gfm_table_divider, is_in_code_block,
+};
 use scan::{
     inline_close_len, is_closing_fence, is_gfm_table_row, parse_opening_fence, scan_markdown_state,
     CodeFence, MarkdownState, TableHeader,
@@ -36,7 +39,9 @@ static IMG_RE: LazyLock<Regex> =
 /// - Never split inside a link `[text](url)` when a safe split point exists before it
 /// - Repeat GFM pipe-table header and divider lines at the top of continuation chunks
 /// - Close unclosed formatting marks (**, *, ~~, `) at split points and reopen in the next chunk
-/// - Prefer splitting at paragraph boundaries (\n\n), then line boundaries (\n)
+/// - Enforce `max_len` bytes after synthetic formatting; if a single source UTF-8 character
+///   exceeds `max_len`, that character is emitted alone without synthetic wrapping
+/// - Prefer splitting at paragraph boundaries (\n\n or \r\n\r\n), then line boundaries (\n)
 pub fn split_markdown(text: &str, max_len: usize) -> Vec<String> {
     if max_len == 0 || text.len() <= max_len {
         return vec![text.to_string()];
@@ -51,15 +56,60 @@ pub fn split_markdown(text: &str, max_len: usize) -> Vec<String> {
             chunks.push(format!("{prefix}{remaining}"));
             break;
         }
-        let split_at = find_safe_split(&prefix, remaining, max_len);
-        let (chunk_body, rest) = remaining.split_at(split_at);
-        let raw_chunk = format!("{prefix}{chunk_body}");
-        let (closed, next_prefix, adjusted_rest) = finalize_chunk(&raw_chunk, rest, max_len);
+        let (closed, next_prefix, adjusted_rest) = step_markdown_chunk(&prefix, remaining, max_len);
+        assert!(
+            adjusted_rest.len() < remaining.len(),
+            "split_markdown must consume input"
+        );
         chunks.push(closed);
         prefix = next_prefix;
         remaining = adjusted_rest;
     }
     chunks
+}
+
+fn step_markdown_chunk<'a>(
+    prefix: &str,
+    remaining: &'a str,
+    max_len: usize,
+) -> (String, String, &'a str) {
+    let (closed, next_prefix, rest) = split_with_prefix(prefix, remaining, max_len);
+    if closed.len() <= max_len {
+        return (closed, next_prefix, rest);
+    }
+    if !prefix.is_empty() {
+        if remaining.len() <= max_len {
+            return (remaining.to_string(), String::new(), "");
+        }
+        let (retry, retry_prefix, retry_rest) = split_with_prefix("", remaining, max_len);
+        if retry.len() <= max_len {
+            return (retry, retry_prefix, retry_rest);
+        }
+    }
+    raw_fallback_chunk(remaining, max_len)
+}
+
+fn split_with_prefix<'a>(
+    prefix: &str,
+    remaining: &'a str,
+    max_len: usize,
+) -> (String, String, &'a str) {
+    let split_at = find_safe_split(prefix, remaining, max_len);
+    assert!(
+        split_at > 0 && split_at <= remaining.len(),
+        "find_safe_split must advance within remaining"
+    );
+    let (chunk_body, rest) = remaining.split_at(split_at);
+    let raw_chunk = format!("{prefix}{chunk_body}");
+    finalize_chunk(&raw_chunk, rest, max_len)
+}
+
+fn raw_fallback_chunk(remaining: &str, max_len: usize) -> (String, String, &str) {
+    let split_at = remaining
+        .floor_char_boundary(max_len)
+        .max(remaining.ceil_char_boundary(1));
+    let (chunk, rest) = remaining.split_at(split_at);
+    (chunk.to_string(), String::new(), rest)
 }
 
 fn find_safe_split(prefix: &str, remaining: &str, max_len: usize) -> usize {
@@ -73,8 +123,8 @@ fn find_safe_split(prefix: &str, remaining: &str, max_len: usize) -> usize {
         Cow::Owned(format!("{prefix}{}", &remaining[..limit]))
     };
     if let Some(fence) = scan_markdown_state(&probe).open_fence {
-        let start = fence.start.saturating_sub(prefix.len());
-        if start > 0 && inline_close_len(&scan_markdown_state(&probe[..fence.start])) > 0 {
+        if inline_close_len(&scan_markdown_state(&probe[..fence.start])) > 0 {
+            let start = fence.start.saturating_sub(prefix.len());
             return fit_inline_close(prefix, remaining, budget, start);
         }
         return split_inside_code_block(prefix.len(), remaining, budget, limit, &fence);
@@ -88,7 +138,7 @@ fn select_prose_split(prefix: &str, remaining: &str, limit: usize) -> usize {
     let split_at = find_prose_split(prefix, remaining, limit);
     let split_at = avoid_link_split(remaining, split_at);
     let split_at = avoid_delimiter_split(remaining, split_at);
-    avoid_orphan_table_header(prefix.is_empty(), remaining, split_at)
+    avoid_orphan_table_header(prefix, remaining, split_at)
 }
 
 fn fit_inline_close(prefix: &str, remaining: &str, budget: usize, mut split_at: usize) -> usize {
@@ -119,32 +169,50 @@ fn split_inside_code_block(
     let nl_limit = remaining
         .floor_char_boundary(budget.saturating_sub(fence.len))
         .min(limit);
-    if body_start < nl_limit {
-        if let Some(pos) = remaining[body_start..nl_limit].rfind('\n') {
-            return body_start + pos + 1;
-        }
+    if let Some(pos) = remaining
+        .get(body_start..nl_limit)
+        .and_then(|s| s.rfind('\n'))
+    {
+        return body_start + pos + 1;
     }
     if start > 0 {
         return start;
     }
     let shrunk = remaining.floor_char_boundary(budget.saturating_sub(fence.len + 1));
-    let hard_limit = if shrunk > body_start { shrunk } else { limit };
-    if body_start < hard_limit {
-        return remaining[body_start..hard_limit]
+    if shrunk > body_start {
+        let cut = remaining[body_start..shrunk]
             .rfind(' ')
             .filter(|&p| p > 0)
-            .map_or(hard_limit, |p| body_start + p + 1);
+            .map_or(shrunk, |p| body_start + p + 1);
+        return avoid_midline_closing_fence(remaining, body_start, cut, fence);
     }
     limit
 }
 
+fn avoid_midline_closing_fence(
+    remaining: &str,
+    body_start: usize,
+    cut: usize,
+    fence: &CodeFence,
+) -> usize {
+    let mut pos = cut;
+    while pos > body_start {
+        let rest = &remaining[pos..];
+        let first = rest.split_once('\n').map_or(rest, |(l, _)| l);
+        if !is_closing_fence(first.trim_end_matches('\r'), fence) {
+            return pos;
+        }
+        let prev = remaining.floor_char_boundary(pos - 1);
+        assert!(prev < pos, "avoid_midline_closing_fence must retreat");
+        pos = prev;
+    }
+    cut
+}
+
 fn find_prose_split(prefix: &str, remaining: &str, limit: usize) -> usize {
     let search = &remaining[..limit];
-    if let Some(pos) = search
-        .rfind("\n\n")
-        .filter(|&p| p > 0 && !scan::is_in_code_block(&format!("{prefix}{}", &remaining[..p + 1])))
-    {
-        return pos + 1;
+    if let Some(split) = find_paragraph_split(prefix, remaining, search) {
+        return split;
     }
     if let Some(pos) = search.rfind('\n').filter(|&p| p > 0) {
         return pos + 1;
@@ -155,19 +223,18 @@ fn find_prose_split(prefix: &str, remaining: &str, limit: usize) -> usize {
         .map_or(limit, |p| p + 1)
 }
 
+fn find_paragraph_split(prefix: &str, remaining: &str, search: &str) -> Option<usize> {
+    let split = [("\n\n", 1), ("\r\n\r\n", 2)]
+        .into_iter()
+        .filter_map(|(sep, keep)| search.rfind(sep).filter(|&p| p > 0).map(|p| p + keep))
+        .max()?;
+    (!scan::is_in_code_block(&format!("{prefix}{}", &remaining[..split]))).then_some(split)
+}
+
 fn avoid_link_split(text: &str, pos: usize) -> usize {
-    let para_start = text[..pos].rfind("\n\n").map_or(0, |i| i + 2);
-    let para_end = text[pos..].find("\n\n").map_or(text.len(), |i| pos + i);
-    for m in LINK_RE.find_iter(&text[para_start..para_end]) {
-        let mut start = para_start + m.start();
-        if start > 0 && text.as_bytes()[start - 1] == b'!' {
-            start -= 1;
-        }
-        if start < pos && pos < para_start + m.end() {
-            return if start > 0 { start } else { pos };
-        }
-    }
-    pos
+    scan::find_crossing_link_start(text, pos)
+        .filter(|&start| start > 0)
+        .unwrap_or(pos)
 }
 
 fn avoid_delimiter_split(text: &str, pos: usize) -> usize {
@@ -189,13 +256,12 @@ fn avoid_delimiter_split(text: &str, pos: usize) -> usize {
     }
 }
 
-fn avoid_orphan_table_header(no_prefix: bool, remaining: &str, split_at: usize) -> usize {
-    let rest = &remaining[split_at..];
-    if !no_prefix || rest.is_empty() || rest.starts_with('\n') {
+fn avoid_orphan_table_header(prefix: &str, remaining: &str, split_at: usize) -> usize {
+    if !prefix.is_empty() {
         return split_at;
     }
-    orphan_table_start(&remaining[..split_at], rest.lines().next().unwrap_or(""))
-        .unwrap_or(split_at)
+    let next_line = remaining[split_at..].lines().next().unwrap_or("");
+    orphan_table_start(&remaining[..split_at], next_line).unwrap_or(split_at)
 }
 
 fn orphan_table_start(chunk: &str, next_line: &str) -> Option<usize> {
@@ -206,10 +272,14 @@ fn orphan_table_start(chunk: &str, next_line: &str) -> Option<usize> {
     {
         return Some(t.start);
     }
-    if state.open_fence.is_none() && scan::is_gfm_table_divider(next_line) {
+    if state.open_fence.is_none() {
         let trimmed = chunk.strip_suffix('\n').unwrap_or(chunk);
         let last_start = trimmed.rfind('\n').map_or(0, |i| i + 1);
-        return (last_start > 0 && is_gfm_table_row(&trimmed[last_start..])).then_some(last_start);
+        if last_start > 0
+            && scan::gfm_table_header_matches_divider(&trimmed[last_start..], next_line)
+        {
+            return Some(last_start);
+        }
     }
     None
 }
@@ -231,9 +301,16 @@ fn finalize_chunk<'a>(raw_chunk: &str, rest: &'a str, max_len: usize) -> (String
         None => (
             raw_chunk.to_string(),
             String::new(),
-            rest.trim_start_matches('\n'),
+            trim_leading_newlines(rest),
         ),
     }
+}
+
+fn trim_leading_newlines(mut s: &str) -> &str {
+    while let Some(next) = s.strip_prefix("\r\n").or_else(|| s.strip_prefix('\n')) {
+        s = next;
+    }
+    s
 }
 
 fn keep_if_fits(prefix: String, max_len: usize) -> String {
@@ -251,31 +328,46 @@ fn finalize_code_chunk<'a>(
     fence: &CodeFence,
 ) -> (String, String, &'a str) {
     let mut closed = raw_chunk.to_string();
-    let next_rest = if closed.ends_with('\n') {
-        rest
+    let (at_line_start, next_rest) = if closed.ends_with('\n') {
+        (true, rest)
     } else {
         closed.push('\n');
-        rest.strip_prefix('\n').unwrap_or(rest)
+        match rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+        {
+            Some(after_nl) => (true, after_nl),
+            None => (false, rest),
+        }
     };
     let marker: String = std::iter::repeat_n(fence.ch, fence.len).collect();
     closed.push_str(&marker);
 
     let (first, after) = next_rest.split_once('\n').unwrap_or((next_rest, ""));
-    if is_closing_fence(first.trim_end_matches('\r'), fence) {
-        return (closed, String::new(), after.trim_start_matches('\n'));
+    let first_is_close = is_closing_fence(first.trim_end_matches('\r'), fence);
+    if at_line_start && first_is_close {
+        return (closed, String::new(), trim_leading_newlines(after));
+    }
+    if !at_line_start && first_is_close {
+        return (raw_chunk.to_string(), String::new(), rest);
     }
     let reopen = format!("{marker}{}\n", fence.info);
     (closed, keep_if_fits(reopen, max_len), next_rest)
 }
 
 fn should_carry_inline_prefix(raw_chunk: &str, rest: &str) -> bool {
-    let nl_count = usize::from(raw_chunk.ends_with('\n'))
-        + rest
-            .bytes()
-            .take_while(|&b| b == b'\r' || b == b'\n')
-            .filter(|&b| b == b'\n')
-            .count();
-    if nl_count >= 2 {
+    let trailing_nls = raw_chunk
+        .bytes()
+        .rev()
+        .take_while(|&b| b == b'\r' || b == b'\n')
+        .filter(|&b| b == b'\n')
+        .count();
+    let leading_nls = rest
+        .bytes()
+        .take_while(|&b| b == b'\r' || b == b'\n')
+        .filter(|&b| b == b'\n')
+        .count();
+    if trailing_nls + leading_nls >= 2 {
         return false;
     }
     let next_line = rest
@@ -296,17 +388,22 @@ fn finalize_inline_chunk<'a>(
     let rev_marks: String = state.open_marks.iter().rev().copied().collect();
     let close_suffix = format!("{ticks}{rev_marks}");
     let reopen_prefix = format!("{}{ticks}", state.open_marks.concat());
-    let (body, trailing_nls) = raw_chunk.split_at(raw_chunk.trim_end_matches(['\r', '\n']).len());
-    let closed = format!("{body}{close_suffix}{trailing_nls}");
+    let trim_end = if state.open_inline_code.is_some() {
+        raw_chunk.trim_end_matches(['\r', '\n']).len()
+    } else {
+        raw_chunk.trim_end_matches([' ', '\t', '\r', '\n']).len()
+    };
+    let (body, trailing) = raw_chunk.split_at(trim_end);
+    let closed = format!("{body}{close_suffix}{trailing}");
     if let Some(after_close) = rest.strip_prefix(&close_suffix) {
-        return (closed, String::new(), after_close.trim_start_matches('\n'));
+        return (closed, String::new(), trim_leading_newlines(after_close));
     }
     let next_prefix = if should_carry_inline_prefix(raw_chunk, rest) {
         keep_if_fits(reopen_prefix, max_len)
     } else {
         String::new()
     };
-    (closed, next_prefix, rest.trim_start_matches('\n'))
+    (closed, next_prefix, trim_leading_newlines(rest))
 }
 
 fn table_continuation_prefix(
@@ -315,7 +412,7 @@ fn table_continuation_prefix(
     max_len: usize,
     table: &TableHeader,
 ) -> Option<String> {
-    if !table.has_data_row || !raw_chunk.ends_with('\n') || rest.starts_with('\n') {
+    if !table.has_data_row || !raw_chunk.ends_with('\n') {
         return None;
     }
     let next_row = rest
@@ -406,3 +503,7 @@ pub fn strip_markdown(text: &str) -> String {
 #[cfg(test)]
 #[path = "markdown_split_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "markdown_split_mutants_tests.rs"]
+mod mutants_tests;

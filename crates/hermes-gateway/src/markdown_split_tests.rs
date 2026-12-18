@@ -391,8 +391,9 @@ fn split_guarantees_forward_progress_on_tiny_limits_and_edge_inputs() {
         }
     }
 
-    // Inline close dedup when chunk split lands right before closing delimiter.
-    assert_eq!(split_markdown("**a🙂**", 7), ["**a**", "**🙂**"]);
+    // Byte limit is enforced when reopened emphasis plus multibyte char exceeds max_len.
+    assert_eq!(split_markdown("**a🙂**", 7), ["**a**", "🙂**"]);
+    assert_eq!(split_markdown("**a\n**def", 8), ["**a**\n", "def"]);
     assert_eq!(split_markdown("**a**", 4), ["**", "a**"]);
     // Multi-line inline formatting closes before trailing LF or CRLF newline.
     assert_eq!(

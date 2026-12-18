@@ -103,7 +103,9 @@ impl MarkdownState {
             }
             self.active_table = None;
         }
-        if let Some((start, header)) = prev_line.filter(|_| is_gfm_table_divider(line)) {
+        if let Some((start, header)) =
+            prev_line.filter(|&(_, header)| gfm_table_header_matches_divider(header, line))
+        {
             self.active_table = Some(TableHeader {
                 start,
                 header: header.to_string(),
@@ -122,20 +124,22 @@ impl MarkdownState {
         let bytes = line.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
-            if self.open_inline_code.is_some() {
-                i = advance_inline_code(bytes, i, &mut self.open_inline_code);
-                continue;
-            }
-            match bytes[i] {
-                b'\\' => i += usize::from(i + 1 < bytes.len()) + 1,
-                b'`' => {
-                    let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-                    self.open_inline_code = Some(run);
-                    i += run;
+            let next = if self.open_inline_code.is_some() {
+                advance_inline_code(bytes, i, &mut self.open_inline_code)
+            } else {
+                match bytes[i] {
+                    b'\\' => (i + 2).min(bytes.len()),
+                    b'`' => {
+                        let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                        self.open_inline_code = Some(run);
+                        i + run
+                    }
+                    b'*' | b'~' => consume_emphasis(bytes, i, &mut self.open_marks),
+                    _ => i + 1,
                 }
-                b'*' | b'~' => i = consume_emphasis(bytes, i, &mut self.open_marks),
-                _ => i += 1,
-            }
+            };
+            assert!(next > i, "scan_inline must advance");
+            i = next;
         }
     }
 }
@@ -177,6 +181,30 @@ pub(super) fn is_closing_fence(line: &str, open: &CodeFence) -> bool {
 pub(super) fn is_gfm_table_row(line: &str) -> bool {
     let trimmed = line.trim();
     !trimmed.is_empty() && trimmed.contains('|')
+}
+
+pub(super) fn gfm_table_header_matches_divider(header: &str, divider: &str) -> bool {
+    is_gfm_table_row(header)
+        && is_gfm_table_divider(divider)
+        && gfm_table_separator_count(header) == gfm_table_separator_count(divider)
+}
+
+fn gfm_table_separator_count(line: &str) -> usize {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let mut pipes = 0usize;
+    let mut escaped = false;
+    for b in inner.bytes() {
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'|' {
+            pipes += 1;
+        }
+    }
+    pipes
 }
 
 pub(super) fn is_gfm_table_divider(line: &str) -> bool {
@@ -232,4 +260,88 @@ fn toggle_mark(open_marks: &mut Vec<&'static str>, mark: &'static str) {
     } else {
         open_marks.push(mark);
     }
+}
+
+pub(super) fn find_crossing_link_start(text: &str, pos: usize) -> Option<usize> {
+    let para_start = text[..pos].rfind("\n\n").map_or(0, |i| i + 2);
+    let para_end = text[pos..].find("\n\n").map_or(text.len(), |i| pos + i);
+    let bytes = &text.as_bytes()[para_start..para_end];
+    let mut i = 0;
+    while let Some((&byte, after_open)) = bytes.get(i..).and_then(<[u8]>::split_first) {
+        let next = if byte == b'[' {
+            if let Some(rel_end) = scan_link_span_end(after_open) {
+                let start = link_span_start(bytes, i);
+                let end = i + 1 + rel_end;
+                if para_start + start < pos && pos < para_start + end {
+                    return Some(para_start + start);
+                }
+                end
+            } else {
+                i + 1
+            }
+        } else {
+            i + 1
+        };
+        assert!(next > i, "find_crossing_link_start must advance");
+        i = next;
+    }
+    None
+}
+
+fn link_span_start(bytes: &[u8], open_bracket: usize) -> usize {
+    if open_bracket > 0 && bytes[open_bracket - 1] == b'!' {
+        open_bracket - 1
+    } else {
+        open_bracket
+    }
+}
+
+fn scan_link_span_end(after_open: &[u8]) -> Option<usize> {
+    let close_bracket = find_unescaped_byte(after_open, 0, b']')?;
+    if after_open.get(close_bracket + 1) != Some(&b'(') {
+        return None;
+    }
+    let dest_start = close_bracket + 2;
+    let end = find_balanced_paren_end(after_open, dest_start)?;
+    (end > dest_start + 1).then_some(end)
+}
+
+fn find_unescaped_byte(bytes: &[u8], mut i: usize, target: u8) -> Option<usize> {
+    while i < bytes.len() {
+        if bytes[i] == target {
+            return Some(i);
+        }
+        let next = if bytes[i] == b'\\' {
+            (i + 2).min(bytes.len())
+        } else {
+            i + 1
+        };
+        assert!(next > i, "find_unescaped_byte must advance");
+        i = next;
+    }
+    None
+}
+
+fn find_balanced_paren_end(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        let next = match bytes[i] {
+            b'\\' => (i + 2).min(bytes.len()),
+            b'(' => {
+                depth += 1;
+                i + 1
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+                i + 1
+            }
+            _ => i + 1,
+        };
+        assert!(next > i, "find_balanced_paren_end must advance");
+        i = next;
+    }
+    None
 }
