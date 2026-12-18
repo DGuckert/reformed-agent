@@ -1,12 +1,89 @@
 //! Rate limit tracking for LLM providers.
 //!
-//! Parses `x-ratelimit-remaining`, `x-ratelimit-reset`, and `retry-after`
-//! headers from HTTP responses and tracks rate limit state per provider.
+//! Parses `x-ratelimit-*`, `anthropic-ratelimit-*`, and `retry-after` headers
+//! from HTTP responses and tracks bounded rate limit state per provider.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use jiff::fmt::rfc2822::DateTimeParser as Rfc2822Parser;
+use jiff::Timestamp;
 use reqwest::header::HeaderMap;
+
+/// Default wait when remaining requests reach zero without a reset header.
+const DEFAULT_EXHAUSTED_BACKOFF: Duration = Duration::from_secs(1);
+/// Upper bound on any parsed wait duration (7 days = 604,800 s) to prevent overflow or stalls.
+const MAX_RESET_WAIT: Duration = Duration::from_secs(604_800);
+
+const NANOS_PER_SEC: u128 = 1_000_000_000;
+const EPOCH_SECS_THRESHOLD: u128 = 1_000_000_000;
+
+/// `(upper_exclusive, unit_nanos)` tiers for Unix epoch s / ms / us / ns detection.
+const EPOCH_SCALES: &[(u128, u128)] = &[
+    (1_000_000_000_000, 1_000_000_000),
+    (1_000_000_000_000_000, 1_000_000),
+    (1_000_000_000_000_000_000, 1_000),
+    (1_000_000_000_000_000_000_000, 1),
+];
+
+const DURATION_UNITS: &[(&str, u8, u128)] = &[
+    ("d", 0x01, 86_400_000_000_000),
+    ("h", 0x02, 3_600_000_000_000),
+    ("m", 0x04, 60_000_000_000),
+    ("s", 0x08, 1_000_000_000),
+    ("ms", 0x10, 1_000_000),
+    ("us", 0x20, 1_000),
+    ("\u{00b5}s", 0x20, 1_000),
+    ("\u{03bc}s", 0x20, 1_000),
+    ("ns", 0x40, 1),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum BucketKey {
+    Generic,
+    XRequests,
+    XTokens,
+    Anthropic(String),
+}
+
+#[derive(Debug, Clone)]
+enum HeaderField {
+    Remaining(BucketKey),
+    Status(BucketKey),
+    Reset(BucketKey),
+}
+
+#[derive(Default)]
+struct BucketInfo {
+    remaining: Option<u64>,
+    rejected: bool,
+    has_status: bool,
+    reset: Option<Duration>,
+    has_raw_reset: bool,
+}
+
+impl BucketInfo {
+    fn is_exhausted(&self) -> bool {
+        self.rejected || self.remaining == Some(0)
+    }
+
+    fn record_remaining(&mut self, rem: u64) {
+        self.remaining = Some(self.remaining.map_or(rem, |cur| cur.min(rem)));
+    }
+
+    fn record_status(&mut self, rejected: bool) {
+        self.has_status = true;
+        self.rejected |= rejected;
+    }
+
+    fn record_reset(&mut self, wait: Option<Duration>) {
+        self.has_raw_reset = true;
+        if let Some(dur) = wait {
+            self.reset = Some(self.reset.map_or(dur, |cur| cur.max(dur)));
+        }
+    }
+}
 
 /// Tracks rate limit state for a single provider endpoint.
 #[derive(Debug)]
@@ -14,13 +91,15 @@ pub struct RateLimitTracker {
     state: Mutex<RateLimitState>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct RateLimitState {
-    /// Number of remaining requests before hitting the limit.
+    /// Number of remaining requests or tokens before hitting the limit.
     remaining: Option<u64>,
     /// When the rate limit window resets (as an Instant).
     reset_at: Option<Instant>,
-    /// Explicit retry-after duration from the server.
+    /// Active exhausted buckets mapped to their individual reset deadlines.
+    exhausted: BTreeMap<BucketKey, Option<Instant>>,
+    /// Explicit retry-after deadline from the server.
     retry_after: Option<Instant>,
 }
 
@@ -28,11 +107,7 @@ impl RateLimitTracker {
     /// Create a new rate limit tracker with no initial state.
     pub fn new() -> Self {
         Self {
-            state: Mutex::new(RateLimitState {
-                remaining: None,
-                reset_at: None,
-                retry_after: None,
-            }),
+            state: Mutex::new(RateLimitState::default()),
         }
     }
 
@@ -40,84 +115,44 @@ impl RateLimitTracker {
     ///
     /// Returns `Some(duration)` if we need to wait, `None` if we can proceed.
     pub fn should_wait(&self) -> Option<Duration> {
+        self.should_wait_at(Instant::now())
+    }
+
+    fn should_wait_at(&self, now: Instant) -> Option<Duration> {
         let state = self.state.lock().ok()?;
-        let now = Instant::now();
-
-        // Check explicit retry-after first
-        if let Some(retry_at) = state.retry_after {
-            if retry_at > now {
-                return Some(retry_at - now);
-            }
+        if let Some(wait) = remaining_wait(state.retry_after, now) {
+            return Some(wait);
         }
-
-        // Check if remaining requests are exhausted
-        if let Some(remaining) = state.remaining {
-            if remaining == 0 {
-                if let Some(reset_at) = state.reset_at {
-                    if reset_at > now {
-                        return Some(reset_at - now);
-                    }
-                } else {
-                    // No reset time known, use a default backoff
-                    return Some(Duration::from_secs(1));
-                }
-            }
+        if state.remaining == Some(0) {
+            return match state.reset_at {
+                Some(reset_at) => remaining_wait(Some(reset_at), now),
+                None => Some(DEFAULT_EXHAUSTED_BACKOFF),
+            };
         }
-
         None
     }
 
     /// Update rate limit state from HTTP response headers.
     ///
-    /// Parses the following headers:
-    /// - `x-ratelimit-remaining`: remaining requests in current window
-    /// - `x-ratelimit-reset`: Unix timestamp when the window resets
-    /// - `retry-after`: seconds to wait before retrying (from 429 responses)
-    /// - `x-ratelimit-reset-requests`: alternative reset header
-    /// - `x-ratelimit-reset-tokens`: alternative reset header for token limits
+    /// Pairs each bucket's remaining/status header with its corresponding reset header:
+    /// - `x-ratelimit-remaining` / `x-ratelimit-reset`
+    /// - `x-ratelimit-remaining-requests` / `x-ratelimit-reset-requests`
+    /// - `x-ratelimit-remaining-tokens` / `x-ratelimit-reset-tokens`
+    /// - `anthropic-ratelimit-*-remaining` or `anthropic-ratelimit-*-status` /
+    ///   `anthropic-ratelimit-*-reset`
+    /// - `retry-after`: delay seconds, compound duration, HTTP-date, or RFC 3339 timestamp
     pub fn update_from_headers(&self, headers: &HeaderMap) {
+        self.update_from_headers_at(headers, Instant::now(), SystemTime::now());
+    }
+
+    fn update_from_headers_at(&self, headers: &HeaderMap, now: Instant, now_system: SystemTime) {
         let _ = self.state.lock().ok().map(|mut state| {
-            let now = Instant::now();
-
-            // Parse x-ratelimit-remaining
-            if let Some(remaining) = headers
-                .get("x-ratelimit-remaining")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<u64>().ok())
+            let buckets = collect_buckets(headers, now_system);
+            apply_buckets(&mut state, &buckets, now);
+            if let Some(deadline) = parse_retry_after_headers(headers, now_system)
+                .and_then(|wait| now.checked_add(wait))
             {
-                state.remaining = Some(remaining);
-            }
-
-            // Parse x-ratelimit-reset (Unix timestamp in seconds)
-            if let Some(reset_secs) = headers
-                .get("x-ratelimit-reset")
-                .and_then(|v| v.to_str().ok())
-                .and_then(parse_reset_value)
-            {
-                state.reset_at = Some(now + Duration::from_secs_f64(reset_secs));
-            }
-
-            // Parse retry-after (seconds)
-            if let Some(retry_secs) = headers
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<f64>().ok())
-            {
-                state.retry_after = Some(now + Duration::from_secs_f64(retry_secs));
-            }
-
-            // Parse x-ratelimit-reset-requests (duration string like "1s" or "200ms")
-            if let Some(reset_dur) = headers
-                .get("x-ratelimit-reset-requests")
-                .and_then(|v| v.to_str().ok())
-                .and_then(parse_duration_string)
-            {
-                // Use the shorter of existing reset_at and this value
-                let new_reset = now + reset_dur;
-                state.reset_at = Some(match state.reset_at {
-                    Some(existing) if existing < new_reset => existing,
-                    _ => new_reset,
-                });
+                state.retry_after = Some(deadline);
             }
         });
     }
@@ -125,9 +160,7 @@ impl RateLimitTracker {
     /// Reset the rate limit state (e.g., after switching API keys).
     pub fn reset(&self) {
         if let Ok(mut state) = self.state.lock() {
-            state.remaining = None;
-            state.reset_at = None;
-            state.retry_after = None;
+            *state = RateLimitState::default();
         }
     }
 
@@ -143,160 +176,411 @@ impl Default for RateLimitTracker {
     }
 }
 
-/// Parse a reset value that could be a Unix timestamp or a relative seconds value.
-fn parse_reset_value(s: &str) -> Option<f64> {
-    let val = s.parse::<f64>().ok()?;
-    if val > 1_000_000_000.0 {
-        // Looks like a Unix timestamp — convert to relative seconds
-        let now_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs_f64();
-        let diff = val - now_unix;
-        Some(if diff > 0.0 { diff } else { 0.0 })
-    } else {
-        // Already relative seconds
-        Some(val)
+fn remaining_wait(deadline: Option<Instant>, now: Instant) -> Option<Duration> {
+    deadline
+        .and_then(|until| until.checked_duration_since(now))
+        .filter(|wait| !wait.is_zero())
+}
+
+fn classify_header(name: &str) -> Option<HeaderField> {
+    use BucketKey::{Generic, XRequests, XTokens};
+    use HeaderField::{Remaining, Reset};
+    const X_HEADERS: &[(&str, HeaderField)] = &[
+        ("x-ratelimit-remaining", Remaining(Generic)),
+        ("x-ratelimit-remaining-requests", Remaining(XRequests)),
+        ("x-ratelimit-remaining-tokens", Remaining(XTokens)),
+        ("x-ratelimit-reset", Reset(Generic)),
+        ("x-ratelimit-reset-requests", Reset(XRequests)),
+        ("x-ratelimit-reset-tokens", Reset(XTokens)),
+    ];
+    if let Some(rest) = name.strip_prefix("anthropic-ratelimit-") {
+        return classify_anthropic_header(rest);
+    }
+    X_HEADERS
+        .iter()
+        .find(|(header, _)| *header == name)
+        .map(|(_, field)| field.clone())
+}
+
+fn classify_anthropic_header(rest: &str) -> Option<HeaderField> {
+    if let Some(scope) = rest.strip_suffix("-remaining").filter(|s| !s.is_empty()) {
+        return Some(HeaderField::Remaining(BucketKey::Anthropic(
+            scope.to_owned(),
+        )));
+    }
+    if let Some(scope) = rest.strip_suffix("-status").filter(|s| !s.is_empty()) {
+        return Some(HeaderField::Status(BucketKey::Anthropic(scope.to_owned())));
+    }
+    rest.strip_suffix("-reset")
+        .filter(|s| !s.is_empty())
+        .map(|scope| HeaderField::Reset(BucketKey::Anthropic(scope.to_owned())))
+}
+
+fn collect_buckets(headers: &HeaderMap, now_system: SystemTime) -> BTreeMap<BucketKey, BucketInfo> {
+    let mut buckets = BTreeMap::new();
+    for (name, value) in headers {
+        if let Some(field) = classify_header(name.as_str()) {
+            let raw = std::str::from_utf8(value.as_bytes()).ok();
+            apply_header_field(&mut buckets, field, raw, now_system);
+        }
+    }
+    buckets
+}
+
+fn apply_header_field(
+    buckets: &mut BTreeMap<BucketKey, BucketInfo>,
+    field: HeaderField,
+    raw: Option<&str>,
+    now_system: SystemTime,
+) {
+    match field {
+        HeaderField::Remaining(key) => {
+            if let Some(rem) = raw.and_then(|s| s.trim().parse::<u64>().ok()) {
+                buckets.entry(key).or_default().record_remaining(rem);
+            }
+        }
+        HeaderField::Status(key) => {
+            if let Some(rejected) = raw.map(str::trim).and_then(parse_bucket_status) {
+                buckets.entry(key).or_default().record_status(rejected);
+            }
+        }
+        HeaderField::Reset(key) => {
+            let wait = raw.and_then(|s| parse_reset_value_at(s, now_system));
+            buckets.entry(key).or_default().record_reset(wait);
+        }
     }
 }
 
-/// Parse a duration string like "1s", "200ms", "1.5s", "2m".
+fn parse_bucket_status(status: &str) -> Option<bool> {
+    if status.eq_ignore_ascii_case("rejected") {
+        Some(true)
+    } else if status.eq_ignore_ascii_case("allowed")
+        || status.eq_ignore_ascii_case("allowed_warning")
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn apply_buckets(
+    state: &mut RateLimitState,
+    buckets: &BTreeMap<BucketKey, BucketInfo>,
+    now: Instant,
+) {
+    if buckets.values().any(BucketInfo::is_exhausted) {
+        apply_exhausted_buckets(state, buckets, now);
+    } else if let Some(min_rem) = buckets.values().filter_map(|info| info.remaining).min() {
+        clear_exhaustion(state, Some(min_rem));
+    } else if buckets.values().any(|info| info.has_status) {
+        clear_exhaustion(state, None);
+    } else {
+        apply_reset_only_updates(state, buckets, now);
+    }
+}
+
+fn clear_exhaustion(state: &mut RateLimitState, remaining: Option<u64>) {
+    state.remaining = remaining;
+    state.exhausted.clear();
+    state.reset_at = None;
+}
+
+fn apply_exhausted_buckets(
+    state: &mut RateLimitState,
+    buckets: &BTreeMap<BucketKey, BucketInfo>,
+    now: Instant,
+) {
+    let mut next_exhausted = BTreeMap::new();
+    for (key, info) in buckets.iter().filter(|(_, info)| info.is_exhausted()) {
+        let (wait, saw_raw) = exhausted_bucket_reset(key, info, buckets);
+        let prev_active = state
+            .exhausted
+            .get(key)
+            .copied()
+            .flatten()
+            .filter(|&deadline| remaining_wait(Some(deadline), now).is_some());
+        let deadline = match (wait, saw_raw) {
+            (Some(dur), _) => now.checked_add(dur).or(prev_active),
+            (None, true) => prev_active,
+            (None, false) => None,
+        };
+        next_exhausted.insert(key.clone(), deadline);
+    }
+    state.remaining = Some(0);
+    state.reset_at = next_exhausted.values().copied().flatten().max();
+    state.exhausted = next_exhausted;
+}
+
+fn apply_reset_only_updates(
+    state: &mut RateLimitState,
+    buckets: &BTreeMap<BucketKey, BucketInfo>,
+    now: Instant,
+) {
+    for (key, deadline) in &mut state.exhausted {
+        if let Some(wait) = buckets.get(key).and_then(|info| info.reset) {
+            *deadline = now.checked_add(wait).or(*deadline);
+        }
+    }
+    state.reset_at = state.exhausted.values().copied().flatten().max();
+}
+
+fn merge_reset_candidate(
+    acc: (Option<Duration>, bool),
+    candidate: (Option<Duration>, bool),
+) -> (Option<Duration>, bool) {
+    let best = match (acc.0, candidate.0) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    (best, acc.1 || candidate.1)
+}
+
+fn exhausted_bucket_reset(
+    key: &BucketKey,
+    info: &BucketInfo,
+    buckets: &BTreeMap<BucketKey, BucketInfo>,
+) -> (Option<Duration>, bool) {
+    match key {
+        BucketKey::Generic => generic_bucket_reset(info, buckets),
+        BucketKey::XRequests | BucketKey::XTokens => scoped_x_bucket_reset(info, buckets),
+        BucketKey::Anthropic(_) => (info.reset, info.has_raw_reset),
+    }
+}
+
+fn scoped_x_bucket_reset(
+    info: &BucketInfo,
+    buckets: &BTreeMap<BucketKey, BucketInfo>,
+) -> (Option<Duration>, bool) {
+    if info.has_raw_reset {
+        return (info.reset, true);
+    }
+    buckets
+        .get(&BucketKey::Generic)
+        .filter(|g| g.remaining.is_none())
+        .map_or((None, false), |g| (g.reset, g.has_raw_reset))
+}
+
+fn generic_bucket_reset(
+    info: &BucketInfo,
+    buckets: &BTreeMap<BucketKey, BucketInfo>,
+) -> (Option<Duration>, bool) {
+    if info.has_raw_reset {
+        return (info.reset, true);
+    }
+    buckets
+        .iter()
+        .filter(|(key, b)| {
+            matches!(key, BucketKey::XRequests | BucketKey::XTokens) && b.remaining.is_none()
+        })
+        .map(|(_, b)| (b.reset, b.has_raw_reset))
+        .fold((None, false), merge_reset_candidate)
+}
+
+fn parse_retry_after_headers(headers: &HeaderMap, now_system: SystemTime) -> Option<Duration> {
+    headers
+        .get_all("retry-after")
+        .iter()
+        .filter_map(|value| std::str::from_utf8(value.as_bytes()).ok())
+        .filter_map(|raw| parse_retry_after_at(raw, now_system))
+        .max()
+}
+
+/// Parse a reset header value: relative seconds, Unix epoch (s/ms/us/ns),
+/// RFC 3339 / ISO-8601 timestamp, RFC 9110 HTTP-date, or compound duration.
+fn parse_reset_value_at(s: &str, now_system: SystemTime) -> Option<Duration> {
+    parse_wait_value(s, now_system, true)
+}
+
+/// Parse a `retry-after` header value: delay seconds, RFC 9110 HTTP-date,
+/// RFC 3339 / ISO-8601 timestamp, or compound duration.
+fn parse_retry_after_at(s: &str, now_system: SystemTime) -> Option<Duration> {
+    parse_wait_value(s, now_system, false)
+}
+
+fn parse_wait_value(s: &str, now_system: SystemTime, epoch_aware: bool) -> Option<Duration> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_plain_decimal(trimmed) {
+        return Some(if epoch_aware {
+            parse_numeric_reset(trimmed, now_system)
+        } else {
+            parse_numeric_retry_after(trimmed)
+        });
+    }
+    if let Some(ts) = trimmed
+        .parse::<Timestamp>()
+        .ok()
+        .or_else(|| parse_http_date(trimmed, now_system))
+    {
+        return duration_until_timestamp(ts, now_system);
+    }
+    parse_duration_string(trimmed).map(|wait| wait.min(MAX_RESET_WAIT))
+}
+
+fn parse_numeric_retry_after(s: &str) -> Duration {
+    let (int_str, frac_str) = s.split_once('.').unwrap_or((s, ""));
+    let Ok(secs) = int_str.parse::<u64>() else {
+        return MAX_RESET_WAIT;
+    };
+    let frac_nanos = fractional_nanos(frac_str, NANOS_PER_SEC).min(NANOS_PER_SEC) as u64;
+    Duration::from_secs(secs)
+        .saturating_add(Duration::from_nanos(frac_nanos))
+        .min(MAX_RESET_WAIT)
+}
+
+fn parse_http_date(s: &str, now_system: SystemTime) -> Option<Timestamp> {
+    static RFC2822: Rfc2822Parser = Rfc2822Parser::new();
+    if let Ok(ts) = RFC2822.parse_timestamp(s) {
+        return Some(ts);
+    }
+    parse_rfc850_date(s, now_system).or_else(|| {
+        let dt = jiff::civil::DateTime::strptime("%a %b %e %H:%M:%S %Y", s).ok()?;
+        jiff::tz::Offset::UTC.to_timestamp(dt).ok()
+    })
+}
+
+fn parse_rfc850_date(s: &str, now_system: SystemTime) -> Option<Timestamp> {
+    let (weekday, rest) = s.split_once(", ")?;
+    let (date_part, time_gmt) = rest.split_once(' ')?;
+    let (day_month, yy_str) = date_part.rsplit_once('-')?;
+    let year = resolve_rfc850_year(yy_str, now_system)?;
+    let expanded = format!("{weekday}, {day_month}-{year:04} {time_gmt}");
+    let dt = jiff::civil::DateTime::strptime("%A, %d-%b-%Y %H:%M:%S GMT", &expanded).ok()?;
+    jiff::tz::Offset::UTC.to_timestamp(dt).ok()
+}
+
+fn resolve_rfc850_year(yy_str: &str, now_system: SystemTime) -> Option<i32> {
+    if yy_str.len() != 2 || !is_ascii_digits(yy_str) {
+        return None;
+    }
+    let two_digit: i32 = yy_str.parse().ok()?;
+    let now_ts = Timestamp::try_from(now_system).ok()?;
+    let max_year = i32::from(jiff::tz::Offset::UTC.to_datetime(now_ts).year()) + 50;
+    Some(max_year - (max_year - two_digit).rem_euclid(100))
+}
+
+fn duration_until_timestamp(target: Timestamp, now_system: SystemTime) -> Option<Duration> {
+    let now = Timestamp::try_from(now_system).ok()?;
+    let delta = target.duration_since(now);
+    if delta.is_negative() {
+        return Some(Duration::ZERO);
+    }
+    Some(delta.unsigned_abs().min(MAX_RESET_WAIT))
+}
+
+fn parse_numeric_reset(s: &str, now_system: SystemTime) -> Duration {
+    let (int_str, frac_str) = s.split_once('.').unwrap_or((s, ""));
+    let Ok(int_val) = int_str.parse::<u128>() else {
+        return MAX_RESET_WAIT;
+    };
+    if int_val < EPOCH_SECS_THRESHOLD {
+        let nanos = int_val * NANOS_PER_SEC + fractional_nanos(frac_str, NANOS_PER_SEC);
+        return nanos_to_duration(nanos).min(MAX_RESET_WAIT);
+    }
+    let Some(&(_, unit_nanos)) = EPOCH_SCALES.iter().find(|&&(limit, _)| int_val < limit) else {
+        return MAX_RESET_WAIT;
+    };
+    let target_nanos = int_val * unit_nanos + fractional_nanos(frac_str, unit_nanos);
+    let now_epoch = now_system
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    nanos_to_duration(target_nanos)
+        .saturating_sub(now_epoch)
+        .min(MAX_RESET_WAIT)
+}
+
+/// Parse a compound or single-unit duration string such as `1m30s`, `2h5m10s`,
+/// `1h2m3.5s`, `500ms`, `250us`, `250µs`, `1d2h`, or plain seconds like `5`.
 fn parse_duration_string(s: &str) -> Option<Duration> {
-    let s = s.trim();
-    if let Some(ms_str) = s.strip_suffix("ms") {
-        let ms: f64 = ms_str.parse().ok()?;
-        return Some(Duration::from_secs_f64(ms / 1000.0));
+    let mut rest = s.trim();
+    if rest.is_empty() {
+        return None;
     }
-    if let Some(s_str) = s.strip_suffix('s') {
-        let secs: f64 = s_str.parse().ok()?;
-        return Some(Duration::from_secs_f64(secs));
+    if is_plain_decimal(rest) {
+        return decimal_to_duration(rest, NANOS_PER_SEC);
     }
-    if let Some(m_str) = s.strip_suffix('m') {
-        let mins: f64 = m_str.parse().ok()?;
-        return Some(Duration::from_secs_f64(mins * 60.0));
+    let mut total = Duration::ZERO;
+    let mut seen_units = 0u8;
+    for _ in 0..7 {
+        if rest.is_empty() {
+            return Some(total);
+        }
+        let (part, bit, next) = parse_duration_segment(rest)?;
+        if (seen_units & bit) != 0 {
+            return None;
+        }
+        seen_units |= bit;
+        total = total.checked_add(part)?;
+        rest = next;
     }
-    // Try parsing as plain seconds
-    let secs: f64 = s.parse().ok()?;
-    Some(Duration::from_secs_f64(secs))
+    rest.is_empty().then_some(total)
+}
+
+fn parse_duration_segment(rest: &str) -> Option<(Duration, u8, &str)> {
+    let num_end = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || *b == b'.')
+        .count();
+    let after_num = &rest[num_end..];
+    let unit_end = after_num
+        .find(|c: char| c.is_ascii_digit() || c == '.')
+        .unwrap_or(after_num.len());
+    let (bit, unit_nanos) = lookup_duration_unit(&after_num[..unit_end])?;
+    let part = decimal_to_duration(&rest[..num_end], unit_nanos)?;
+    Some((part, bit, &after_num[unit_end..]))
+}
+
+fn lookup_duration_unit(unit: &str) -> Option<(u8, u128)> {
+    DURATION_UNITS
+        .iter()
+        .find(|(name, _, _)| *name == unit)
+        .map(|&(_, bit, nanos)| (bit, nanos))
+}
+
+fn decimal_to_duration(num_str: &str, unit_nanos: u128) -> Option<Duration> {
+    if !is_plain_decimal(num_str) {
+        return None;
+    }
+    let (int_str, frac_str) = num_str.split_once('.').unwrap_or((num_str, ""));
+    let int_nanos = int_str.parse::<u128>().ok()?.checked_mul(unit_nanos)?;
+    let frac_nanos = fractional_nanos(frac_str, unit_nanos);
+    let total_nanos = int_nanos.checked_add(frac_nanos)?;
+    let secs = u64::try_from(total_nanos / NANOS_PER_SEC).ok()?;
+    let subsec_nanos = (total_nanos % NANOS_PER_SEC) as u32;
+    Some(Duration::new(secs, subsec_nanos))
+}
+
+fn fractional_nanos(frac_str: &str, unit_nanos: u128) -> u128 {
+    let mut frac_val = 0u128;
+    let mut scale = 1u128;
+    for byte in frac_str.bytes().take(15) {
+        frac_val = frac_val * 10 + u128::from(byte - b'0');
+        scale *= 10;
+    }
+    (frac_val * unit_nanos) / scale
+}
+
+fn is_plain_decimal(s: &str) -> bool {
+    match s.split_once('.') {
+        Some((int_part, frac_part)) => is_ascii_digits(int_part) && is_ascii_digits(frac_part),
+        None => is_ascii_digits(s),
+    }
+}
+
+fn is_ascii_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn nanos_to_duration(nanos: u128) -> Duration {
+    let secs = (nanos / NANOS_PER_SEC) as u64;
+    Duration::new(secs, (nanos % NANOS_PER_SEC) as u32)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_new_tracker_no_wait() {
-        let tracker = RateLimitTracker::new();
-        assert!(tracker.should_wait().is_none());
-    }
-
-    #[test]
-    fn test_remaining_zero_triggers_wait() {
-        let tracker = RateLimitTracker::new();
-        {
-            let mut state = tracker.state.lock().unwrap();
-            state.remaining = Some(0);
-            state.reset_at = Some(Instant::now() + Duration::from_secs(5));
-        }
-        let wait = tracker.should_wait();
-        assert!(wait.is_some());
-        assert!(wait.unwrap() <= Duration::from_secs(5));
-    }
-
-    #[test]
-    fn test_remaining_nonzero_no_wait() {
-        let tracker = RateLimitTracker::new();
-        {
-            let mut state = tracker.state.lock().unwrap();
-            state.remaining = Some(10);
-        }
-        assert!(tracker.should_wait().is_none());
-    }
-
-    #[test]
-    fn test_retry_after_triggers_wait() {
-        let tracker = RateLimitTracker::new();
-        {
-            let mut state = tracker.state.lock().unwrap();
-            state.retry_after = Some(Instant::now() + Duration::from_secs(3));
-        }
-        let wait = tracker.should_wait();
-        assert!(wait.is_some());
-        assert!(wait.unwrap() <= Duration::from_secs(3));
-    }
-
-    #[test]
-    fn test_expired_retry_after_no_wait() {
-        let tracker = RateLimitTracker::new();
-        {
-            let mut state = tracker.state.lock().unwrap();
-            // Set retry_after in the past
-            state.retry_after = Some(Instant::now() - Duration::from_secs(1));
-        }
-        assert!(tracker.should_wait().is_none());
-    }
-
-    #[test]
-    fn test_update_from_headers() {
-        let tracker = RateLimitTracker::new();
-        let mut headers = HeaderMap::new();
-        headers.insert("x-ratelimit-remaining", "5".parse().unwrap());
-        headers.insert("retry-after", "2".parse().unwrap());
-
-        tracker.update_from_headers(&headers);
-
-        assert_eq!(tracker.remaining(), Some(5));
-    }
-
-    #[test]
-    fn test_reset() {
-        let tracker = RateLimitTracker::new();
-        {
-            let mut state = tracker.state.lock().unwrap();
-            state.remaining = Some(0);
-        }
-        tracker.reset();
-        assert!(tracker.remaining().is_none());
-    }
-
-    #[test]
-    fn test_parse_duration_string() {
-        assert_eq!(parse_duration_string("1s"), Some(Duration::from_secs(1)));
-        assert_eq!(
-            parse_duration_string("200ms"),
-            Some(Duration::from_millis(200))
-        );
-        assert_eq!(
-            parse_duration_string("1.5s"),
-            Some(Duration::from_secs_f64(1.5))
-        );
-        assert_eq!(parse_duration_string("2m"), Some(Duration::from_secs(120)));
-        assert_eq!(parse_duration_string("5"), Some(Duration::from_secs(5)));
-    }
-
-    #[test]
-    fn test_parse_reset_value_relative() {
-        let val = parse_reset_value("10").unwrap();
-        assert!((val - 10.0).abs() < 0.01);
-        assert!(parse_reset_value("4000000000").unwrap() > 0.0);
-        assert_eq!(parse_reset_value("1500000000"), Some(0.0));
-
-        let tracker = RateLimitTracker::default();
-        let mut headers = HeaderMap::new();
-        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
-        headers.insert("x-ratelimit-reset", "2".parse().unwrap());
-        headers.insert("x-ratelimit-reset-requests", "5s".parse().unwrap());
-        tracker.update_from_headers(&headers);
-        assert!(tracker.should_wait().is_some());
-
-        headers.insert("x-ratelimit-reset-requests", "500ms".parse().unwrap());
-        tracker.update_from_headers(&headers);
-        assert!(tracker.should_wait().is_some());
-
-        let mut expired = HeaderMap::new();
-        expired.insert("x-ratelimit-remaining", "0".parse().unwrap());
-        expired.insert("x-ratelimit-reset", "0".parse().unwrap());
-        tracker.update_from_headers(&expired);
-        assert!(tracker.should_wait().is_none());
-    }
-}
+#[path = "rate_limit_parsing_tests.rs"]
+mod parsing_tests;
+#[cfg(test)]
+#[path = "rate_limit_tests.rs"]
+mod tests;
