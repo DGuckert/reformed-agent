@@ -41,6 +41,9 @@ const SQL_COMMIT_PUBLISHED: &str = "UPDATE cron_inbox SET status = 'published'
 const SQL_COMMIT_PUBLISHED_BY_ID: &str = "UPDATE cron_inbox SET status = 'published'
     WHERE id = ?1 AND profile_id = ?2 AND owner_key = ?3";
 
+const SQL_DELETE_PENDING_BY_ID: &str = "DELETE FROM cron_inbox
+    WHERE id = ?1 AND profile_id = ?2 AND owner_key = ?3 AND status = 'pending'";
+
 const SQL_OWNER_USAGE: &str = "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0)
     FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2";
 
@@ -190,6 +193,20 @@ impl CronInboxStore {
         let updated = tx.execute(SQL_COMMIT_PUBLISHED_BY_ID, args)?;
         tx.commit()?;
         Ok(updated > 0)
+    }
+
+    /// Discard a previously created `Pending` publication strictly by scoped
+    /// item ID. Returns `false` if no matching `Pending` row exists for `scope`.
+    pub(crate) fn delete_pending_by_id(
+        &mut self,
+        scope: &InboxOwnerScope,
+        item_id: &str,
+    ) -> Result<bool, InboxError> {
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
+        let args = params![item_id, scope.profile_id(), scope.owner_key()];
+        let deleted = tx.execute(SQL_DELETE_PENDING_BY_ID, args)?;
+        tx.commit()?;
+        Ok(deleted > 0)
     }
 
     /// Atomically record a completed (`Published`) delivery with deduplication

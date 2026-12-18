@@ -98,7 +98,9 @@ fn two_phase_publication_replays_after_ack_failure_without_duplication() {
     assert_eq!(replayed.len(), 1);
     assert_eq!(replayed[0].status, PublicationStatus::Published);
 
-    let deduped = publish_inbox_delivery(&cfg, Some(&owner), &inbox_deliver(), &req).unwrap();
+    let deduped = publish_inbox_delivery(&cfg, Some(&owner), &inbox_deliver(), &req)
+        .unwrap()
+        .expect("deduplicated published item");
     assert_eq!(deduped.id, replayed[0].id);
     let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
     let scope = InboxOwnerScope::from_validated_owner("default", &owner).unwrap();
@@ -375,3 +377,6 @@ async fn scheduler_handles_inbox_error_delivery_quota_failure_gracefully() {
     let scope = InboxOwnerScope::from_validated_owner("prof-q", &owner).unwrap();
     assert!(store.list_for_owner(&scope, 10).unwrap().is_empty());
 }
+
+#[path = "delivery_silent_tests.rs"]
+mod silent_tests;

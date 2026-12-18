@@ -3,12 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use crate::inbox::{
-    validate_segment, CronInboxStore, InboxDeliveryRequest, InboxError, InboxItem, InboxLimits,
-    InboxOwnerScope, PublicationStatus,
+    validate_segment, CronInboxStore, InboxDeliveryRequest, InboxError, InboxItem, InboxItemKind,
+    InboxLimits, InboxOwnerScope, PublicationStatus,
 };
 use crate::job::{DeliverConfig, DeliverTarget};
 use crate::owner::{validate_owner_for_delivery, CronJobOwner};
 use crate::scheduler::CronError;
+use crate::silent::has_silent_control_marker;
 
 const DEFAULT_INBOX_PROFILE_ID: &str = "default";
 
@@ -52,6 +53,19 @@ impl From<InboxError> for CronError {
     }
 }
 
+fn validate_request_identity(req: &InboxDeliveryRequest) -> Result<(), CronError> {
+    if req.job_id.trim().is_empty() || req.run_id.trim().is_empty() {
+        return Err(
+            InboxError::InvalidPayload("job_id and run_id must be non-empty".to_string()).into(),
+        );
+    }
+    Ok(())
+}
+
+fn should_suppress_inbox_item(kind: InboxItemKind, output: &str) -> bool {
+    kind == InboxItemKind::Result && (output.trim().is_empty() || has_silent_control_marker(output))
+}
+
 fn commit_acknowledged_item(
     store: &mut CronInboxStore,
     scope: &InboxOwnerScope,
@@ -68,18 +82,20 @@ fn commit_acknowledged_item(
 }
 
 /// Persist an Inbox delivery via two-phase publication:
-/// 1. Fire-validate `owner` and `deliver` (fail closed on ownerless jobs or overrides).
-/// 2. Atomically insert a `Pending` row via [`CronInboxStore::begin_pending_publication`].
-/// 3. Return immediately if the deduplicated row is already `Published`.
-/// 4. Invoke `ack` (if `ack` fails, the row remains durably `Pending` for replay).
-/// 5. Transition the exact row ID to `Published` via [`CronInboxStore::commit_published_by_id`].
+/// 1. Fire-validate `owner`, `deliver`, scope, and request identifiers (fail closed).
+/// 2. Suppress silent or empty `InboxItemKind::Result` payloads cleanly (`Ok(None)`),
+///    never suppressing `InboxItemKind::Error` payloads.
+/// 3. Atomically insert a `Pending` row via [`CronInboxStore::begin_pending_publication`].
+/// 4. Return immediately if the deduplicated row is already `Published`.
+/// 5. Invoke `ack` (if `ack` fails, the row remains durably `Pending` for replay).
+/// 6. Transition the exact row ID to `Published` via [`CronInboxStore::commit_published_by_id`].
 pub fn publish_inbox_delivery_with_ack<F>(
     config: &InboxDeliveryConfig,
     owner: Option<&CronJobOwner>,
     deliver: &DeliverConfig,
     req: &InboxDeliveryRequest,
     ack: F,
-) -> Result<InboxItem, CronError>
+) -> Result<Option<InboxItem>, CronError>
 where
     F: FnOnce(&InboxItem) -> Result<(), CronError>,
 {
@@ -90,28 +106,57 @@ where
     }
     let validated = validate_owner_for_delivery(owner, deliver)?;
     let scope = InboxOwnerScope::from_validated_owner(&config.profile_id, validated)?;
+    validate_request_identity(req)?;
+    if should_suppress_inbox_item(req.kind, &req.output) {
+        tracing::debug!("Suppressing silent cron Inbox delivery");
+        return Ok(None);
+    }
     let mut store = CronInboxStore::open(&config.db_path, config.limits)?;
     let mut item = store.begin_pending_publication(&scope, req)?;
     if item.status == PublicationStatus::Published {
-        return Ok(item);
+        return Ok(Some(item));
     }
     ack(&item)?;
     commit_acknowledged_item(&mut store, &scope, &mut item)?;
-    Ok(item)
+    Ok(Some(item))
 }
 
 /// Persist and commit an Inbox delivery with immediate acknowledgement.
+/// Returns `Ok(None)` when a silent or empty `InboxItemKind::Result` is suppressed.
 pub fn publish_inbox_delivery(
     config: &InboxDeliveryConfig,
     owner: Option<&CronJobOwner>,
     deliver: &DeliverConfig,
     req: &InboxDeliveryRequest,
-) -> Result<InboxItem, CronError> {
+) -> Result<Option<InboxItem>, CronError> {
     publish_inbox_delivery_with_ack(config, owner, deliver, req, |_| Ok(()))
 }
 
+fn replay_scope_pending<F>(
+    store: &mut CronInboxStore,
+    scope: &InboxOwnerScope,
+    ack: &mut F,
+    committed: &mut Vec<InboxItem>,
+) -> Result<(), CronError>
+where
+    F: FnMut(&InboxItem) -> Result<(), CronError>,
+{
+    for mut item in store.pending_publications_for_owner(scope)? {
+        if should_suppress_inbox_item(item.kind, &item.output) {
+            tracing::debug!("Discarding silent pending cron Inbox publication");
+            store.delete_pending_by_id(scope, &item.id)?;
+            continue;
+        }
+        ack(&item)?;
+        commit_acknowledged_item(store, scope, &mut item)?;
+        committed.push(item);
+    }
+    Ok(())
+}
+
 /// Replay unacknowledged (`Pending`) Inbox publications strictly for `owner`
-/// without rerunning any cron job, committing each item after `ack` succeeds.
+/// without rerunning any cron job, discarding silent `Result` rows and
+/// committing each audible item after `ack` succeeds.
 pub fn replay_pending_inbox_publications<F>(
     config: &InboxDeliveryConfig,
     owner: Option<&CronJobOwner>,
@@ -127,13 +172,8 @@ where
     let validated = validate_owner_for_delivery(owner, &inbox_deliver)?;
     let scope = InboxOwnerScope::from_validated_owner(&config.profile_id, validated)?;
     let mut store = CronInboxStore::open(&config.db_path, config.limits)?;
-    let pending = store.pending_publications_for_owner(&scope)?;
-    let mut committed = Vec::with_capacity(pending.len());
-    for mut item in pending {
-        ack(&item)?;
-        commit_acknowledged_item(&mut store, &scope, &mut item)?;
-        committed.push(item);
-    }
+    let mut committed = Vec::new();
+    replay_scope_pending(&mut store, &scope, &mut ack, &mut committed)?;
     Ok(committed)
 }
 
@@ -148,18 +188,14 @@ where
     F: FnMut(&InboxItem) -> Result<(), CronError>,
 {
     let scope = InboxOwnerScope::from_stored_scope(profile_id, owner_key)?;
-    for mut item in store.pending_publications_for_owner(&scope)? {
-        ack(&item)?;
-        commit_acknowledged_item(store, &scope, &mut item)?;
-        committed.push(item);
-    }
-    Ok(())
+    replay_scope_pending(store, &scope, ack, committed)
 }
 
 /// Replay all unacknowledged (`Pending`) Inbox publications strictly within
-/// `config.profile_id` without rerunning any cron job, isolating each stored
-/// owner scope so a corrupt row or failed acknowledgement never strands other
-/// owners' valid pending rows, and returning any error after processing all owners.
+/// `config.profile_id` without rerunning any cron job, discarding silent `Result`
+/// rows and isolating each stored owner scope so a corrupt row or failed
+/// acknowledgement never strands other owners' valid pending rows, returning any
+/// error after processing all owners.
 pub fn replay_pending_inbox_publications_for_profile<F>(
     config: &InboxDeliveryConfig,
     mut ack: F,

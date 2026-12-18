@@ -136,6 +136,7 @@ fn retrying_published_key_returns_existing_item_without_reinvoking_ack() {
             Ok(())
         })
         .unwrap()
+        .expect("audible inbox delivery should publish")
     };
     let first = publish_once();
     let second = publish_once();
