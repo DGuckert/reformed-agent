@@ -107,6 +107,7 @@ const BLOCKED_SSRF_URLS: &[&str] = &[
 
 #[test]
 fn ssrf_host_and_ip_rules_block_variants_on_image_and_provider_urls() {
+    let _gateway_lock = hermes_config::managed_gateway::test_lock::lock();
     let _lock = crate::test_env::lock_env();
     let _guard = tests::EnvGuard::clear(SECURITY_ENV_KEYS);
     for &url in BLOCKED_SSRF_URLS {
@@ -128,6 +129,7 @@ fn ssrf_host_and_ip_rules_block_variants_on_image_and_provider_urls() {
 
 #[test]
 fn vision_endpoint_from_env_rejects_ssrf_provider_base_url() {
+    let _gateway_lock = hermes_config::managed_gateway::test_lock::lock();
     let _lock = crate::test_env::lock_env();
     let _guard = tests::EnvGuard::clear(SECURITY_ENV_KEYS);
     std::env::set_var("AUXILIARY_VISION_API_KEY", "fixture-key");
@@ -166,6 +168,7 @@ async fn vision_client_never_follows_redirects_or_leaks_bearer_by_default() {
         .await;
 
     let backend = {
+        let _gateway_lock = hermes_config::managed_gateway::test_lock::lock();
         let _lock = crate::test_env::lock_env();
         let _guard = tests::EnvGuard::clear(SECURITY_ENV_KEYS);
         OpenAiVisionBackend::new("bearer-secret-token".into(), origin.uri(), "m".into())
@@ -218,6 +221,7 @@ async fn loopback_bypasses_proxy_while_remote_preserves_proxy() {
 
     let (proxy_addr, proxy_task) = spawn_mock_proxy_server().await;
     let (loopback_backend, remote_backend) = {
+        let _gateway_lock = hermes_config::managed_gateway::test_lock::lock();
         let _lock = crate::test_env::lock_env();
         let _guard = tests::EnvGuard::clear(SECURITY_ENV_KEYS);
         std::env::set_var("HTTP_PROXY", format!("http://{proxy_addr}"));

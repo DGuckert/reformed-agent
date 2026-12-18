@@ -121,9 +121,10 @@ fn has_windows_reserved_device(raw: &str) -> bool {
         matches!(
             up.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || (up.len() == 4
-            && matches!(&up[..3], "COM" | "LPT")
-            && matches!(up.as_bytes()[3], b'1'..=b'9'))
+        ) || matches!(
+            up.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        )
     })
 }
 

@@ -1,6 +1,6 @@
 //! Real vision backend: call OpenAI-compatible multimodal API.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -76,8 +76,11 @@ fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
             .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
         {
             let port = parsed.port_or_known_default().unwrap_or(11434);
-            let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-            builder = builder.resolve("localhost", addr);
+            let addrs = [
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            ];
+            builder = builder.resolve_to_addrs("localhost", &addrs);
         }
     }
     builder.build().map_err(client_setup_err)
@@ -406,3 +409,7 @@ mod security_tests;
 #[cfg(test)]
 #[path = "vision_local_security_tests.rs"]
 mod local_security_tests;
+
+#[cfg(test)]
+#[path = "vision_mutants_tests.rs"]
+mod mutants_tests;

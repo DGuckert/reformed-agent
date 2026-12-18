@@ -63,7 +63,9 @@ fn local_path_syntax_blocks_windows_ads_devices_and_ambiguous_names() {
         "NUL.png",
         r"C:\tmp\AUX.jpg",
         "COM1",
+        "com1.png",
         "LPT9",
+        "lpt9.jpg",
     ] {
         assert!(
             validate_local_image_path_syntax(win_only, true).is_err(),
@@ -72,6 +74,10 @@ fn local_path_syntax_blocks_windows_ads_devices_and_ambiguous_names() {
     }
     assert!(validate_local_image_path_syntax(r"C:\dir\.\pic.png", true).is_ok());
     assert!(validate_local_image_path_syntax(r"C:\dir\pic.png", true).is_ok());
+    assert!(validate_local_image_path_syntax(r"C:\dir\a€.png", true).is_ok());
+    assert!(validate_local_image_path_syntax("a€.png", true).is_ok());
+    assert!(validate_local_image_path_syntax(r"C:\dir\COM0.png", true).is_ok());
+    assert!(validate_local_image_path_syntax(r"C:\dir\COM10.png", true).is_ok());
     assert!(validate_local_image_path_syntax("/tmp/shot_10:30.png", false).is_ok());
     assert!(validate_local_image_path_syntax("/tmp/CON.png", false).is_ok());
 }
@@ -123,6 +129,7 @@ fn local_image_guard_blocks_credentials_and_devices() {
     std::fs::write(&vault_png, PNG_BYTES).unwrap();
     std::fs::write(&netrc, PNG_BYTES).unwrap();
 
+    let _gateway_lock = hermes_config::managed_gateway::test_lock::lock();
     let _lock = crate::test_env::lock_env();
     let _guard = tests::EnvGuard::clear(&["HOME", "USERPROFILE", "HERMES_HOME"]);
     std::env::set_var("HOME", &home);
@@ -211,7 +218,7 @@ fn bounded_reader_and_missing_ancestor_helpers_fail_cleanly() {
     );
 }
 
-fn create_dir_link(target: &Path, link: &Path) {
+pub(super) fn create_dir_link(target: &Path, link: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
@@ -240,6 +247,7 @@ fn local_image_guard_blocks_symlink_or_junction_to_protected_dir() {
     let link = work.join("alias");
     create_dir_link(&ssh, &link);
 
+    let _gateway_lock = hermes_config::managed_gateway::test_lock::lock();
     let _lock = crate::test_env::lock_env();
     let _guard = tests::EnvGuard::clear(&["HOME", "HERMES_HOME"]);
     std::env::set_var("HOME", &home);
