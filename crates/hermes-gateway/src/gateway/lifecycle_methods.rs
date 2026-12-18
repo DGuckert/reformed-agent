@@ -1,3 +1,5 @@
+use super::*;
+
 impl Gateway {
     /// Create a new `Gateway` with the given session manager and config.
     pub fn new(
@@ -122,7 +124,7 @@ impl Gateway {
         self.effective_session_model(&key).await
     }
 
-    fn reaction_lifecycle_plan(
+    pub(super) fn reaction_lifecycle_plan(
         incoming: &IncomingMessage,
         access_policy: Option<&PlatformAccessPolicy>,
     ) -> Option<ReactionLifecyclePlan> {
@@ -226,7 +228,10 @@ impl Gateway {
             .collect();
     }
 
-    async fn platform_access_policy(&self, platform: &str) -> Option<PlatformAccessPolicy> {
+    pub(super) async fn platform_access_policy(
+        &self,
+        platform: &str,
+    ) -> Option<PlatformAccessPolicy> {
         let key = platform.trim().to_ascii_lowercase();
         self.platform_access_policies
             .read()
@@ -258,7 +263,7 @@ impl Gateway {
         })
     }
 
-    async fn notify_finalized_session(
+    pub(super) async fn notify_finalized_session(
         registry: &HookRegistry,
         session_key: &str,
         session: Arc<Session>,
@@ -271,14 +276,19 @@ impl Gateway {
         registry.emit_finalized_session(&event, session).await;
     }
 
-    async fn emit_session_finalize(&self, session_key: &str, session: Arc<Session>, reason: &str) {
+    pub(super) async fn emit_session_finalize(
+        &self,
+        session_key: &str,
+        session: Arc<Session>,
+        reason: &str,
+    ) {
         let registry = self.hook_registry.read().await.clone();
         if let Some(registry) = registry {
             Self::notify_finalized_session(&registry, session_key, session, reason).await;
         }
     }
 
-    async fn run_admission_lifecycle(
+    pub(super) async fn run_admission_lifecycle(
         registry: &HookRegistry,
         incoming: &IncomingMessage,
         session_key: &str,
@@ -312,7 +322,7 @@ impl Gateway {
             .await;
     }
 
-    async fn run_reset_lifecycle(
+    pub(super) async fn run_reset_lifecycle(
         registry: &HookRegistry,
         incoming: &IncomingMessage,
         session_key: &str,
@@ -378,7 +388,7 @@ impl Gateway {
         count
     }
 
-    fn busy_input_mode(&self) -> BusyInputMode {
+    pub(super) fn busy_input_mode(&self) -> BusyInputMode {
         match self.config.display.normalized_busy_input_mode() {
             "queue" => BusyInputMode::Queue,
             "steer" => BusyInputMode::Steer,
@@ -386,11 +396,14 @@ impl Gateway {
         }
     }
 
-    fn incoming_to_busy_event(incoming: &IncomingMessage, text: impl Into<String>) -> MessageEvent {
+    pub(super) fn incoming_to_busy_event(
+        incoming: &IncomingMessage,
+        text: impl Into<String>,
+    ) -> MessageEvent {
         Self::incoming_to_busy_event_with_sender(incoming, text, IncomingSender::human())
     }
 
-    fn incoming_to_busy_event_with_sender(
+    pub(super) fn incoming_to_busy_event_with_sender(
         incoming: &IncomingMessage,
         text: impl Into<String>,
         sender: IncomingSender,
@@ -420,7 +433,9 @@ impl Gateway {
         event
     }
 
-    fn busy_event_to_incoming_with_sender(event: MessageEvent) -> (IncomingMessage, IncomingSender) {
+    pub(super) fn busy_event_to_incoming_with_sender(
+        event: MessageEvent,
+    ) -> (IncomingMessage, IncomingSender) {
         let is_bot = event
             .metadata
             .get("sender_is_bot")
