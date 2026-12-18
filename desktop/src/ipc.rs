@@ -90,6 +90,7 @@ mod tests {
     use serde::de::DeserializeOwned;
     use serde_json::Value;
     use serde_json::json;
+    use tauri::Url;
     use tauri::WebviewWindowBuilder;
     use tauri::ipc::CallbackFn;
     use tauri::ipc::InvokeBody;
@@ -122,23 +123,31 @@ mod tests {
             .expect("mock main webview should build")
     }
 
-    fn invoke_raw(
+    fn invoke_with_url(
         webview: &tauri::WebviewWindow<MockRuntime>,
         cmd: &str,
         body: Value,
+        url: Url,
     ) -> Result<InvokeResponseBody, Value> {
         let request = InvokeRequest {
             cmd: cmd.to_owned(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
-            url: "http://tauri.localhost"
-                .parse()
-                .expect("tauri localhost url must parse"),
+            url,
             body: InvokeBody::Json(body),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.to_owned(),
         };
         get_ipc_response(webview, request)
+    }
+
+    fn invoke_raw(
+        webview: &tauri::WebviewWindow<MockRuntime>,
+        cmd: &str,
+        body: Value,
+    ) -> Result<InvokeResponseBody, Value> {
+        let url = webview.url().expect("mock webview should expose its url");
+        invoke_with_url(webview, cmd, body, url)
     }
 
     fn invoke_ok<T: DeserializeOwned>(
@@ -225,5 +234,19 @@ mod tests {
         let ack_second: FirstFrameAck = invoke_ok(&smoke, "first_frame_ready", json!({}));
         assert!(ack_second.acknowledged);
         assert!(!ack_second.will_exit);
+    }
+
+    #[test]
+    fn mock_builder_rejects_ipc_from_remote_origin() {
+        let webview = build_mock_webview(AppState::new(false, false, None));
+        let remote_url = "https://example.com"
+            .parse()
+            .expect("remote test url should parse");
+        let err = invoke_with_url(&webview, "app_info", json!({}), remote_url)
+            .expect_err("remote origin must be rejected by Tauri ACL");
+        assert!(
+            err.to_string().contains("not allowed"),
+            "expected ACL rejection for remote origin, got: {err}"
+        );
     }
 }

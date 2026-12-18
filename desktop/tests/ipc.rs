@@ -1,10 +1,12 @@
 //! Headless Tauri v2 IPC integration tests using `tauri::test::mock_builder()`.
 
 use serde_json::json;
+use tauri::WebviewWindow;
 use tauri::WebviewWindowBuilder;
 use tauri::ipc::CallbackFn;
 use tauri::ipc::InvokeBody;
 use tauri::test::INVOKE_KEY;
+use tauri::test::MockRuntime;
 use tauri::test::get_ipc_response;
 use tauri::test::mock_builder;
 use tauri::test::mock_context;
@@ -17,14 +19,16 @@ use reformed_desktop_tauri::markdown::RenderedMarkdown;
 use reformed_desktop_tauri::state::AppInfo;
 use reformed_desktop_tauri::state::AppState;
 
-fn make_request(cmd: &str, body: serde_json::Value) -> InvokeRequest {
+fn make_request(
+    webview: &WebviewWindow<MockRuntime>,
+    cmd: &str,
+    body: serde_json::Value,
+) -> InvokeRequest {
     InvokeRequest {
         cmd: cmd.to_owned(),
         callback: CallbackFn(0),
         error: CallbackFn(1),
-        url: "http://tauri.localhost"
-            .parse()
-            .expect("tauri localhost url must parse"),
+        url: webview.url().expect("mock webview should expose its url"),
         body: InvokeBody::Json(body),
         headers: Default::default(),
         invoke_key: INVOKE_KEY.to_owned(),
@@ -40,7 +44,7 @@ fn ipc_round_trip_enforces_markdown_sanitisation_and_loopback_pinning() {
         .build()
         .expect("mock webview should build");
 
-    let info: AppInfo = get_ipc_response(&webview, make_request("app_info", json!({})))
+    let info: AppInfo = get_ipc_response(&webview, make_request(&webview, "app_info", json!({})))
         .expect("app_info must succeed")
         .deserialize()
         .expect("valid AppInfo");
@@ -50,6 +54,7 @@ fn ipc_round_trip_enforces_markdown_sanitisation_and_loopback_pinning() {
     let rendered: RenderedMarkdown = get_ipc_response(
         &webview,
         make_request(
+            &webview,
             "render_markdown",
             json!({ "input": "[bad](vbscript:msgbox(1)) [ok](https://example.test)" }),
         ),
@@ -63,6 +68,7 @@ fn ipc_round_trip_enforces_markdown_sanitisation_and_loopback_pinning() {
     let validated: ValidatedGatewayUrl = get_ipc_response(
         &webview,
         make_request(
+            &webview,
             "validate_gateway_url",
             json!({ "url": "ws://localhost:9120/ws" }),
         ),
