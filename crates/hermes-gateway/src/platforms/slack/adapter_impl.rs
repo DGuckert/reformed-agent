@@ -4,6 +4,12 @@
 
 use super::*;
 
+#[cfg(test)]
+mod edge_tests;
+#[cfg(test)]
+mod title_hooks_tests;
+pub(super) mod views_and_meta;
+
 /// Slack Bot API platform adapter.
 pub struct SlackAdapter {
     pub(super) base: BasePlatformAdapter,
@@ -13,8 +19,8 @@ pub struct SlackAdapter {
     pub(super) file_upload_origin: reqwest::Url,
     pub(super) file_upload_client: Client,
     pub(super) stop_signal: Arc<Notify>,
-    group_dm_scope_warned: Mutex<BTreeSet<String>>,
-    user_token_warned: Mutex<BTreeSet<String>>,
+    pub(super) group_dm_scope_warned: Mutex<BTreeSet<String>>,
+    pub(super) user_token_warned: Mutex<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -166,24 +172,12 @@ impl SlackAdapter {
     // Web API: File uploads
     // -----------------------------------------------------------------------
 
-    /// Upload a file to a Slack channel using the external upload flow.
-    pub async fn upload_file(
+    async fn request_external_upload(
         &self,
-        channel: &str,
-        file_path: &str,
-        title: Option<&str>,
-        thread_ts: Option<&str>,
-    ) -> Result<(), GatewayError> {
-        let file_bytes = tokio::fs::read(file_path).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to read file {}: {}", file_path, e))
-        })?;
-
-        let file_name = std::path::Path::new(file_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file");
-
-        let length = file_bytes.len().to_string();
+        file_name: &str,
+        byte_len: usize,
+    ) -> Result<(String, reqwest::Url), GatewayError> {
+        let length = byte_len.to_string();
         let resp = self
             .client
             .post(format!("{}/files.getUploadURLExternal", self.api_base))
@@ -205,12 +199,17 @@ impl SlackAdapter {
                 result.error.unwrap_or_else(|| "unknown".into())
             )));
         }
-        let (Some(file_id), Some(upload_url)) = (result.file_id, result.upload_url) else {
+        let (Some(file_id), Some(raw_url)) = (result.file_id, result.upload_url) else {
             return Err(GatewayError::SendFailed(
                 "Slack upload response is missing the file ID or URL".into(),
             ));
         };
-        let upload_url = reqwest::Url::parse(&upload_url)
+        let upload_url = self.validate_file_upload_url(&raw_url)?;
+        Ok((file_id, upload_url))
+    }
+
+    fn validate_file_upload_url(&self, raw_url: &str) -> Result<reqwest::Url, GatewayError> {
+        reqwest::Url::parse(raw_url)
             .ok()
             .filter(|url| {
                 url.origin() == self.file_upload_origin.origin()
@@ -219,7 +218,14 @@ impl SlackAdapter {
             })
             .ok_or_else(|| {
                 GatewayError::SendFailed("Slack returned an invalid file upload URL".into())
-            })?;
+            })
+    }
+
+    async fn upload_bytes_to_external_url(
+        &self,
+        upload_url: reqwest::Url,
+        file_bytes: Vec<u8>,
+    ) -> Result<(), GatewayError> {
         let status = self
             .file_upload_client
             .post(upload_url)
@@ -236,9 +242,35 @@ impl SlackAdapter {
                 "Slack file upload failed: HTTP {status}"
             )));
         }
+        Ok(())
+    }
+
+    /// Upload a file to a Slack channel using the external upload flow.
+    pub async fn upload_file(
+        &self,
+        channel: &str,
+        file_path: &str,
+        title: Option<&str>,
+        thread_ts: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        let validated_title = title
+            .map(views_and_meta::validate_slack_title)
+            .transpose()?;
+        let file_bytes = tokio::fs::read(file_path).await.map_err(|e| {
+            GatewayError::SendFailed(format!("Failed to read file {}: {}", file_path, e))
+        })?;
+        let file_name = std::path::Path::new(file_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file");
+        let (file_id, upload_url) = self
+            .request_external_upload(file_name, file_bytes.len())
+            .await?;
+        self.upload_bytes_to_external_url(upload_url, file_bytes)
+            .await?;
 
         let mut file = serde_json::json!({ "id": file_id });
-        if let Some(title) = title {
+        if let Some(title) = validated_title {
             file["title"] = serde_json::json!(title);
         }
         let mut body = serde_json::json!({ "files": [file], "channel_id": channel });
@@ -437,274 +469,11 @@ impl SlackAdapter {
     }
 
     fn parse_event_unfiltered(envelope: &SocketModeEnvelope) -> Option<IncomingSlackMessage> {
-        let payload = envelope.payload.as_ref()?;
-        let event = payload.get("event")?;
-
-        let event_type = event.get("type")?.as_str()?;
-        if event_type != "message" {
+        let event = envelope.payload.as_ref()?.get("event")?;
+        if event.get("type")?.as_str()? != "message" || event.get("bot_id").is_some() {
             return None;
         }
-
-        // Skip bot messages
-        if event.get("bot_id").is_some() {
-            return None;
-        }
-
-        let channel = event.get("channel")?.as_str()?.to_string();
-        let text = event
-            .get("text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let user_id = event.get("user").and_then(|v| v.as_str()).map(String::from);
-        let ts = event.get("ts")?.as_str()?.to_string();
-        let thread_ts = event
-            .get("thread_ts")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let media_files = parse_slack_media_files(event);
-
-        Some(IncomingSlackMessage {
-            channel,
-            user_id,
-            text,
-            ts,
-            thread_ts,
-            is_bot: false,
-            media_files,
-        })
-    }
-
-    // -----------------------------------------------------------------------
-    // Web API: App Home tab
-    // -----------------------------------------------------------------------
-
-    /// Publish a Home tab view for a specific user using `views.publish`.
-    pub async fn publish_home_tab(
-        &self,
-        user_id: &str,
-        view: &HomeView,
-    ) -> Result<(), GatewayError> {
-        let body = serde_json::json!({
-            "user_id": user_id,
-            "view": view.to_json(),
-        });
-        self.slack_post("views.publish", &body).await?;
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Web API: Modals
-    // -----------------------------------------------------------------------
-
-    /// Open a modal view using `views.open`. Requires a `trigger_id` obtained
-    /// from an interactive event or slash command.
-    pub async fn open_modal(&self, trigger_id: &str, view: &ModalView) -> Result<(), GatewayError> {
-        let body = serde_json::json!({
-            "trigger_id": trigger_id,
-            "view": view.to_json(),
-        });
-        self.slack_post("views.open", &body).await?;
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Web API: Users
-    // -----------------------------------------------------------------------
-
-    /// Fetch user profile information using `users.info`.
-    pub async fn get_user_info(&self, user_id: &str) -> Result<SlackUser, GatewayError> {
-        let resp = self
-            .client
-            .get(format!("{}/users.info", self.api_base))
-            .query(&[("user", user_id)])
-            .header("Authorization", format!("Bearer {}", self.config.token))
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Slack users.info failed: {}", e)))?;
-
-        let result: UserInfoResponse = resp.json().await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to parse users.info response: {}", e))
-        })?;
-
-        if !result.ok {
-            return Err(GatewayError::SendFailed(format!(
-                "Slack users.info error: {}",
-                result.error.unwrap_or_else(|| "unknown".into())
-            )));
-        }
-
-        result.user.ok_or_else(|| {
-            GatewayError::SendFailed("users.info returned ok but no user object".into())
-        })
-    }
-
-    // -----------------------------------------------------------------------
-    // Web API: Reactions
-    // -----------------------------------------------------------------------
-
-    /// Add an emoji reaction to a message using `reactions.add`.
-    pub async fn add_reaction(
-        &self,
-        channel: &str,
-        timestamp: &str,
-        name: &str,
-    ) -> Result<(), GatewayError> {
-        let body = serde_json::json!({
-            "channel": channel,
-            "timestamp": timestamp,
-            "name": name,
-        });
-        self.slack_post("reactions.add", &body).await?;
-        Ok(())
-    }
-
-    /// Remove the bot's own reaction from a message.
-    pub async fn remove_reaction(
-        &self,
-        channel: &str,
-        timestamp: &str,
-        name: &str,
-    ) -> Result<(), GatewayError> {
-        let body = serde_json::json!({
-            "channel": channel,
-            "timestamp": timestamp,
-            "name": name,
-        });
-        self.slack_post("reactions.remove", &body).await?;
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Web API: Conversations
-    // -----------------------------------------------------------------------
-
-    /// Set the topic for a channel using `conversations.setTopic`.
-    pub async fn set_topic(&self, channel: &str, topic: &str) -> Result<(), GatewayError> {
-        let body = serde_json::json!({
-            "channel": channel,
-            "topic": topic,
-        });
-        self.slack_post("conversations.setTopic", &body).await?;
-        Ok(())
-    }
-
-    /// List channels visible to the bot user for channel-directory discovery.
-    pub async fn list_user_conversations(&self) -> Result<Vec<ChannelEntry>, GatewayError> {
-        self.list_user_conversations_from_base(&self.api_base).await
-    }
-
-    pub(super) async fn list_user_conversations_from_base(
-        &self,
-        base_url: &str,
-    ) -> Result<Vec<ChannelEntry>, GatewayError> {
-        let endpoint = format!("{}/users.conversations", base_url.trim_end_matches('/'));
-        let mut cursor: Option<String> = None;
-        let mut entries = Vec::new();
-
-        loop {
-            let mut query = vec![
-                ("types", "public_channel,private_channel".to_string()),
-                ("limit", "200".to_string()),
-            ];
-            if let Some(cursor) = cursor.as_deref().filter(|cursor| !cursor.is_empty()) {
-                query.push(("cursor", cursor.to_string()));
-            }
-
-            let resp = self
-                .client
-                .get(&endpoint)
-                .header("Authorization", format!("Bearer {}", self.config.token))
-                .query(&query)
-                .send()
-                .await
-                .map_err(|e| {
-                    GatewayError::ConnectionFailed(format!(
-                        "Slack users.conversations failed: {}",
-                        e
-                    ))
-                })?;
-
-            let page: SlackConversationsResponse = resp.json().await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Failed to parse Slack users.conversations response: {}",
-                    e
-                ))
-            })?;
-
-            if !page.ok {
-                return Err(GatewayError::ConnectionFailed(format!(
-                    "Slack users.conversations error: {}",
-                    page.error.unwrap_or_else(|| "unknown".into())
-                )));
-            }
-
-            for channel in page.channels {
-                let Some(id) = channel.id.filter(|id| !id.is_empty()) else {
-                    continue;
-                };
-                let Some(name) = channel.name.filter(|name| !name.is_empty()) else {
-                    continue;
-                };
-                let kind = if channel.is_private {
-                    "private"
-                } else {
-                    "channel"
-                };
-                entries.push(ChannelEntry::new("slack", id, name).with_kind(kind));
-            }
-
-            cursor = page
-                .response_metadata
-                .next_cursor
-                .filter(|cursor| !cursor.is_empty());
-            if cursor.is_none() {
-                break;
-            }
-        }
-
-        Ok(entries)
-    }
-
-    // -----------------------------------------------------------------------
-    // Web API: Permalinks
-    // -----------------------------------------------------------------------
-
-    /// Get a permalink URL for a specific message using `chat.getPermalink`.
-    pub async fn get_permalink(
-        &self,
-        channel: &str,
-        message_ts: &str,
-    ) -> Result<String, GatewayError> {
-        let url = format!(
-            "{}/chat.getPermalink?channel={}&message_ts={}",
-            self.api_base, channel, message_ts
-        );
-
-        let resp = self
-            .client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", self.config.token))
-            .send()
-            .await
-            .map_err(|e| {
-                GatewayError::SendFailed(format!("Slack chat.getPermalink failed: {}", e))
-            })?;
-
-        let result: PermalinkResponse = resp.json().await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to parse getPermalink response: {}", e))
-        })?;
-
-        if !result.ok {
-            return Err(GatewayError::SendFailed(format!(
-                "Slack chat.getPermalink error: {}",
-                result.error.unwrap_or_else(|| "unknown".into())
-            )));
-        }
-
-        result.permalink.ok_or_else(|| {
-            GatewayError::SendFailed("getPermalink returned ok but no permalink".into())
-        })
+        parse_slack_message_event(event)
     }
 
     // -----------------------------------------------------------------------
@@ -712,7 +481,7 @@ impl SlackAdapter {
     // -----------------------------------------------------------------------
 
     /// POST to a Slack Web API method with JSON body.
-    async fn slack_post(
+    pub(super) async fn slack_post(
         &self,
         method: &str,
         body: &serde_json::Value,
@@ -745,163 +514,28 @@ impl SlackAdapter {
     }
 }
 
-#[cfg(test)]
-mod slack_plat_b_tests {
-    use super::*;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+fn parse_slack_message_event(event: &serde_json::Value) -> Option<IncomingSlackMessage> {
+    let channel = event.get("channel")?.as_str()?.to_string();
+    let ts = event.get("ts")?.as_str()?.to_string();
+    let text = event
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let user_id = event.get("user").and_then(|v| v.as_str()).map(String::from);
+    let thread_ts = event
+        .get("thread_ts")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let media_files = parse_slack_media_files(event);
 
-    fn test_adapter(api_base: String) -> SlackAdapter {
-        let config: SlackConfig =
-            serde_json::from_str(r#"{"token":"xoxb-test","app_token":"xapp-test"}"#).unwrap();
-        let mut adapter = SlackAdapter::new(config).unwrap();
-        adapter.api_base = api_base;
-        adapter.client = Client::builder().no_proxy().build().unwrap();
-        adapter
-    }
-
-    fn closed_local_base() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        format!("http://127.0.0.1:{port}")
-    }
-
-    #[test]
-    fn slack_config_socket_and_helper_edge_cases() {
-        let cfg: SlackConfig = serde_json::from_str(r#"{"token":"xoxb-test"}"#).unwrap();
-        assert!(cfg.reactions);
-
-        assert!(SlackMediaFile::from_value(&serde_json::json!({})).is_none());
-
-        let mut session = SocketModeSession::new();
-        for env_type in ["interactive", "slash_commands"] {
-            let env = SocketModeEnvelope {
-                envelope_type: env_type.into(),
-                envelope_id: Some("e1".into()),
-                payload: None,
-            };
-            assert_eq!(session.handle_envelope(&env), SocketModeAction::Ack);
-        }
-
-        assert!(parse_slack_mention_pattern_values("   ").is_empty());
-        assert_eq!(
-            parse_slack_mention_pattern_values("[123, true]"),
-            vec!["123"]
-        );
-        assert_eq!(
-            parse_slack_mention_pattern_values(r#"{"a":1}"#),
-            vec![r#"{"a":1}"#]
-        );
-        assert!(compile_slack_mention_patterns(&["[unclosed".into()]).is_empty());
-        assert!(!slack_message_matches_mention_patterns(
-            "   ",
-            &["bot".into()]
-        ));
-        assert_eq!(split_message("日本", 2), vec!["日", "本"]);
-    }
-
-    #[test]
-    fn slack_reactions_enabled_and_poisoned_warning_locks() {
-        let adapter = test_adapter(closed_local_base());
-        let _ = adapter.reactions_enabled();
-
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = adapter.group_dm_scope_warned.lock().unwrap();
-            panic!("poison group_dm_scope_warned");
-        }));
-        assert!(!adapter.warn_if_missing_group_dm_scopes("im:history", Some("ws")));
-
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = adapter.user_token_warned.lock().unwrap();
-            panic!("poison user_token_warned");
-        }));
-        assert!(!adapter.warn_if_user_token(Some("U1"), None, Some("ws")));
-
-        let err =
-            SlackAdapter::build_file_upload_client(Client::builder().user_agent("\n")).unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("Failed to build Slack file upload client:"));
-    }
-
-    #[tokio::test]
-    async fn slack_adapter_network_parse_and_remove_reaction_paths() {
-        let closed = test_adapter(closed_local_base());
-        assert!(closed.get_socket_mode_url().await.is_err());
-        assert!(closed.list_user_conversations().await.is_err());
-        assert!(closed.get_permalink("C1", "1.0").await.is_err());
-
-        let server = MockServer::start().await;
-        for (verb, route, body) in [
-            ("POST", "/chat.postMessage", r#"{"ok":true}"#),
-            ("POST", "/reactions.remove", r#"{"ok":true}"#),
-            ("POST", "/files.getUploadURLExternal", "not-json"),
-            ("POST", "/apps.connections.open", "not-json"),
-            ("POST", "/auth.test", "not-json"),
-            ("GET", "/users.info", "not-json"),
-            ("GET", "/users.conversations", "not-json"),
-            ("GET", "/chat.getPermalink", "not-json"),
-            ("POST", "/conversations.setTopic", "not-json"),
-        ] {
-            Mock::given(method(verb))
-                .and(path(route))
-                .respond_with(ResponseTemplate::new(200).set_body_string(body))
-                .mount(&server)
-                .await;
-        }
-
-        let adapter = test_adapter(server.uri());
-        assert_eq!(adapter.post_message("C1", "hi", None).await.unwrap(), "");
-        adapter
-            .remove_reaction("C1", "1.0", "thumbsup")
-            .await
-            .unwrap();
-
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a.txt");
-        tokio::fs::write(&file, b"hi").await.unwrap();
-        assert!(closed
-            .upload_file("C1", file.to_str().unwrap(), None, None)
-            .await
-            .is_err());
-        assert!(adapter
-            .upload_file("C1", file.to_str().unwrap(), None, None)
-            .await
-            .is_err());
-
-        let closed_upload_base = closed_local_base();
-        let upload_server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/files.getUploadURLExternal"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "ok": true,
-                "file_id": "F1",
-                "upload_url": format!("{closed_upload_base}/upload"),
-            })))
-            .expect(1)
-            .mount(&upload_server)
-            .await;
-        let mut upload_err_adapter = test_adapter(upload_server.uri());
-        upload_err_adapter.file_upload_origin = reqwest::Url::parse(&closed_upload_base).unwrap();
-        upload_err_adapter.file_upload_client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-        let upload_err = upload_err_adapter
-            .upload_file("C1", file.to_str().unwrap(), None, None)
-            .await
-            .unwrap_err();
-        assert!(upload_err.to_string().contains("Slack file upload failed:"));
-        assert!(adapter.get_socket_mode_url().await.is_err());
-        assert!(adapter
-            .warn_if_slack_auth_test_health_issues(&server.uri())
-            .await
-            .is_err());
-        assert!(adapter.get_user_info("U1").await.is_err());
-        assert!(adapter.list_user_conversations().await.is_err());
-        assert!(adapter.get_permalink("C1", "1.0").await.is_err());
-        assert!(adapter.set_topic("C1", "topic").await.is_err());
-    }
+    Some(IncomingSlackMessage {
+        channel,
+        user_id,
+        text,
+        ts,
+        thread_ts,
+        is_bot: false,
+        media_files,
+    })
 }
