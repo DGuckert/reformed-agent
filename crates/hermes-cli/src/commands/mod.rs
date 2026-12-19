@@ -112,6 +112,8 @@ async fn read_dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>>
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
 }
 
+#[path = "command_cli_plugins_memory_mcp/mcp_auth.rs"]
+pub mod mcp_auth;
 mod review_command;
 mod settings_commands;
 
