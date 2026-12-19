@@ -7,6 +7,7 @@
 //! it created.
 
 mod cron;
+mod mcp;
 mod state_db;
 #[cfg(test)]
 mod tests;
@@ -23,12 +24,12 @@ use super::hermes_history::{
     create_private_profile, new_profile_path, HermesHistorySummary, SessionImporter,
 };
 
-/// Files copied byte for byte; `config.yaml` and `.env` hold secrets.
+/// Only a named MCP server map needs conversion. Never print file contents.
 const FILES: [&str; 3] = ["config.yaml", ".env", "SOUL.md"];
 /// Folders copied as trees.
 const TREES: [&str; 4] = ["memories", "skills", "plugins", "scripts"];
-/// Largest `cron/jobs.json` read.
-const MAX_JOBS_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest configuration or cron document read into memory.
+const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct MigrateRequest<'a> {
     pub from: &'a Path,
@@ -108,7 +109,7 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
     let plan = Run::new(&from, &to, None).items()?;
     if !request.apply || plan.failed {
         let mut report = with_header(header, plan);
-        report.lines.push(if request.apply {
+        report.lines.push(if report.failed {
             "Nothing was written: fix the errors above, then run again.".into()
         } else {
             "Dry run: nothing was written. Run again with --apply to migrate.".into()
@@ -358,6 +359,9 @@ impl<'a> Run<'a> {
         for name in FILES {
             self.file(name).map_err(write_error)?;
         }
+        if present(&self.from.join("mcp_servers.json")) {
+            self.line("mcp_servers.json: separate source file skipped. Import server definitions from config.yaml.".into());
+        }
         for name in TREES {
             self.tree(name).map_err(write_error)?;
         }
@@ -379,6 +383,7 @@ impl<'a> Run<'a> {
             Source::File if present(&to) => self.line(format!(
                 "{name}: skipped, already in the Reformed home and left unchanged"
             )),
+            Source::File if name == "config.yaml" => self.config()?,
             Source::File => {
                 if let Some(writer) = self.writer.as_deref_mut() {
                     writer.copy_file(&self.from.join(name), &to)?;
@@ -525,9 +530,9 @@ impl<'a> Run<'a> {
         }
         let mut bytes = Vec::new();
         open_regular(&from)?
-            .take(MAX_JOBS_BYTES + 1)
+            .take(MAX_DOCUMENT_BYTES + 1)
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_JOBS_BYTES {
+        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
             self.problem("cron/jobs.json: larger than 64 MiB".into());
             return Ok(());
         }
