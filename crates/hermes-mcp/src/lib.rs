@@ -22,6 +22,8 @@ mod http_security_transport_tests;
 pub mod http_store;
 pub mod serve;
 pub mod server;
+#[cfg(test)]
+mod server_batch_tests;
 pub mod transport;
 
 use serde_json::{Number, Value};

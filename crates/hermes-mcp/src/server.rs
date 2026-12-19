@@ -25,6 +25,15 @@ use crate::http_security::{
 use crate::transport::McpTransport;
 use crate::{coerce_mcp_tool_arguments_for_schema, McpError};
 
+/// MCP protocol versions this server speaks, newest first.
+///
+/// 2025-03-26 needs servers to accept JSON-RPC batches, which `start` does.
+/// Later revisions add only optional server features (`title`,
+/// `outputSchema`, tasks) and HTTP rules, so this server's replies stay
+/// valid under each version.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
 // ---------------------------------------------------------------------------
 // MCP tool format (for exposing to clients)
 // ---------------------------------------------------------------------------
@@ -189,6 +198,9 @@ impl McpServer {
             "prompts/list" => self.handle_prompts_list(params).await,
             "prompts/get" => self.handle_prompts_get(params).await,
             "ping" => Ok(serde_json::json!({})),
+            // Notifications get no reply and need no action here: requests are
+            // answered one at a time, so a cancellation has nothing to stop.
+            notification if notification.starts_with("notifications/") => Ok(serde_json::json!({})),
             _ => {
                 warn!("Unknown MCP method: {}", method);
                 Err(McpError::MethodNotFound(method.to_string()))
@@ -197,9 +209,18 @@ impl McpServer {
     }
 
     /// Handle the initialize request.
-    async fn handle_initialize(&self, _params: Value) -> Result<Value, McpError> {
+    ///
+    /// Echoes the client's protocol version when this server supports it,
+    /// otherwise offers the newest version it supports, as the MCP lifecycle
+    /// requires.
+    async fn handle_initialize(&self, params: Value) -> Result<Value, McpError> {
+        let protocol_version = params
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .filter(|requested| SUPPORTED_PROTOCOL_VERSIONS.contains(requested))
+            .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0]);
         Ok(serde_json::json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": protocol_version,
             "capabilities": {
                 "tools": { "listChanged": true },
                 "resources": {},
@@ -373,6 +394,92 @@ impl McpServer {
         }))
     }
 
+    fn response_id(message: &Value) -> Option<&Value> {
+        match message.get("id") {
+            Some(id) if id.is_string() || id.is_number() => Some(id),
+            None if message["jsonrpc"] == "2.0" && message["method"].is_string() => None,
+            _ => Some(&Value::Null),
+        }
+    }
+
+    /// Handle one JSON-RPC message and build its response, or `None` for a
+    /// notification, which gets no reply.
+    async fn answer(&self, message: Value) -> Option<Value> {
+        let id = Self::response_id(&message)?;
+        let method = message.get("method").and_then(Value::as_str);
+        if message["jsonrpc"] != "2.0" || id.is_null() || method.is_none() {
+            return Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": {"code": -32600, "message": "Invalid Request"},
+                "id": id,
+            }));
+        }
+        if message.get("params").is_some_and(|p| !p.is_object()) {
+            return Some(serde_json::json!({
+                "jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params"}
+            }));
+        }
+        let params = message
+            .get("params")
+            .cloned()
+            .unwrap_or(Value::Object(serde_json::Map::new()));
+        let result = self.handle_request(method?, params).await;
+        Some(match result {
+            Ok(value) => serde_json::json!({
+                "jsonrpc": "2.0",
+                "result": value,
+                "id": id,
+            }),
+            Err(e) => {
+                let (code, message) = rpc_error_from_mcp(&e);
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": code,
+                        "message": message,
+                    },
+                    "id": id,
+                })
+            }
+        })
+    }
+
+    fn omitted_reply(id: &Value) -> Value {
+        serde_json::json!({
+            "jsonrpc":"2.0","id":id,
+            "error":{"code":-32000,"message":"Request processed. Reply too large. Do not retry."}
+        })
+    }
+
+    async fn answer_batch(&self, batch: Vec<Value>, limit: usize) -> Option<Value> {
+        // Reserve one correlated error per request before any tool can run.
+        let mut reserved = 1;
+        for id in batch.iter().filter_map(Self::response_id) {
+            reserved += Self::omitted_reply(id).to_string().len() + 1;
+            if reserved > limit {
+                return Some(serde_json::json!({
+                    "jsonrpc":"2.0","id":null,
+                    "error":{"code":-32000,"message":"Batch too large. No requests processed."}
+                }));
+            }
+        }
+        let mut replies = Vec::new();
+        for message in batch {
+            if let Some(reply) = self.answer(message).await {
+                let omitted = Self::omitted_reply(&reply["id"]);
+                let available = limit - reserved + omitted.to_string().len();
+                let size = reply.to_string().len();
+                if size > available {
+                    replies.push(omitted);
+                } else {
+                    reserved = limit - (available - size);
+                    replies.push(reply);
+                }
+            }
+        }
+        (!replies.is_empty()).then_some(Value::Array(replies))
+    }
+
     /// Start the MCP server on the given transport.
     ///
     /// The server will listen for incoming JSON-RPC messages and dispatch
@@ -410,39 +517,21 @@ impl McpServer {
                 }
             };
 
-            // Extract method, params, and id
-            let method = message.get("method").and_then(|m| m.as_str()).unwrap_or("");
-            let params = message
-                .get("params")
-                .cloned()
-                .unwrap_or(Value::Object(serde_json::Map::new()));
-            let id = message.get("id").cloned();
-
-            // Handle the request
-            let result = self.handle_request(method, params).await;
-
-            // Build the response
-            let response = match result {
-                Ok(value) => serde_json::json!({
+            let response = match message {
+                Value::Array(batch) if batch.is_empty() => Some(serde_json::json!({
                     "jsonrpc": "2.0",
-                    "result": value,
-                    "id": id,
-                }),
-                Err(e) => {
-                    let (code, message) = rpc_error_from_mcp(&e);
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "error": {
-                            "code": code,
-                            "message": message,
-                        },
-                        "id": id,
-                    })
+                    "error": {"code": -32600, "message": "Invalid Request: empty batch"},
+                    "id": Value::Null,
+                })),
+                // Protocol 2025-03-26 requires servers to accept JSON-RPC batches.
+                Value::Array(batch) => {
+                    self.answer_batch(batch, crate::transport::max_message_bytes_from_env())
+                        .await
                 }
+                message => self.answer(message).await,
             };
 
-            // Send response (only for requests with an id, not for notifications)
-            if id.is_some() {
+            if let Some(response) = response {
                 if let Err(e) = transport.send(response).await {
                     warn!("Failed to send response: {}", e);
                     break;
@@ -896,6 +985,87 @@ mod tests {
         assert!(matches!(err, crate::McpError::ResourceNotFound(_)));
     }
 
+    async fn negotiated_version(params: Value) -> Value {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["id"], 1);
+        replies[0]["result"]["protocolVersion"].clone()
+    }
+
+    #[tokio::test]
+    async fn initialize_echoes_each_supported_protocol_version() {
+        for version in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+            assert_eq!(
+                negotiated_version(json!({"protocolVersion": version})).await,
+                version
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn initialize_offers_the_newest_version_for_an_unsupported_request() {
+        for params in [
+            json!({"protocolVersion": "2099-01-01"}),
+            json!({"protocolVersion": "2024-10-07"}),
+            json!({"protocolVersion": 20250618}),
+            json!({}),
+        ] {
+            assert_eq!(negotiated_version(params).await, "2025-11-25");
+        }
+    }
+
+    #[tokio::test]
+    async fn notifications_are_accepted_quietly() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        for method in [
+            "notifications/initialized",
+            "notifications/cancelled",
+            "notifications/roots/list_changed",
+        ] {
+            assert_eq!(
+                server.handle_request(method, json!({})).await.unwrap(),
+                json!({})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stdio_batches_get_one_reply_per_request() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let notification = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!([
+                    {"jsonrpc": "2.0", "method": "ping", "id": 1},
+                    notification,
+                    {"jsonrpc": "2.0", "method": "fixture/unknown", "id": 2},
+                ]),
+                json!([notification]),
+                json!([]),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(
+            replies[0][0],
+            json!({"jsonrpc": "2.0", "id": 1, "result": {}})
+        );
+        assert_eq!(replies[0][1]["id"], 2);
+        assert_eq!(replies[0][1]["error"]["code"], -32601);
+        assert_eq!(replies[0].as_array().map(Vec::len), Some(2));
+        assert_eq!(replies[1]["id"], Value::Null);
+        assert_eq!(replies[1]["error"]["code"], -32600);
+    }
+
     #[tokio::test]
     async fn prompts_get_forbidden_when_capability_denied() {
         let mut server = McpServer::new(Arc::new(ToolRegistry::new())).with_capability_policy(
@@ -1194,5 +1364,99 @@ mod tests {
         ] {
             assert_eq!(super::rpc_error_from_mcp(&err).0, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn batch_size_includes_brackets_and_commas_and_stops_at_the_limit() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let requests = vec![
+            json!({"jsonrpc":"2.0","method":"ping","id":1}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","method":"ping","id":2}),
+        ];
+        let expected = json!([
+            {"jsonrpc":"2.0","result":{},"id":1},
+            {"jsonrpc":"2.0","result":{},"id":2},
+        ]);
+        let limit = json!([
+            McpServer::omitted_reply(&json!(1)),
+            McpServer::omitted_reply(&json!(2)),
+        ])
+        .to_string()
+        .len();
+        assert_eq!(
+            server.answer_batch(requests.clone(), limit).await,
+            Some(expected.clone())
+        );
+        let error = server.answer_batch(requests, limit - 1).await.unwrap();
+        assert_eq!(error["error"]["code"], -32000);
+        assert_eq!(error.get("id"), Some(&Value::Null));
+        let requests = vec![
+            json!({"jsonrpc":"2.0","method":"initialize","id":1}),
+            json!({"jsonrpc":"2.0","method":"ping","id":2}),
+        ];
+        let replies = server.answer_batch(requests, limit).await.unwrap();
+        assert_eq!(replies[0], McpServer::omitted_reply(&json!(1)));
+        assert_eq!(replies[1], expected[1]);
+        assert!(replies.to_string().len() <= limit);
+    }
+
+    #[tokio::test]
+    async fn invalid_envelopes_are_rejected_before_dispatch() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let requests = json!([
+            {"method":"tools/call","id":1},
+            {"jsonrpc":"1.0","method":"ping","id":2},
+            {"jsonrpc":"2.0","method":"ping","id":[]},
+            {"jsonrpc":"2.0","method":"ping","id":{}},
+            {"jsonrpc":"2.0","method":"ping","id":null},
+            {"jsonrpc":"2.0","method":"ping","id":true},
+            {"jsonrpc":"2.0","method":"tools/call"},
+            {"jsonrpc":"2.0","method":"initialize","id":3,"params":5},
+            {"jsonrpc":"2.0","method":"ping","id":1.5},
+        ]);
+        let replies = run_stdio_requests(&server, &[requests]).await;
+        let batch = replies[0].as_array().unwrap();
+        assert_eq!(batch.len(), 8);
+        for reply in &batch[..6] {
+            assert_eq!(reply["error"]["code"], -32600);
+        }
+        assert_eq!(batch[0]["id"], 1);
+        assert_eq!(batch[1]["id"], 2);
+        for reply in &batch[2..6] {
+            assert_eq!(reply.get("id"), Some(&Value::Null));
+        }
+        assert_eq!(batch[6]["error"]["code"], -32602);
+        assert_eq!(batch[6]["id"], 3);
+        assert_eq!(batch[7], json!({"jsonrpc":"2.0","id":1.5,"result":{}}));
+    }
+
+    #[tokio::test]
+    async fn malformed_batch_members_return_invalid_request_and_id_notification_replies() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!([
+                    1,
+                    {"jsonrpc": "2.0"},
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    {"jsonrpc": "2.0", "method": "ping", "id": 1}
+                ]),
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized", "id": 2}),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 2);
+        let batch = replies[0].as_array().expect("batch reply");
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0]["error"]["code"], -32600);
+        assert_eq!(batch[0]["id"], Value::Null);
+        assert_eq!(batch[1]["error"]["code"], -32600);
+        assert_eq!(batch[1]["id"], Value::Null);
+        assert_eq!(batch[2]["id"], 1);
+        assert_eq!(batch[2]["result"], json!({}));
+        assert_eq!(replies[1]["id"], 2);
+        assert_eq!(replies[1]["result"], json!({}));
     }
 }

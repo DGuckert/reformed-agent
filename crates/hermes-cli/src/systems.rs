@@ -938,7 +938,7 @@ pub async fn build_mcp_conformance_report() -> ProtocolConformanceReport {
     ProtocolConformanceReport {
         kind: "hermes.mcp.conformance".to_string(),
         protocol: "MCP".to_string(),
-        protocol_version: "2024-11-05".to_string(),
+        protocol_version: hermes_mcp::server::SUPPORTED_PROTOCOL_VERSIONS[0].to_string(),
         generated_at: now_rfc3339(),
         passed,
         checks,
