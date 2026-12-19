@@ -91,6 +91,30 @@ jobs:
         run: >-
           cargo llvm-cov --manifest-path desktop/Cargo.toml --locked --lib
           --fail-under-lines 100 --lcov --output-path desktop-coverage.lcov
+      - name: Print uncovered LCOV lines on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f desktop-coverage.lcov ]]; then
+            awk -F '[:,]' '
+              /^SF:/ { sf = substr($0, 4); printed = 0; next }
+              /^end_of_record$/ { sf = ""; printed = 0; next }
+              $1 == "DA" && $3 == "0" {
+                if (!printed && sf != "") {
+                  print "SF:" sf
+                  printed = 1
+                }
+                print $0
+                found = 1
+              }
+              END {
+                if (!found) {
+                  print "No DA:*,0 lines found in desktop-coverage.lcov."
+                }
+              }
+            ' desktop-coverage.lcov
+          fi
       - name: Release build, glibc ceiling, smoke and telemetry
         shell: bash
         run: |
