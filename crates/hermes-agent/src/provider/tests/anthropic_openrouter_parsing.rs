@@ -608,25 +608,9 @@ async fn anthropic_provider_covers_rate_limit_stale_refresh_messages_and_parse_e
 }
 
 #[tokio::test]
-async fn openrouter_provider_covers_cache_controls_eviction_reasoning_and_http_errors() {
+async fn openrouter_provider_covers_reasoning_and_http_errors() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-
-    assert!(OpenRouterProvider::is_truthy_flag("true"));
-    assert!(!OpenRouterProvider::is_truthy_flag("false"));
-
-    let ctrl = OpenRouterProvider::parse_response_cache_control(Some(&serde_json::json!({
-        "response_cache_enabled": true,
-        "response_cache_clear": true,
-        "response_cache_ttl_secs": 42,
-        "response_cache": false
-    })));
-    assert!(!ctrl.enabled);
-    assert!(ctrl.clear);
-    assert_eq!(ctrl.ttl_secs, 42);
-    let _ = OpenRouterProvider::parse_response_cache_control(Some(&serde_json::json!({
-        "response_cache": {}
-    })));
 
     // Existing reasoning object removes reasoning_effort (lines 209-211).
     let cleaned = OpenRouterProvider::merge_extra_body(Some(&serde_json::json!({
@@ -635,31 +619,6 @@ async fn openrouter_provider_covers_cache_controls_eviction_reasoning_and_http_e
     })))
     .unwrap();
     assert!(cleaned.get("reasoning_effort").is_none());
-
-    // Expired cache entry (line 230) and cache eviction (lines 252-254).
-    let sample = LlmResponse {
-        message: Message::assistant("ok"),
-        usage: None,
-        model: "m".into(),
-        finish_reason: Some("stop".into()),
-    };
-    {
-        let cache = OPENROUTER_RESPONSE_CACHE
-            .get_or_init(|| Mutex::new(OpenRouterResponseCache::default()));
-        let mut guard = cache.lock().unwrap();
-        guard.entries.insert(
-            "expired-k".into(),
-            OpenRouterResponseCacheEntry {
-                response: sample.clone(),
-                expires_at: Instant::now() - Duration::from_secs(1),
-            },
-        );
-    }
-    assert!(OpenRouterProvider::response_cache_get("expired-k").is_none());
-    let max_entries = OpenRouterProvider::openrouter_response_cache_max_entries();
-    for i in 0..=max_entries {
-        OpenRouterProvider::response_cache_insert(format!("evict-k-{i}"), &sample, 60);
-    }
 
     // Truncated 500 body (line 351) and invalid JSON 200 (line 360).
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

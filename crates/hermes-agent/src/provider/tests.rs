@@ -83,6 +83,8 @@ include!("tests/anthropic_requests.rs");
 
 include!("tests/anthropic_openrouter_parsing.rs");
 
+include!("tests/openrouter_credential_cache.rs");
+
 #[tokio::test]
 async fn a_silent_stream_fails_once_the_idle_timeout_passes() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
