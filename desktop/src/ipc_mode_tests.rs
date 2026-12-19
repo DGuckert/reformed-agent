@@ -36,14 +36,11 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use crate::gateway::GATEWAY_PROTOCOL;
 use crate::gateway::SHARED_GATEWAY_PROTOCOL;
 use crate::rpc::GatewayToken;
-use crate::rpc::RpcClient;
-use crate::rpc::RpcConfig;
 use crate::rpc::TOKEN_FILE_NAME;
 use crate::rpc::mock_server::BlockingMockGateway;
 use crate::rpc::mock_server::MockBehavior;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
-use crate::rpc::resolve_loopback_target;
 use crate::sessions::CHAT_STREAM_EVENT;
 use crate::sessions::ConnectOutcome;
 use crate::sessions::MessageStatus;
@@ -52,7 +49,7 @@ use crate::sessions::StreamEvent;
 use crate::state::AppState;
 
 use super::configure_builder;
-use super::finish_connect_init;
+use super::connect_gateway;
 
 fn build_webview(state: AppState) -> tauri::WebviewWindow<MockRuntime> {
     let app = configure_builder(mock_builder(), state)
@@ -231,8 +228,6 @@ fn fails_connect_when_gateway_drops_during_history_load_and_guards_live_status()
 #[test]
 fn stale_connect_init_does_not_overwrite_active_onboarding() {
     let healthy = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
-    let stale_unconfigured =
-        BlockingMockGateway::start(None, SetupMode::Unconfigured, MockFaults::default(), false);
     let webview = build_webview(AppState::new(false, false, None));
     let connected: ConnectOutcome =
         invoke_ok(&webview, "connect_gateway", json!({ "url": healthy.url }));
@@ -242,30 +237,16 @@ fn stale_connect_init_does_not_overwrite_active_onboarding() {
     let state = webview.state::<AppState>();
     tauri::async_runtime::block_on(async {
         assert!(state.live_status_for(999).await.is_none());
-        let stale_target =
-            resolve_loopback_target(&stale_unconfigured.url).expect("stale target should resolve");
-        let (stale_client, _events, _) =
-            RpcClient::connect(&stale_target, None, RpcConfig::default())
-                .await
-                .expect("stale client should connect");
-        let stale_init = finish_connect_init(
-            webview.app_handle(),
-            &state,
-            &stale_client,
-            999,
-            "ep-stale".to_owned(),
-        )
-        .await;
-        stale_client.close();
-        assert!(
-            stale_init.is_err(),
-            "superseded generation must fail initialization instead of returning stale status"
-        );
-        let preserved = state.onboarding_status();
-        assert!(
-            !preserved.needs_setup && preserved.reason == "ready",
-            "stale setup.status must not overwrite the active connection's onboarding state"
-        );
+        assert!(state.live_status_for(1).await.is_some());
+        let ignored = state
+            .apply_gateway_setup_for(999, false, "no_key", false)
+            .await;
+        assert!(!ignored.needs_setup && ignored.reason == "ready");
+
+        let updated = state
+            .apply_gateway_setup_for(1, false, "no_key", false)
+            .await;
+        assert!(updated.needs_setup && updated.reason == "no_key");
     });
 }
 
@@ -343,31 +324,18 @@ fn connect_init_preserves_onboarding_dismissed_while_sessions_load() {
         let resume_list = Arc::new(Notify::new());
         let url =
             start_paused_list_gateway(Arc::clone(&entered_list), Arc::clone(&resume_list)).await;
-        let target = resolve_loopback_target(&url).expect("paused gateway target");
-        let (client, _events, epoch) = RpcClient::connect(&target, None, RpcConfig::default())
-            .await
-            .expect("client should connect");
-        let (generation, _) = state
-            .install_client(client.clone(), target.normalized_url)
-            .await;
 
-        let init_fut = finish_connect_init(&app, &state, &client, generation, epoch);
+        let connect_fut = connect_gateway(app, Some(url));
         let dismiss_fut = async {
             entered_list.notified().await;
-            assert!(
-                state.onboarding_status().visible,
-                "unconfigured setup.status must show onboarding before dismissal"
-            );
+            assert!(state.onboarding_status().visible);
             let dismissed = state.dismiss_onboarding();
             assert!(!dismissed.visible && dismissed.dismissed);
             resume_list.notify_one();
         };
-        let (outcome_res, ()) = tokio::join!(init_fut, dismiss_fut);
-        client.close();
-        let outcome = outcome_res.expect("connect init should finish cleanly");
-        assert!(
-            outcome.onboarding.dismissed && !outcome.onboarding.visible,
-            "ConnectOutcome must reflect dismissal made while session list was loading"
-        );
+        let (outcome_res, ()) = tokio::join!(connect_fut, dismiss_fut);
+        let outcome = outcome_res.expect("connect should finish cleanly");
+        assert!(outcome.onboarding.dismissed && !outcome.onboarding.visible);
+        assert_eq!(outcome.onboarding.reason, "no_key");
     });
 }

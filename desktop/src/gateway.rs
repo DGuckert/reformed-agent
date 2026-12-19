@@ -68,6 +68,8 @@ pub struct GatewayStatus {
     pub protocol: String,
     pub loopback_only: bool,
     pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Validates that `raw` uses an allowed protocol and strictly targets `127.0.0.1`,

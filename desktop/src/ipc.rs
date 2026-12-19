@@ -1,8 +1,6 @@
 //! Tauri v2 IPC command handlers and shared builder configuration.
 
-use std::env;
 use std::future::Future;
-use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -30,9 +28,7 @@ use crate::markdown::RenderedMarkdown;
 use crate::onboarding::OnboardingStatus;
 use crate::rpc;
 use crate::rpc::RpcClient;
-use crate::rpc::RpcConfig;
 use crate::rpc::RpcEvent;
-use crate::rpc::TOKEN_ENV_VAR;
 use crate::sessions;
 use crate::sessions::CHAT_STREAM_EVENT;
 use crate::sessions::CancelTurnAck;
@@ -47,6 +43,9 @@ use crate::state::AppState;
 use crate::state::FirstFrameAck;
 use crate::state::RUNTIME_NAME;
 use crate::state::ThemePreference;
+
+#[path = "ipc_connect.rs"]
+mod connect;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,60 +143,34 @@ pub fn dismiss_onboarding(state: State<'_, AppState>) -> OnboardingStatus {
 }
 
 /// Connects to a validated loopback gateway WebSocket endpoint using Rust-only credentials,
+/// retiring any owned-gateway auto-recovery once the replacement connection is committed,
 /// loads onboarding status, lists sessions, and hydrates the latest session history.
 pub async fn connect_gateway<R: Runtime>(
     app: AppHandle<R>,
     url: Option<String>,
 ) -> Result<ConnectOutcome, String> {
-    let state = app.state::<AppState>();
-    let candidate = resolve_connect_url(url, state.gateway_status().endpoint)?;
-    let target = rpc::resolve_loopback_target(&candidate).map_err(|err| err.to_string())?;
-    let token = resolve_gateway_credential(&state).await?;
-
-    let (client, events, replay_epoch) =
-        RpcClient::connect(&target, token.as_ref(), RpcConfig::default())
-            .await
-            .map_err(|err| err.to_string())?;
-
-    let (generation, _) = state
-        .install_client(client.clone(), target.normalized_url)
-        .await;
-    spawn_stream_forwarder(app.clone(), generation, events);
-
-    match finish_connect_init(&app, &state, &client, generation, replay_epoch).await {
-        Ok(outcome) => Ok(outcome),
-        Err(err) => {
-            client.close();
-            disconnect_generation(&app, &state, generation, err.clone()).await;
-            Err(err)
-        }
-    }
+    connect_gateway_with_credential(app, url, None)
+        .await
+        .map(|(_, outcome)| outcome)
 }
 
-async fn finish_connect_init<R: Runtime>(
-    _app: &AppHandle<R>,
-    state: &AppState,
-    client: &RpcClient,
-    generation: u64,
-    replay_epoch: String,
-) -> Result<ConnectOutcome, String> {
-    refresh_setup_status(client, state, generation).await;
-    let page = fetch_sessions_page(client, None, None).await?;
-    let active_session = load_latest_session(client, &page.sessions).await?;
-    let status = state
-        .live_status_for(generation)
+pub(crate) async fn connect_gateway_with_credential<R: Runtime>(
+    app: AppHandle<R>,
+    url: Option<String>,
+    credential: Option<rpc::GatewayToken>,
+) -> Result<(u64, ConnectOutcome), String> {
+    connect::connect_gateway_core(app, url, credential, None)
         .await
-        .ok_or_else(|| "Gateway connection closed during initialization".to_owned())?;
-    let onboarding = state.onboarding_status();
+        .map(|opt| opt.expect("explicit gateway connect always accepts install"))
+}
 
-    Ok(ConnectOutcome {
-        status,
-        replay_epoch,
-        sessions: page.sessions,
-        next_offset: page.next_offset,
-        active_session,
-        onboarding,
-    })
+pub(crate) async fn connect_owned_gateway<R: Runtime>(
+    app: AppHandle<R>,
+    url: String,
+    credential: rpc::GatewayToken,
+    run: u64,
+) -> Result<Option<(u64, ConnectOutcome)>, String> {
+    connect::connect_gateway_core(app, Some(url), Some(credential), Some(run)).await
 }
 
 /// Lists stored gateway sessions for the accessible session sidebar.
@@ -207,7 +180,7 @@ pub async fn list_sessions<R: Runtime>(
     offset: Option<u32>,
 ) -> Result<SessionListPage, String> {
     let client = app.state::<AppState>().active_client().await?;
-    fetch_sessions_page(&client, limit, offset).await
+    connect::fetch_sessions_page(&client, limit, offset).await
 }
 
 /// Resumes a saved or live session and returns its full Rust-sanitised transcript.
@@ -307,76 +280,6 @@ where
     });
 }
 
-fn resolve_connect_url(
-    explicit: Option<String>,
-    configured: Option<String>,
-) -> Result<String, String> {
-    explicit
-        .filter(|raw| !raw.trim().is_empty())
-        .or(configured)
-        .ok_or_else(|| "No loopback gateway URL configured".to_owned())
-}
-
-async fn resolve_gateway_credential(state: &AppState) -> Result<Option<rpc::GatewayToken>, String> {
-    if let Some(ticket) = state.take_pending_ticket().await {
-        return Ok(Some(ticket));
-    }
-    load_gateway_token_async(state.home_dir()).await
-}
-
-async fn load_gateway_token_async(
-    home: Option<PathBuf>,
-) -> Result<Option<rpc::GatewayToken>, String> {
-    let env_token = env::var(TOKEN_ENV_VAR).ok();
-    tokio::task::spawn_blocking(move || rpc::resolve_token(home.as_deref(), env_token))
-        .await
-        .expect("token resolution task should not panic")
-        .map_err(|err| err.to_string())
-}
-
-async fn refresh_setup_status(client: &RpcClient, state: &AppState, generation: u64) {
-    if let Ok(reply) = client.request::<Value>("setup.status", json!({})).await
-        && let Some((ready, reason, configured)) = sessions::parse_setup_status(&reply)
-    {
-        let _ = state
-            .apply_gateway_setup_for(generation, ready, &reason, configured)
-            .await;
-    }
-}
-
-async fn fetch_sessions_page(
-    client: &RpcClient,
-    limit: Option<u32>,
-    offset: Option<u32>,
-) -> Result<SessionListPage, String> {
-    let clamped = sessions::clamp_session_limit(limit);
-    let reply: Value = client
-        .request(
-            "session.list",
-            json!({ "limit": clamped, "offset": offset.unwrap_or(0) }),
-        )
-        .await
-        .map_err(|err| err.to_string())?;
-    sessions::parse_session_list(reply)
-}
-
-async fn load_latest_session(
-    client: &RpcClient,
-    listed: &[sessions::SessionSummary],
-) -> Result<Option<SessionHistory>, String> {
-    let Some(newest) = listed.first() else {
-        return Ok(None);
-    };
-    match client
-        .request::<Value>("session.resume", json!({ "session_id": newest.id }))
-        .await
-    {
-        Ok(reply) => Ok(sessions::parse_session_history(&newest.id, reply).ok()),
-        Err(rpc::RpcError::Rpc { .. }) => Ok(None),
-        Err(err) => Err(err.to_string()),
-    }
-}
-
 async fn resolve_or_create_session(
     client: &RpcClient,
     state: &AppState,
@@ -443,7 +346,7 @@ async fn disconnect_generation<R: Runtime>(
     generation: u64,
     reason: String,
 ) {
-    state
+    let disconnected = state
         .disconnect_and_emit(generation, || {
             let _ = app.emit(
                 CHAT_STREAM_EVENT,
@@ -451,6 +354,9 @@ async fn disconnect_generation<R: Runtime>(
             );
         })
         .await;
+    if disconnected {
+        crate::owned::notify_connection_lost(app, generation);
+    }
 }
 
 fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
@@ -470,37 +376,40 @@ fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
 /// Wires managed state and all Phase 1 and Phase 2 IPC commands onto a real or mock builder.
 #[must_use]
 pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Builder<R> {
-    builder.manage(state).invoke_handler(move |invoke| {
-        match invoke.message.command() {
-            "connect_gateway" => {
-                dispatch_async(invoke, |app, args: ConnectGatewayArgs| {
-                    connect_gateway(app, args.url)
-                });
+    builder
+        .manage(state)
+        .manage(crate::owned::OwnedGateway::new())
+        .invoke_handler(move |invoke| {
+            match invoke.message.command() {
+                "connect_gateway" => {
+                    dispatch_async(invoke, |app, args: ConnectGatewayArgs| {
+                        connect_gateway(app, args.url)
+                    });
+                }
+                "list_sessions" => {
+                    dispatch_async(invoke, |app, args: ListSessionsArgs| {
+                        list_sessions(app, args.limit, args.offset)
+                    });
+                }
+                "load_session_history" => {
+                    dispatch_async(invoke, |app, args: SessionIdArgs| {
+                        load_session_history(app, args.session_id)
+                    });
+                }
+                "send_message" => {
+                    dispatch_async(invoke, |app, args: SendMessageArgs| {
+                        send_message(app, args.session_id, args.text)
+                    });
+                }
+                "cancel_turn" => {
+                    dispatch_async(invoke, |app, args: SessionIdArgs| {
+                        cancel_turn(app, args.session_id)
+                    });
+                }
+                _ => return dispatch_sync_command(invoke),
             }
-            "list_sessions" => {
-                dispatch_async(invoke, |app, args: ListSessionsArgs| {
-                    list_sessions(app, args.limit, args.offset)
-                });
-            }
-            "load_session_history" => {
-                dispatch_async(invoke, |app, args: SessionIdArgs| {
-                    load_session_history(app, args.session_id)
-                });
-            }
-            "send_message" => {
-                dispatch_async(invoke, |app, args: SendMessageArgs| {
-                    send_message(app, args.session_id, args.text)
-                });
-            }
-            "cancel_turn" => {
-                dispatch_async(invoke, |app, args: SessionIdArgs| {
-                    cancel_turn(app, args.session_id)
-                });
-            }
-            _ => return dispatch_sync_command(invoke),
-        }
-        true
-    })
+            true
+        })
 }
 
 #[cfg(test)]

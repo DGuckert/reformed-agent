@@ -1,7 +1,6 @@
 //! Application state shared across Tauri IPC commands without poisoning mutexes.
 
 use std::collections::hash_map::RandomState;
-use std::ffi::OsString;
 use std::hash::BuildHasher;
 use std::hash::Hasher;
 use std::path::PathBuf;
@@ -93,6 +92,7 @@ pub struct AppState {
     onboarding: watch::Sender<OnboardingStatus>,
     connection_gen: AtomicU64,
     live_client: Mutex<Option<(u64, RpcClient)>>,
+    active_handle: watch::Sender<Option<RpcClient>>,
     pending_ticket: Box<Mutex<Option<GatewayToken>>>,
     launch_id: Box<str>,
     op_counter: AtomicU64,
@@ -143,10 +143,12 @@ impl AppState {
             protocol: GATEWAY_PROTOCOL.to_owned(),
             loopback_only: true,
             endpoint: gateway_endpoint,
+            detail: None,
         };
         let initial_onboarding = onboarding::detect_local_onboarding(home_dir.as_deref());
         let (gateway_status, _) = watch::channel(initial_gateway);
         let (onboarding_tx, _) = watch::channel(initial_onboarding);
+        let (active_handle, _) = watch::channel(None);
         Self {
             theme: AtomicU8::new(ThemePreference::System.to_u8()),
             first_frame_signaled: AtomicBool::new(false),
@@ -157,6 +159,7 @@ impl AppState {
             onboarding: onboarding_tx,
             connection_gen: AtomicU64::new(0),
             live_client: Mutex::new(None),
+            active_handle,
             pending_ticket: Box::new(Mutex::new(None)),
             launch_id: generate_launch_id().into_boxed_str(),
             op_counter: AtomicU64::new(1),
@@ -171,6 +174,12 @@ impl AppState {
     /// Takes and consumes any pending one-use ticket stored for the next dial.
     pub async fn take_pending_ticket(&self) -> Option<GatewayToken> {
         self.pending_ticket.lock().await.take()
+    }
+
+    /// Returns whether this instance owns an ephemeral child gateway rather than attaching.
+    #[must_use]
+    pub fn is_owned_mode(&self) -> bool {
+        !self.attach_gateway
     }
 
     /// Returns the configured Hermes home directory, if known.
@@ -213,28 +222,120 @@ impl AppState {
         self.gateway_status.borrow().clone()
     }
 
+    /// Updates the gateway status snapshot from the owned engine supervisor.
+    pub fn update_owned_status(
+        &self,
+        state_label: &str,
+        endpoint: Option<String>,
+        detail: Option<String>,
+    ) -> GatewayStatus {
+        self.gateway_status.send_modify(|status| {
+            status.state = state_label.to_owned();
+            status.endpoint = endpoint;
+            status.detail = detail;
+        });
+        self.gateway_status()
+    }
+
+    /// Synchronously requests closure of any active RPC client without blocking or poisoning.
+    pub fn close_active_client_now(&self) {
+        if let Some(client) = self.active_handle.send_replace(None) {
+            client.close();
+        }
+    }
+
+    /// Closes and clears the installed RPC client only if `generation` is still current.
+    pub async fn close_client_for_generation(&self, generation: u64) -> bool {
+        let client = {
+            let mut guard = self.live_client.lock().await;
+            if guard
+                .as_ref()
+                .is_none_or(|(active_gen, _)| *active_gen != generation)
+            {
+                return false;
+            }
+            self.active_handle.send_replace(None);
+            guard.take().expect("active generation verified above").1
+        };
+        client.close();
+        true
+    }
+
     /// Installs a new live RPC client, marks the gateway connected, and closes any prior socket.
     pub async fn install_client(
         &self,
         client: RpcClient,
         endpoint: String,
     ) -> (u64, GatewayStatus) {
+        self.install_client_if(client, endpoint, |_| true)
+            .await
+            .expect("unconditional install predicate always accepts")
+    }
+
+    /// Atomically checks `accept(next_generation)` under the connection lock before installing
+    /// `client`. When `accept` returns `false`, closes only `client`, leaves `connection_gen`
+    /// unchanged, and preserves any currently installed connection.
+    pub async fn install_client_if(
+        &self,
+        client: RpcClient,
+        endpoint: String,
+        accept: impl FnOnce(u64) -> bool,
+    ) -> Option<(u64, GatewayStatus)> {
+        self.install_client_with_setup(client, endpoint, None, accept)
+            .await
+            .map(|(generation, status, _)| (generation, status))
+    }
+
+    /// Atomically installs `client` and applies an optional `setup.status` tuple under the
+    /// connection lock only when `accept(next_generation)` returns `true`.
+    pub(crate) async fn install_client_with_setup(
+        &self,
+        client: RpcClient,
+        endpoint: String,
+        setup: Option<&(bool, String, bool)>,
+        accept: impl FnOnce(u64) -> bool,
+    ) -> Option<(u64, GatewayStatus, OnboardingStatus)> {
         let protocol = client.protocol_name().to_owned();
-        let (generation, previous, status) = {
+        let installed = {
             let mut guard = self.live_client.lock().await;
-            let generation = self.connection_gen.fetch_add(1, Ordering::AcqRel) + 1;
-            let previous = guard.replace((generation, client));
-            self.gateway_status.send_modify(|st| {
-                st.state = "connected".to_owned();
-                st.protocol = protocol;
-                st.endpoint = Some(endpoint);
-            });
-            (generation, previous, self.gateway_status())
+            let generation = self.connection_gen.load(Ordering::Acquire) + 1;
+            if !accept(generation) {
+                None
+            } else {
+                self.connection_gen.store(generation, Ordering::Release);
+                self.active_handle.send_replace(Some(client.clone()));
+                let previous = guard.replace((generation, client.clone()));
+                self.gateway_status.send_modify(|st| {
+                    st.state = "connected".to_owned();
+                    st.protocol = protocol;
+                    st.endpoint = Some(endpoint);
+                    st.detail = None;
+                });
+                if let Some((ready, reason, configured)) = setup {
+                    self.onboarding.send_modify(|st| {
+                        *st = st.with_gateway_setup(*ready, reason, *configured);
+                    });
+                }
+                Some((
+                    generation,
+                    previous,
+                    self.gateway_status(),
+                    self.onboarding_status(),
+                ))
+            }
         };
-        if let Some((_, old)) = previous {
-            old.close();
+        match installed {
+            Some((generation, previous, status, onboarding)) => {
+                if let Some((_, old)) = previous {
+                    old.close();
+                }
+                Some((generation, status, onboarding))
+            }
+            None => {
+                client.close();
+                None
+            }
         }
-        (generation, status)
     }
 
     /// Returns whether `generation` still matches the currently active gateway connection.
@@ -277,8 +378,10 @@ impl AppState {
             return false;
         }
         guard.take();
+        self.active_handle.send_replace(None);
         self.gateway_status.send_modify(|status| {
             status.state = "disconnected".to_owned();
+            status.detail = None;
         });
         emit();
         true
@@ -376,126 +479,13 @@ fn generate_launch_id() -> String {
     format!("{:016x}{:016x}", parts[0], parts[1])
 }
 
-/// Resolves the active Hermes home directory from an explicit override or user home fallback.
-pub fn resolve_home_dir(
-    env_override: Option<OsString>,
-    fallback_home: Option<PathBuf>,
-) -> Result<PathBuf, String> {
-    if let Some(raw) = env_override {
-        let trimmed = raw.to_string_lossy().trim().to_owned();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
-    fallback_home
-        .map(|home| home.join(".hermes"))
-        .ok_or_else(|| "could not determine home directory; set HERMES_HOME".to_owned())
-}
+#[path = "profile.rs"]
+pub(crate) mod profile;
+
+pub use profile::resolve_home_dir;
+pub use profile::select_home_override;
+pub use profile::user_home_dir;
 
 #[cfg(test)]
-mod tests {
-    use std::ffi::OsString;
-    use std::path::PathBuf;
-
-    use crate::gateway::GatewayMode;
-
-    use super::AppState;
-    use super::MOTTO;
-    use super::TITLE;
-    use super::ThemePreference;
-    use super::resolve_home_dir;
-
-    #[test]
-    fn theme_round_trips_across_all_variants() {
-        let state = AppState::new(false, false, None);
-        assert_eq!(state.theme(), ThemePreference::System);
-        assert_eq!(
-            state.set_theme(ThemePreference::Light),
-            ThemePreference::Light
-        );
-        assert_eq!(state.theme(), ThemePreference::Light);
-        assert_eq!(
-            state.set_theme(ThemePreference::Dark),
-            ThemePreference::Dark
-        );
-        assert_eq!(state.theme(), ThemePreference::Dark);
-        assert_eq!(
-            state.set_theme(ThemePreference::System),
-            ThemePreference::System
-        );
-        assert_eq!(state.theme(), ThemePreference::System);
-    }
-
-    #[test]
-    fn app_info_gateway_status_and_onboarding_reflect_configuration() {
-        let owned = AppState::new(false, false, None);
-        let owned_info = owned.app_info();
-        assert_eq!(owned_info.name, TITLE);
-        assert_eq!(owned_info.motto, MOTTO);
-        assert!(!owned_info.attach_gateway);
-        assert_eq!(owned.gateway_status().mode, GatewayMode::Owned);
-        assert!(format!("{owned:?}").contains("AppState"));
-
-        let attached = AppState::with_home(
-            true,
-            true,
-            Some("ws://127.0.0.1:9120/ws".to_owned()),
-            Some(PathBuf::from("nonexistent-test-home")),
-        );
-        assert_eq!(
-            attached.home_dir(),
-            Some(PathBuf::from("nonexistent-test-home"))
-        );
-        let status = attached.gateway_status();
-        assert_eq!(status.mode, GatewayMode::Attached);
-        assert!(status.loopback_only);
-        assert_eq!(status.endpoint.as_deref(), Some("ws://127.0.0.1:9120/ws"));
-        assert!(attached.is_current_connection(0));
-        assert!(!attached.is_current_connection(1));
-        let op1 = attached.next_op_id("req");
-        let op2 = owned.next_op_id("req");
-        assert!(op1.len() >= 16 && op1.len() <= 128);
-        assert_ne!(
-            op1, op2,
-            "separate launches must use distinct random operation namespaces"
-        );
-
-        let initial_ob = attached.onboarding_status();
-        assert!(initial_ob.visible);
-        assert!(!initial_ob.blocking);
-        let dismissed = attached.dismiss_onboarding();
-        assert!(!dismissed.visible);
-        let ready = attached.apply_gateway_setup(true, "ready", true);
-        assert!(!ready.needs_setup);
-    }
-
-    #[test]
-    fn first_frame_exit_triggers_at_most_once() {
-        let armed = AppState::new(false, true, None);
-        assert!(armed.mark_first_frame_ready(), "first call should trigger");
-        assert!(
-            !armed.mark_first_frame_ready(),
-            "second call must not re-trigger"
-        );
-
-        let unarmed = AppState::new(false, false, None);
-        assert!(!unarmed.mark_first_frame_ready());
-    }
-
-    #[test]
-    fn resolve_home_dir_prefers_non_empty_override_then_fallback() {
-        let explicit = resolve_home_dir(
-            Some(OsString::from("  custom-home  ")),
-            Some(PathBuf::from("ignored")),
-        )
-        .expect("explicit override should win");
-        assert_eq!(explicit, PathBuf::from("custom-home"));
-
-        let fallback = resolve_home_dir(Some(OsString::from("   ")), Some(PathBuf::from("user")))
-            .expect("blank override should fall back");
-        assert_eq!(fallback, PathBuf::from("user").join(".hermes"));
-
-        let missing = resolve_home_dir(None, None).expect_err("missing both must fail");
-        assert!(missing.contains("HERMES_HOME"));
-    }
-}
+#[path = "state_tests.rs"]
+mod tests;

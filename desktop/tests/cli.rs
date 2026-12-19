@@ -45,3 +45,24 @@ fn binary_rejects_non_loopback_gateway_url_before_gui_start() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("loopback"));
 }
+
+#[test]
+fn binary_expands_tilde_profile_override_before_acquiring_lock() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let expected_profile = temp.path().join("work-profile");
+    let _held = reformed_desktop_tauri::instance::acquire(&expected_profile)
+        .expect("hold profile lock in parent");
+
+    let bin = env!("CARGO_BIN_EXE_reformed-desktop-tauri");
+    let output = Command::new(bin)
+        .env("HOME", temp.path())
+        .env("USERPROFILE", temp.path())
+        .env_remove("HERMES_HOME")
+        .env("REFORMED_AGENT_HOME", "~/work-profile")
+        .env_remove("HERMES_AGENT_ULTRA_HOME")
+        .output()
+        .expect("binary should run and hit expanded profile lock");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already open"));
+}

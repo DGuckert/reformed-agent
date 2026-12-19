@@ -1,11 +1,13 @@
 //! Reformed Agent Desktop (Tauri v2 shell) library modules and pre-window bootstrap.
 
 pub mod cli;
+pub mod engine;
 pub mod gateway;
 pub mod instance;
 pub mod ipc;
 pub mod markdown;
 pub mod onboarding;
+pub mod owned;
 pub mod rpc;
 pub mod sessions;
 pub mod state;
@@ -178,5 +180,90 @@ mod tests {
             .expect_err("missing home must fail");
         assert_eq!(err.exit_code(), 1);
         assert!(err.to_string().contains("HERMES_HOME"));
+    }
+
+    #[cfg(unix)]
+    fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+        std::os::unix::fs::symlink(target, link).expect("create unix symlink");
+    }
+
+    #[cfg(unix)]
+    fn unlink_dir(link: &std::path::Path) {
+        std::fs::remove_file(link).expect("remove unix symlink");
+    }
+
+    #[cfg(windows)]
+    fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+        let status = std::process::Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success());
+    }
+
+    #[cfg(windows)]
+    fn unlink_dir(link: &std::path::Path) {
+        std::fs::remove_dir(link).expect("remove windows junction");
+    }
+
+    #[test]
+    fn prepare_launch_expands_tilde_override_before_locking() {
+        let temp = TempDir::new().expect("tempdir");
+        let user_home = temp.path();
+        let tilde_plan = prepare_launch(
+            &argv(&["reformed-desktop"]),
+            Some(OsString::from("~/custom-profile")),
+            Some(user_home.to_path_buf()),
+        )
+        .expect("tilde override should expand before acquiring lock");
+        assert!(matches!(
+            tilde_plan,
+            LaunchPlan::Launch { ref state, .. }
+                if state.home_dir() == Some(user_home.join("custom-profile"))
+        ));
+        assert!(
+            user_home
+                .join("custom-profile")
+                .join("desktop.lock")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn prepare_launch_refuses_implicit_upstream_links() {
+        let temp = TempDir::new().expect("tempdir");
+        let user_home = temp.path();
+        let upstream = user_home.join(".hermes");
+        std::fs::create_dir_all(&upstream).expect("create upstream");
+        std::fs::write(upstream.join("config.yaml"), "model: demo\n").expect("upstream marker");
+
+        let own = user_home.join(".reformed-agent");
+        link_dir(&upstream, &own);
+        let refused_own = prepare_launch(
+            &argv(&["reformed-desktop"]),
+            None,
+            Some(user_home.to_path_buf()),
+        )
+        .expect_err("implicit .reformed-agent link to .hermes must fail");
+        assert_eq!(refused_own.exit_code(), 1);
+        assert!(refused_own.to_string().contains("Refusing to start"));
+        assert!(!upstream.join("desktop.lock").exists());
+        unlink_dir(&own);
+
+        let earlier = user_home.join(".hermes-agent-ultra");
+        link_dir(&upstream, &earlier);
+        let refused_earlier = prepare_launch(
+            &argv(&["reformed-desktop"]),
+            None,
+            Some(user_home.to_path_buf()),
+        )
+        .expect_err("adopted .hermes-agent-ultra link to .hermes must fail");
+        assert_eq!(refused_earlier.exit_code(), 1);
+        assert!(refused_earlier.to_string().contains("Refusing to start"));
+        assert!(!upstream.join("desktop.lock").exists());
     }
 }
