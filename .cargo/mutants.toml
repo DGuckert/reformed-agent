@@ -13,3 +13,9 @@ exclude_globs = [
     # Keep the sysfs and Win32 decoding, caching and status text in the mutation gate.
     "crates/hermes-cli/src/battery/hardware.rs",
 ]
+# Equivalent mutant: no input can tell it apart from the original.
+# - positive_duration_until: at target == now the duration is zero, which
+#   clamp_positive rejects.
+exclude_re = [
+    "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
+]

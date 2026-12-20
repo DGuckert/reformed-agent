@@ -11,6 +11,14 @@ use jiff::fmt::rfc2822::DateTimeParser as Rfc2822Parser;
 use jiff::Timestamp;
 use reqwest::header::HeaderMap;
 
+pub mod error_body_reset;
+
+pub use error_body_reset::{parse_reset_delay_from_error_body, resolve_retry_delay_from_sources};
+
+use error_body_reset::{
+    apply_retry_after_fallback, exhausted_fallback_wait, resolve_exhausted_deadline, ResetCandidate,
+};
+
 /// Default wait when remaining requests reach zero without a reset header.
 const DEFAULT_EXHAUSTED_BACKOFF: Duration = Duration::from_secs(1);
 /// Upper bound on any parsed wait duration (7 days = 604,800 s) to prevent overflow or stalls.
@@ -124,10 +132,10 @@ impl RateLimitTracker {
             return Some(wait);
         }
         if state.remaining == Some(0) {
-            return match state.reset_at {
-                Some(reset_at) => remaining_wait(Some(reset_at), now),
-                None => Some(DEFAULT_EXHAUSTED_BACKOFF),
-            };
+            // A bucket with no known reset keeps the default backoff once known resets pass.
+            let unknown = state.reset_at.is_none() || state.exhausted.values().any(Option::is_none);
+            return remaining_wait(state.reset_at, now)
+                .or(unknown.then_some(DEFAULT_EXHAUSTED_BACKOFF));
         }
         None
     }
@@ -145,15 +153,28 @@ impl RateLimitTracker {
         self.update_from_headers_at(headers, Instant::now(), SystemTime::now());
     }
 
+    /// Update rate limit state from HTTP response headers and an optional 429 error body.
+    pub fn update_from_headers_and_body(&self, headers: &HeaderMap, error_body: Option<&str>) {
+        self.update_from_response_at(headers, error_body, Instant::now(), SystemTime::now());
+    }
+
     fn update_from_headers_at(&self, headers: &HeaderMap, now: Instant, now_system: SystemTime) {
+        self.update_from_response_at(headers, None, now, now_system);
+    }
+
+    fn update_from_response_at(
+        &self,
+        headers: &HeaderMap,
+        error_body: Option<&str>,
+        now: Instant,
+        now_system: SystemTime,
+    ) {
         let _ = self.state.lock().ok().map(|mut state| {
             let buckets = collect_buckets(headers, now_system);
-            apply_buckets(&mut state, &buckets, now);
-            if let Some(deadline) = parse_retry_after_headers(headers, now_system)
-                .and_then(|wait| now.checked_add(wait))
-            {
-                state.retry_after = Some(deadline);
-            }
+            let body_wait =
+                error_body.and_then(|body| parse_reset_delay_from_error_body(body, now_system));
+            apply_buckets(&mut state, &buckets, body_wait, now);
+            apply_retry_after_fallback(&mut state, headers, &buckets, body_wait, now, now_system);
         });
     }
 
@@ -266,10 +287,11 @@ fn parse_bucket_status(status: &str) -> Option<bool> {
 fn apply_buckets(
     state: &mut RateLimitState,
     buckets: &BTreeMap<BucketKey, BucketInfo>,
+    body_wait: Option<Duration>,
     now: Instant,
 ) {
     if buckets.values().any(BucketInfo::is_exhausted) {
-        apply_exhausted_buckets(state, buckets, now);
+        apply_exhausted_buckets(state, buckets, body_wait, now);
     } else if let Some(min_rem) = buckets.values().filter_map(|info| info.remaining).min() {
         clear_exhaustion(state, Some(min_rem));
     } else if buckets.values().any(|info| info.has_status) {
@@ -288,22 +310,24 @@ fn clear_exhaustion(state: &mut RateLimitState, remaining: Option<u64>) {
 fn apply_exhausted_buckets(
     state: &mut RateLimitState,
     buckets: &BTreeMap<BucketKey, BucketInfo>,
+    body_wait: Option<Duration>,
     now: Instant,
 ) {
     let mut next_exhausted = BTreeMap::new();
+    let response_wait = exhausted_fallback_wait(buckets, body_wait);
     for (key, info) in buckets.iter().filter(|(_, info)| info.is_exhausted()) {
-        let (wait, saw_raw) = exhausted_bucket_reset(key, info, buckets);
+        let own = ResetCandidate {
+            wait: info.reset,
+            saw_raw: info.has_raw_reset,
+        };
+        let sibling = sibling_bucket_reset(key, buckets);
         let prev_active = state
             .exhausted
             .get(key)
             .copied()
             .flatten()
             .filter(|&deadline| remaining_wait(Some(deadline), now).is_some());
-        let deadline = match (wait, saw_raw) {
-            (Some(dur), _) => now.checked_add(dur).or(prev_active),
-            (None, true) => prev_active,
-            (None, false) => None,
-        };
+        let deadline = resolve_exhausted_deadline(own, sibling, response_wait, prev_active, now);
         next_exhausted.insert(key.clone(), deadline);
     }
     state.remaining = Some(0);
@@ -324,56 +348,32 @@ fn apply_reset_only_updates(
     state.reset_at = state.exhausted.values().copied().flatten().max();
 }
 
-fn merge_reset_candidate(
-    acc: (Option<Duration>, bool),
-    candidate: (Option<Duration>, bool),
-) -> (Option<Duration>, bool) {
-    let best = match (acc.0, candidate.0) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
-    };
-    (best, acc.1 || candidate.1)
-}
-
-fn exhausted_bucket_reset(
+fn sibling_bucket_reset(
     key: &BucketKey,
-    info: &BucketInfo,
     buckets: &BTreeMap<BucketKey, BucketInfo>,
-) -> (Option<Duration>, bool) {
+) -> ResetCandidate {
     match key {
-        BucketKey::Generic => generic_bucket_reset(info, buckets),
-        BucketKey::XRequests | BucketKey::XTokens => scoped_x_bucket_reset(info, buckets),
-        BucketKey::Anthropic(_) => (info.reset, info.has_raw_reset),
+        BucketKey::Generic => buckets
+            .iter()
+            .filter(|(k, b)| {
+                matches!(k, BucketKey::XRequests | BucketKey::XTokens) && b.remaining.is_none()
+            })
+            .fold(ResetCandidate::default(), |acc, (_, b)| ResetCandidate {
+                wait: match (acc.wait, b.reset) {
+                    (Some(a), Some(c)) => Some(a.max(c)),
+                    (a, c) => a.or(c),
+                },
+                saw_raw: acc.saw_raw || b.has_raw_reset,
+            }),
+        BucketKey::XRequests | BucketKey::XTokens => buckets
+            .get(&BucketKey::Generic)
+            .filter(|g| g.remaining.is_none())
+            .map_or(ResetCandidate::default(), |g| ResetCandidate {
+                wait: g.reset,
+                saw_raw: g.has_raw_reset,
+            }),
+        BucketKey::Anthropic(_) => ResetCandidate::default(),
     }
-}
-
-fn scoped_x_bucket_reset(
-    info: &BucketInfo,
-    buckets: &BTreeMap<BucketKey, BucketInfo>,
-) -> (Option<Duration>, bool) {
-    if info.has_raw_reset {
-        return (info.reset, true);
-    }
-    buckets
-        .get(&BucketKey::Generic)
-        .filter(|g| g.remaining.is_none())
-        .map_or((None, false), |g| (g.reset, g.has_raw_reset))
-}
-
-fn generic_bucket_reset(
-    info: &BucketInfo,
-    buckets: &BTreeMap<BucketKey, BucketInfo>,
-) -> (Option<Duration>, bool) {
-    if info.has_raw_reset {
-        return (info.reset, true);
-    }
-    buckets
-        .iter()
-        .filter(|(key, b)| {
-            matches!(key, BucketKey::XRequests | BucketKey::XTokens) && b.remaining.is_none()
-        })
-        .map(|(_, b)| (b.reset, b.has_raw_reset))
-        .fold((None, false), merge_reset_candidate)
 }
 
 fn parse_retry_after_headers(headers: &HeaderMap, now_system: SystemTime) -> Option<Duration> {
