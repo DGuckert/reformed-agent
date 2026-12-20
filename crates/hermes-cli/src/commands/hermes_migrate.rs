@@ -7,13 +7,15 @@
 //! it created.
 
 mod cron;
+mod cron_import;
+mod document;
 mod mcp;
 mod state_db;
 #[cfg(test)]
 mod tests;
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use hermes_agent::session_persistence::SessionPersistence;
@@ -28,8 +30,6 @@ use super::hermes_history::{
 const FILES: [&str; 3] = ["config.yaml", ".env", "SOUL.md"];
 /// Folders copied as trees.
 const TREES: [&str; 4] = ["memories", "skills", "plugins", "scripts"];
-/// Largest configuration or cron document read into memory.
-const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct MigrateRequest<'a> {
     pub from: &'a Path,
@@ -513,100 +513,6 @@ impl<'a> Run<'a> {
             AgentError::Config(reason) => self.problem(format!("state.db: {reason}")),
             error => self.problem(format!("state.db: {error}")),
         }
-    }
-
-    fn cron(&mut self) -> io::Result<()> {
-        let from = self.from.join("cron").join("jobs.json");
-        match source(&from) {
-            Source::Missing => {
-                self.line("cron/jobs.json: not in the Hermes home".into());
-                return Ok(());
-            }
-            Source::Dir | Source::Other => {
-                self.line("cron/jobs.json: skipped, not a regular file".into());
-                return Ok(());
-            }
-            Source::File => {}
-        }
-        let mut bytes = Vec::new();
-        open_regular(&from)?
-            .take(MAX_DOCUMENT_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
-            self.problem("cron/jobs.json: larger than 64 MiB".into());
-            return Ok(());
-        }
-        let jobs = match cron::jobs(&bytes) {
-            Ok(jobs) => jobs,
-            Err(reason) => {
-                self.problem(format!("cron/jobs.json: {reason}"));
-                return Ok(());
-            }
-        };
-        let folder = self.to.join("cron");
-        let usable = match fs::symlink_metadata(&folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if let Some(writer) = self.writer.as_deref_mut() {
-                    writer.mkdir(&folder)?;
-                }
-                true
-            }
-            Ok(meta) => meta.is_dir(),
-            Err(_) => false,
-        };
-        if !usable {
-            self.line("cron/jobs.json: skipped, cron in the Reformed home is not a folder".into());
-            return Ok(());
-        }
-        let now = jiff::Timestamp::now();
-        let scripts = self.from.join("scripts");
-        let mut ids = std::collections::HashSet::new();
-        let (mut written, mut skipped) = (0, 0);
-        let mut details = Vec::new();
-        for (position, job) in jobs.iter().enumerate() {
-            let label = cron::label(job, position + 1);
-            let outcome = match cron::convert(job, now, &scripts) {
-                Err(reason) => Err(reason),
-                Ok((job, note)) => {
-                    let path = folder.join(format!("{}.json", job.id));
-                    if !ids.insert(job.id.to_ascii_lowercase()) {
-                        Err("another job has the same id".into())
-                    } else if present(&path) {
-                        Err("already in the Reformed home and left unchanged".into())
-                    } else {
-                        if let Some(writer) = self.writer.as_deref_mut() {
-                            let bytes =
-                                serde_json::to_vec_pretty(&job).map_err(io::Error::other)?;
-                            writer.write_new(&bytes, &path)?;
-                        }
-                        Ok(note)
-                    }
-                }
-            };
-            match outcome {
-                Ok(note) => {
-                    written += 1;
-                    details.push(format!("  job {label}: {note}"));
-                }
-                Err(reason) => {
-                    skipped += 1;
-                    details.push(format!("  job {label}: skipped, {reason}"));
-                }
-            }
-        }
-        let verb = if self.writer.is_some() {
-            "written"
-        } else {
-            "to write"
-        };
-        self.line(format!(
-            "cron/jobs.json: {written} jobs {verb} paused, {skipped} skipped"
-        ));
-        self.report.lines.extend(details);
-        if written > 0 {
-            self.line("  Check each job, then start it with `reformed cron resume <id>`.".into());
-        }
-        Ok(())
     }
 }
 

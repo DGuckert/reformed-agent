@@ -192,3 +192,27 @@ fn cron_skipped_when_target_cron_cannot_be_inspected() {
         .iter()
         .any(|line| line == "cron/jobs.json: skipped, cron in the Reformed home is not a folder"));
 }
+
+#[test]
+fn cron_resume_hint_follows_only_written_jobs() {
+    let hint = "  Check each job, then start it with `reformed cron resume <id>`.";
+    for (jobs, summary, hinted) in [
+        (
+            r#"[{"id": "CON", "prompt": "x", "schedule": {"kind": "cron", "expr": "* * * * *"}}]"#,
+            "cron/jobs.json: 0 jobs to write paused, 1 skipped",
+            false,
+        ),
+        (
+            r#"[{"id": "a1b2c3", "prompt": "x", "schedule": {"kind": "cron", "expr": "0 9 * * 1"}}]"#,
+            "cron/jobs.json: 1 jobs to write paused, 0 skipped",
+            true,
+        ),
+    ] {
+        let (_root, from, to) = homes();
+        fs::create_dir(from.join("cron")).unwrap();
+        fs::write(from.join("cron").join("jobs.json"), jobs).unwrap();
+        let lines = dry_run(&from, &to).lines;
+        assert!(lines.iter().any(|line| line == summary), "{lines:?}");
+        assert_eq!(lines.iter().any(|line| line == hint), hinted, "{lines:?}");
+    }
+}

@@ -1,30 +1,20 @@
 //! Convert Hermes' named MCP servers into the two files read by the Rust CLI.
 //! Never include a parser diagnostic, a server name or a value in a report.
 
-use super::{open_regular, present, Run};
+use super::document::read_document;
+use super::{present, Run};
 use crate::mcp_config::parse_mcp_config_json;
 use serde_yaml::{Mapping, Value};
-use std::io::{self, Read};
+use std::io;
+use std::path::Path;
 
 const RECORDS: &str = "mcp_servers.json";
 const CONFIG: &str = "config.yaml";
 
 impl Run<'_> {
     pub(super) fn config(&mut self) -> io::Result<()> {
-        let mut bytes = Vec::new();
-        open_regular(&self.from.join(CONFIG))?
-            .take(super::MAX_DOCUMENT_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > super::MAX_DOCUMENT_BYTES {
-            self.problem("config.yaml: larger than 64 MiB".into());
+        let Some((bytes, records)) = self.read_config()? else {
             return Ok(());
-        }
-        let records = match convert(&mut bytes) {
-            Ok(records) => records,
-            Err(reason) => {
-                self.problem(format!("config.yaml: {reason}"));
-                return Ok(());
-            }
         };
         let target = self.to.join(RECORDS);
         if records.is_some() && present(&target) {
@@ -33,12 +23,7 @@ impl Run<'_> {
             );
             return Ok(());
         }
-        if let Some(writer) = self.writer.as_deref_mut() {
-            if let Some(json) = &records {
-                writer.write_new(json.as_bytes(), &target)?;
-            }
-            writer.write_new(&bytes, &self.to.join(CONFIG))?;
-        }
+        self.write_config(&bytes, records.as_deref(), &target)?;
         let action = self.copied();
         self.line(if records.is_some() {
             format!("config.yaml: {action} with named mcp_servers as a list and launch settings in mcp_servers.json")
@@ -46,6 +31,37 @@ impl Run<'_> {
             format!("config.yaml: {action}")
         });
         Ok(())
+    }
+
+    /// The configuration bytes and any server records, or `None` after
+    /// reporting why it cannot be migrated.
+    fn read_config(&mut self) -> io::Result<Option<(Vec<u8>, Option<String>)>> {
+        let Some(mut bytes) = read_document(&self.from.join(CONFIG))? else {
+            self.problem("config.yaml: larger than 64 MiB".into());
+            return Ok(None);
+        };
+        match convert(&mut bytes) {
+            Ok(records) => Ok(Some((bytes, records))),
+            Err(reason) => {
+                self.problem(format!("config.yaml: {reason}"));
+                Ok(None)
+            }
+        }
+    }
+
+    fn write_config(
+        &mut self,
+        bytes: &[u8],
+        records: Option<&str>,
+        target: &Path,
+    ) -> io::Result<()> {
+        let Some(writer) = self.writer.as_deref_mut() else {
+            return Ok(());
+        };
+        if let Some(json) = records {
+            writer.write_new(json.as_bytes(), target)?;
+        }
+        writer.write_new(bytes, &self.to.join(CONFIG))
     }
 }
 
