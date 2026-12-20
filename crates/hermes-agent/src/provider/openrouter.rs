@@ -191,6 +191,30 @@ impl OpenRouterProvider {
         ctrl
     }
 
+    /// [`Self::merge_extra_body`] for a chat request: also keeps the strict
+    /// tool-call flag that `merge_extra_body` strips. `GenericProvider` reads it
+    /// to put replayed tool calls in the OpenAI wire shape (`type` + nested
+    /// `function`) and never sends it on the wire. Dropping it made OpenRouter
+    /// replay flat `{id, name, arguments}` tool calls, which strict backends
+    /// reject with `missing field \`function\``.
+    fn merge_extra_body_for_request(extra_body: Option<&Value>) -> Option<Value> {
+        let mut merged = Self::merge_extra_body(extra_body);
+        let strict = extra_body
+            .and_then(|v| {
+                v.get("strict_tool_calls")
+                    .or_else(|| v.get("strict_api"))
+                    .or_else(|| v.get("provider_strict"))
+            })
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if strict {
+            if let Some(Value::Object(map)) = merged.as_mut() {
+                map.insert("strict_api".to_string(), Value::Bool(true));
+            }
+        }
+        merged
+    }
+
     /// Merge OpenRouter-specific parameters into extra_body.
     fn merge_extra_body(extra_body: Option<&Value>) -> Option<Value> {
         let Some(Value::Object(map)) = extra_body else {
@@ -377,7 +401,7 @@ impl LlmProvider for OpenRouterProvider {
         let effective_model = model.unwrap_or(&self.inner.model);
         let cache_control = Self::parse_response_cache_control(extra_body);
         let provider = self.prepare_chat_provider(effective_model, extra_body, cache_control);
-        let merged_extra = Self::merge_extra_body(extra_body);
+        let merged_extra = Self::merge_extra_body_for_request(extra_body);
 
         // Use GenericProvider for the actual request
         provider.check_rate_limit().await;
@@ -436,7 +460,7 @@ impl LlmProvider for OpenRouterProvider {
                 effective_model,
                 extra_body,
             ));
-        let merged_extra = Self::merge_extra_body(extra_body);
+        let merged_extra = Self::merge_extra_body_for_request(extra_body);
 
         provider.chat_completion_stream(
             messages,
