@@ -301,14 +301,20 @@ pub fn normalize_hermes_home_env() {
     }
 }
 
-/// The user's home directory: `HOME`, else `USERPROFILE`, ignoring empty
-/// values; `.` when neither is set.
-pub fn user_home_dir() -> PathBuf {
+/// The home the environment names: `HOME`, else `USERPROFILE`, ignoring
+/// empty values. Windows sign-in discovery reads it, so the file-write guard
+/// protects it too.
+pub fn env_home_dir() -> Option<PathBuf> {
     ["HOME", "USERPROFILE"]
         .into_iter()
         .filter_map(std::env::var_os)
         .find(|home| !home.is_empty())
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        .map(PathBuf::from)
+}
+
+/// The user's home directory: [`env_home_dir`], else `.`.
+pub fn user_home_dir() -> PathBuf {
+    env_home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Hermes state root directory (same rule as CLI `--config-dir` / gateway data).

@@ -252,6 +252,40 @@ fn write_deny_keeps_home_rules_when_home_is_empty() {
     assert_eq!(denied, Some(true));
 }
 
+// Windows sign-in discovery reads HOME, else USERPROFILE, before the profile folder.
+#[cfg(windows)]
+#[test]
+fn write_deny_protects_the_login_home_beside_the_profile_folder() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (home, userprofile) = (tmp.path().join("home"), tmp.path().join("userprofile"));
+    let creds = Path::new(".qwen/oauth_creds.json");
+    // The real profile folder is judged only by path, through a file that is not a sign-in.
+    let profile_key = dirs::home_dir()
+        .expect("profile folder")
+        .join(".ssh/authorized_keys");
+    let judge = |home_var: Option<&Path>| {
+        let vars = [
+            ("HOME", home_var),
+            ("USERPROFILE", Some(userprofile.as_path())),
+            ("HERMES_HOME", None),
+            ("REFORMED_AGENT_HOME", None),
+            ("HERMES_AUTH_FILE", None),
+            ("HERMES_WRITE_SAFE_ROOT", None),
+            ("TERMINAL_CWD", None),
+        ];
+        with_env(&vars, || {
+            [&home, &userprofile, &tmp.path().join("unrelated")]
+                .map(|root| is_write_denied(&root.join(creds)))
+                .into_iter()
+                .chain([is_write_denied(&profile_key)])
+                .collect::<Vec<_>>()
+        })
+    };
+    // [HOME folder, USERPROFILE folder, unrelated folder, profile folder]
+    assert_eq!(judge(None), [false, true, false, true]);
+    assert_eq!(judge(Some(&home)), [true, false, false, true]);
+}
+
 #[test]
 fn write_safe_root_expands_tilde_and_ignores_absent_root() {
     let tmp = tempfile::tempdir().expect("tempdir");
