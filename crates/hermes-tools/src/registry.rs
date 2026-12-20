@@ -1532,10 +1532,10 @@ mod tests {
         let elapsed = start.elapsed();
         let ns_per_op = elapsed.as_nanos() / (iters as u128 * 2);
         println!("registry_tool_result_ns_per_op={}", ns_per_op);
+        // Coverage instrumentation (`cfg(coverage)`) slows every call, so it skips the speed gate.
         assert!(
-            ns_per_op < 300_000,
-            "registry tool_result fast-path regressed: {} ns/op",
-            ns_per_op
+            cfg!(coverage) || ns_per_op < 300_000,
+            "registry tool_result fast-path regressed: {ns_per_op} ns/op"
         );
     }
 

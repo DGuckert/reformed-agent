@@ -442,14 +442,9 @@ async fn quorum_keeps_synthesis_when_the_voter_artifact_cannot_be_parsed() {
         ],
     )
     .await;
-    let home = temp.path().to_path_buf();
     let incomplete = b"{\"voters\": [";
     quorum_survey_request("survey-summary", &fixture_key)
-        .respond_with(move |_: &wiremock::Request| {
-            let path = quorum_artifact_path(&home);
-            std::fs::write(path, incomplete).unwrap();
-            quorum_survey_response("survey-summary", synthesis)
-        })
+        .respond_with(overwrite_artifact_then_reply(temp.path(), incomplete, synthesis))
         .expect(1)
         .mount(&server)
         .await;
@@ -457,10 +452,20 @@ async fn quorum_keeps_synthesis_when_the_voter_artifact_cannot_be_parsed() {
     let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
     assert!(run_survey_quorum(&mut app, &server).await.unwrap());
     assert_eq!(App::extract_last_assistant_output(&app.messages), synthesis);
-    assert_eq!(
-        std::fs::read(quorum_artifact_path(temp.path())).unwrap(),
-        incomplete
-    );
+    let artifact = tokio::fs::read(quorum_artifact_path(temp.path())).await;
+    assert_eq!(artifact.unwrap(), incomplete);
+}
+
+fn overwrite_artifact_then_reply(
+    home: &Path,
+    bytes: &'static [u8],
+    synthesis: &'static str,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    let home = home.to_path_buf();
+    move |_| {
+        std::fs::write(quorum_artifact_path(&home), bytes).unwrap();
+        quorum_survey_response("survey-summary", synthesis)
+    }
 }
 
 #[test]
@@ -510,187 +515,4 @@ async fn assert_quorum_requests(server: &MockServer) {
     }));
 }
 
-#[tokio::test]
-async fn quorum_auth_refresh_empty_output_and_autosave_skip() {
-    use base64::{engine::general_purpose, Engine as _};
-    use wiremock::matchers::header;
-
-    // Keep the synthetic voter stable when the local provider catalogue changes.
-    const NOUS_VOTER: &str = "fixture-voter-20260101";
-
-    let _lock = test_env_lock::lock_async().await;
-    let temp = tempfile::tempdir().unwrap();
-    let _env = configure_quorum_fixture_environment(temp.path());
-    let _extra = EnvSnapshot::capture(&[
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "HERMES_QUORUM_VOTER_RETRY_LIMIT",
-        "HERMES_NOUS_OAUTH_FILE",
-        "HERMES_PORTAL_BASE_URL",
-        "NOUS_INFERENCE_BASE_URL",
-        "HERMES_AUTO_NOUS_REAUTH",
-        "HERMES_TOKEN_STORE_KEY_B64",
-        "NOUS_API_KEY",
-    ]);
-    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NOUS_API_KEY"] {
-        std::env::remove_var(key);
-    }
-    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-    std::env::set_var("HERMES_QUORUM_VOTER_PASSES", "1");
-    std::env::set_var("HERMES_QUORUM_VOTER_RETRY_LIMIT", "2");
-
-    let server = MockServer::start().await;
-    let fixture_key = format!("fixture-{}", uuid::Uuid::new_v4());
-    let jwt = |sub: &str| {
-        let claims = serde_json::json!({
-            "sub": sub,
-            "exp": jiff::Timestamp::now().as_second() + 3600,
-            "scope": "inference:invoke",
-        });
-        format!(
-            "e30.{}.fixture",
-            general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
-        )
-    };
-    let initial_key = jwt("original");
-    let refreshed_key = jwt("refreshed");
-    std::fs::create_dir_all(temp.path().join("auth")).unwrap();
-    let legacy_nous = temp.path().join("nous-oauth.json");
-    std::fs::write(
-        &legacy_nous,
-        serde_json::json!({
-            "client_id": "fixture-client",
-            "scope": "inference:invoke",
-            "token_type": "Bearer",
-            "access_token": initial_key,
-            "refresh_token": "fixture-nous-refresh",
-            "portal_base_url": server.uri(),
-            "inference_base_url": server.uri(),
-            "obtained_at": hermes_core::time::now_rfc3339(),
-        })
-        .to_string(),
-    )
-    .unwrap();
-    std::env::set_var("HERMES_NOUS_OAUTH_FILE", &legacy_nous);
-    std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());
-    std::env::set_var("NOUS_INFERENCE_BASE_URL", server.uri());
-    std::env::set_var("HERMES_AUTO_NOUS_REAUTH", "off");
-    std::env::set_var(
-        "HERMES_TOKEN_STORE_KEY_B64",
-        general_purpose::STANDARD.encode([0u8; 32]),
-    );
-
-    // 1. OAuth refresh endpoint returns a new Nous bearer token.
-    Mock::given(method("POST"))
-        .and(path("/api/oauth/token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "access_token": refreshed_key,
-            "refresh_token": "fixture-nous-refresh-next",
-            "expires_in": 3600,
-        })))
-        .expect(1..)
-        .mount(&server)
-        .await;
-
-    // The first Nous request returns 401. The refreshed credential succeeds.
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .and(wiremock::matchers::body_partial_json(
-            serde_json::json!({"model": NOUS_VOTER}),
-        ))
-        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
-            "error": {"message": "401 unauthorized token"}
-        })))
-        .with_priority(1)
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .and(header(
-            "Authorization",
-            format!("Bearer {refreshed_key}").as_str(),
-        ))
-        .and(wiremock::matchers::body_partial_json(
-            serde_json::json!({"model": NOUS_VOTER}),
-        ))
-        .respond_with(quorum_survey_response(
-            NOUS_VOTER,
-            "Heron confirmed after refresh.",
-        ))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    // 3. survey-b succeeds, survey-c returns empty output, survey-summary synthesizes.
-    mock_quorum_surveys(
-        &server,
-        &fixture_key,
-        &[
-            ("survey-b", "Heron spotted by the bridge."),
-            ("survey-c", "   "),
-            ("survey-summary", "Two voters confirmed the heron."),
-        ],
-    )
-    .await;
-
-    // Block sessions.db with a directory so quorum autosave logs a warning and continues.
-    std::fs::create_dir_all(temp.path().join("sessions.db")).unwrap();
-
-    set_quorum_policy(
-        true,
-        Some(3),
-        Some(vec![
-            format!("nous:{NOUS_VOTER}"),
-            "custom:survey-b".into(),
-            "custom:survey-c".into(),
-        ]),
-    )
-    .unwrap();
-
-    let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
-    Arc::make_mut(&mut app.config).llm_providers.insert(
-        "nous".to_string(),
-        LlmProviderConfig {
-            base_url: Some(server.uri()),
-            api_key: None,
-            models: vec![NOUS_VOTER.to_string()],
-            request_timeout_seconds: Some(5.0),
-            ..Default::default()
-        },
-    );
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    app.set_stream_handle(Some(StreamHandle::from(tx)));
-    app.quorum_armed_once = true;
-
-    tokio::time::timeout(std::time::Duration::from_secs(20), app.run_agent())
-        .await
-        .expect("run_agent quorum timed out")
-        .expect("quorum run_agent should succeed");
-
-    assert_eq!(
-        App::extract_last_assistant_output(&app.messages),
-        "Two voters confirmed the heron."
-    );
-    let mut saw_done = false;
-    while let Ok(ev) = rx.try_recv() {
-        if matches!(ev, crate::tui::Event::AgentDone) {
-            saw_done = true;
-        }
-    }
-    assert!(saw_done, "quorum should emit AgentDone on stream_handle");
-    let report = read_quorum_artifact(temp.path());
-    assert_eq!(report["voters"][0]["status"], "ok");
-    assert_eq!(report["voters"][1]["status"], "ok");
-    assert_eq!(report["voters"][2]["status"], "error");
-    assert!(
-        report["voters"][2]["error"]
-            .as_str()
-            .unwrap()
-            .contains("empty assistant output"),
-        "{}",
-        report["voters"][2]
-    );
-}
+include!("quorum_auth_refresh.rs");
