@@ -686,6 +686,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
     strategy:
+      fail-fast: false
       matrix:
         target:
           - x86_64-unknown-linux-gnu
@@ -708,6 +709,33 @@ jobs:
           if ! command -v cross >/dev/null 2>&1; then
             cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
           fi
+      - name: Pull pinned cross container image with retry
+        run: |
+          image=$(awk -v section="[target.${{ matrix.target }}]" '
+            $0 == section { in_target = 1; next }
+            /^\[/ { in_target = 0 }
+            in_target && $1 == "image" {
+              gsub(/^[^"]*"|"[^"]*$/, "")
+              print
+              exit
+            }
+          ' Cross.toml)
+          if [ -z "$image" ]; then
+            echo "Missing image pin for ${{ matrix.target }} in Cross.toml" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Failed to pull $image after 3 attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Transient pull failure on attempt $attempt; retrying in ${delay}s..." >&2
+            sleep "$delay"
+          done
       - name: Cross build hermes
         env:
           FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
