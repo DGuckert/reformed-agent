@@ -484,11 +484,11 @@ fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
         return true;
     };
     let account = dirs::home_dir();
-    // On Windows the backend expands HOME, but the known folder ignores it.
-    // Keep both roots protected when the terminal uses a separate home.
+    // On Windows the backend and sign-in discovery use HOME, else USERPROFILE,
+    // but the known folder ignores both. Keep both roots protected.
     #[cfg(windows)]
-    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-        let home = Path::new(&home);
+    if let Some(home) = hermes_config::paths::env_home_dir() {
+        let home = home.as_path();
         if Some(home) != account.as_deref()
             && is_expanded_write_denied(&path, Some(home), None, None, None)
         {

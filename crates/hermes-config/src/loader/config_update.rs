@@ -34,6 +34,14 @@ fn lock_path(target: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Serialise updates to a store whose leaf is never a symlink. Hold the
+/// returned file from before the read until after the atomic replacement.
+/// Keep the sibling lock file in place so queued writers share one lock.
+pub fn lock_for_update(target: &Path) -> Result<File, ConfigError> {
+    fs::create_dir_all(target_parent(target)).map_err(io_to_config_error)?;
+    lock_profile(target, LOCK_TIMEOUT)
+}
+
 fn lock_profile(target: &Path, timeout: Duration) -> Result<File, ConfigError> {
     let path = lock_path(target);
     if let Err(err) = create_profile_temp_file(&path, &path) {

@@ -2439,7 +2439,7 @@ include!("loader/user_config_patch.rs");
 
 mod config_path;
 mod config_update;
-pub use config_update::{persist_model_selection, UserConfigEdit};
+pub use config_update::{lock_for_update, persist_model_selection, UserConfigEdit};
 mod record;
 pub use record::create_new_owner_only_text;
 

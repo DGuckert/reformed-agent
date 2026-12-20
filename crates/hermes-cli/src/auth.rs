@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use std::{fs::TryLockError, net::TcpListener};
 
 use base64::engine::general_purpose::{
     URL_SAFE as BASE64_URL_SAFE, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
@@ -119,7 +119,7 @@ async fn acquire_nous_refresh_lock_async(path: &Path) -> Result<std::fs::File, A
     let file = run_blocking_io(move || open_auth_store_lock_file(&open_path, ".nous-refresh.lock"))
         .await?;
     while let Err(err) = file.try_lock() {
-        let wait = matches!(err, std::fs::TryLockError::WouldBlock).then_some(());
+        let wait = matches!(err, TryLockError::WouldBlock).then_some(());
         wait.ok_or_else(|| auth_store_lock_err(path, err))?;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -347,7 +347,7 @@ fn openai_oauth_discovery_paths(extra_env_vars: &[&str]) -> Vec<PathBuf> {
             }
         }
     }
-    if let Some(home) = crate::account_home() {
+    if let Some(home) = crate::login_home() {
         candidates.push(home.join(".codex").join("auth.json"));
         candidates.push(home.join(".pi").join("agent").join("auth.json"));
     }
@@ -356,7 +356,7 @@ fn openai_oauth_discovery_paths(extra_env_vars: &[&str]) -> Vec<PathBuf> {
 
 fn hermes_auth_store_discovery_paths() -> Vec<PathBuf> {
     let mut candidates = vec![auth_json_path()];
-    if let Some(home) = crate::account_home() {
+    if let Some(home) = crate::login_home() {
         candidates.push(home.join(".hermes").join("auth.json"));
         candidates.push(home.join(".reformed-agent").join("auth.json"));
     }
@@ -502,7 +502,7 @@ fn anthropic_oauth_discovery_paths() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(trimmed).join(".credentials.json"));
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::login_home() {
         candidates.push(home.join(".claude").join(".credentials.json"));
         candidates.push(home.join(".hermes").join(".anthropic_oauth.json"));
     }
@@ -733,7 +733,7 @@ fn nous_oauth_discovery_paths() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(trimmed));
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::login_home() {
         candidates.push(home.join(".hermes").join(".nous_oauth.json"));
     }
     existing_unique_paths(candidates)

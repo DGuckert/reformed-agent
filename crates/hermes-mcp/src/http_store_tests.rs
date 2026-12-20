@@ -16,6 +16,87 @@ fn sample_server(name: &str, url: &str) -> NamedHttpMcpServer {
 }
 
 #[test]
+fn bare_filename_roundtrips_without_creating_an_empty_parent() {
+    let file = tempfile::NamedTempFile::new_in(".")
+        .unwrap()
+        .into_temp_path();
+    let store = HttpMcpServerStore::new(file.file_name().unwrap());
+    let server = sample_server("bare", "https://example.com/mcp");
+    let mut lock = file.as_os_str().to_owned();
+    lock.push(".lock");
+    assert!(!Path::new(&lock).try_exists().unwrap());
+    fs::remove_file(&file).unwrap();
+    store.upsert(server.clone()).unwrap();
+    assert_eq!(store.get("bare").unwrap(), Some(server));
+    assert!(store.remove("bare").unwrap());
+    fs::remove_file(lock).unwrap();
+}
+
+#[test]
+fn oversized_update_keeps_the_previous_store_readable() {
+    let dir = tempdir().unwrap();
+    let store = HttpMcpServerStore::in_dir(dir.path());
+    let mut server = sample_server("first", "https://example.com/mcp");
+    server.headers = (0..MAX_HEADERS_PER_SERVER)
+        .map(|i| (format!("x-field-{i}"), "x".repeat(MAX_HEADER_VALUE_LEN)))
+        .collect();
+    for i in 0..7 {
+        server.name = format!("server-{i}");
+        store.upsert(server.clone()).unwrap();
+    }
+    let before = fs::read(store.path()).unwrap();
+    server.name = "too-large".into();
+    let err = store.upsert(server).unwrap_err();
+    assert!(matches!(err, McpError::Config(message) if message.contains("bytes")));
+    assert_eq!(fs::read(store.path()).unwrap(), before);
+    assert_eq!(store.list().unwrap().len(), 7);
+}
+
+#[test]
+fn overlapping_store_updates_preserve_both_writes_and_the_removal() {
+    let dir = tempdir().unwrap();
+    let store = HttpMcpServerStore::in_dir(dir.path());
+    let mut old = sample_server("old", "https://example.com/old");
+    old.headers = (0..MAX_HEADERS_PER_SERVER)
+        .map(|i| (format!("x-field-{i}"), "x".repeat(MAX_HEADER_VALUE_LEN)))
+        .collect();
+    store.upsert(old).unwrap();
+    let ready = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for name in ["a", "b"] {
+            let writer = HttpMcpServerStore::in_dir(dir.path());
+            let ready = &ready;
+            scope.spawn(move || {
+                ready.wait();
+                writer
+                    .upsert(sample_server(name, "https://example.com/mcp"))
+                    .unwrap();
+            });
+        }
+        ready.wait();
+        assert!(store.remove("old").unwrap());
+    });
+    let names: Vec<_> = store.list().unwrap().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["a", "b"]);
+}
+
+#[test]
+fn invalid_store_lock_stops_both_mutations_before_saving() {
+    let dir = tempdir().unwrap();
+    let store = HttpMcpServerStore::in_dir(dir.path());
+    let server = sample_server("first", "https://example.com/mcp");
+    store
+        .save_map(&BTreeMap::from([(server.name.clone(), server.clone())]))
+        .unwrap();
+    fs::create_dir(dir.path().join("mcp-servers.json.lock")).unwrap();
+    assert!(store
+        .upsert(sample_server("other", "https://example.com/mcp"))
+        .is_err());
+    assert!(store.remove("first").is_err());
+    assert_eq!(store.list().unwrap(), [server]);
+}
+
+#[test]
 fn empty_store_crud_sorting_and_persistence_roundtrip() {
     let dir = tempdir().unwrap();
     let store = HttpMcpServerStore::in_dir(dir.path().join("nested"));

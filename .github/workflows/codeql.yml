@@ -110,6 +110,13 @@ jobs:
             echo "actions=$actions"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Test CodeQL language routing
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/codeql.yml scripts/test-codeql-routing.sh; then
+            bash scripts/test-codeql-routing.sh
+          fi
+
   analyze-rust:
     name: Analyze (rust)
     needs: [changes]
