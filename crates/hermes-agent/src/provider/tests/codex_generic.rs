@@ -429,31 +429,8 @@ async fn generic_and_anthropic_bench_a_pooled_key_that_gets_429() {
     assert_eq!(pool.get_key(), "key-b");
 }
 
-#[tokio::test]
-async fn generic_provider_covers_sanitization_probe_and_truncated_error_edges() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    let provider = GenericProvider::new("https://opencode.ai/zen/go", "k", "deepseek-reasoner");
-    provider.force_close_tcp_sockets();
-
-    // Non-recoverable probe error updates client_refreshed_at (lines 317-318) and fails fast (line 622).
-    *provider.client_refreshed_at.lock().unwrap() = Instant::now() - Duration::from_secs(600);
-    provider.maybe_refresh_stale_client("://invalid-url").await;
-    assert!(provider
-        .send_with_dead_connection_recovery("://invalid-url", "k", &serde_json::json!({}))
-        .await
-        .is_err());
-
-    // reasoning_effort already set alongside reasoning object (line 229).
-    let mut body = serde_json::json!({
-        "model": "deepseek-reasoner",
-        "reasoning_effort": "high",
-        "reasoning": {"enabled": true, "effort": "low"}
-    });
-    provider.apply_opencode_go_reasoning_controls(&mut body, "deepseek-reasoner");
-
-    // Tool call entry in strict sanitization (line 443).
+#[test]
+fn generic_provider_covers_strict_tool_call_sanitization_entry() {
     let mut asst = Message::assistant("hi");
     asst.tool_calls = Some(vec![hermes_core::ToolCall {
         id: "c1".into(),
@@ -463,8 +440,29 @@ async fn generic_provider_covers_sanitization_probe_and_truncated_error_edges() 
         },
         extra_content: None,
     }]);
-    let _ = GenericProvider::sanitize_messages_for_api(&[asst], true, "m", None, None);
+    let _ = GenericProvider::sanitize_messages_for_api(&[asst], true, "m", None, None, None);
+}
 
+#[tokio::test]
+async fn generic_provider_covers_sanitization_probe_and_truncated_error_edges() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    let provider = GenericProvider::new("https://opencode.ai/zen/go", "k", "deepseek-reasoner");
+    provider.force_close_tcp_sockets();
+    // Non-recoverable probe error updates client_refreshed_at (lines 317-318) and fails fast (line 622).
+    *provider.client_refreshed_at.lock().unwrap() = Instant::now() - Duration::from_secs(600);
+    provider.maybe_refresh_stale_client("://invalid-url").await;
+    assert!(provider
+        .send_with_dead_connection_recovery("://invalid-url", "k", &serde_json::json!({}))
+        .await
+        .is_err());
+    // reasoning_effort already set alongside reasoning object (line 229).
+    let mut body = serde_json::json!({
+        "model": "deepseek-reasoner",
+        "reasoning_effort": "high",
+        "reasoning": {"enabled": true, "effort": "low"}
+    });
+    provider.apply_opencode_go_reasoning_controls(&mut body, "deepseek-reasoner");
     // Moonshot / Gemini tool & schema sanitizers (lines 675, 699, 703, 715, 719, 742, 775).
     assert!(!is_moonshot_model("   "));
     let mut non_arr = serde_json::json!(1);

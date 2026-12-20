@@ -388,9 +388,16 @@ impl GenericProvider {
         effective_model: &str,
         profile: Option<&str>,
         extra_body: Option<&Value>,
+        request_extra_body: Option<&Value>,
     ) -> Value {
         let model_supports_vision =
             Self::supports_multimodal_tool_results(profile, effective_model, extra_body);
+        // The model on the wire once `chat_request_body` merges `request_extra_body`.
+        let mut wire = serde_json::json!({ "model": effective_model });
+        Self::merge_extra_body_fields(&mut wire, request_extra_body);
+        Self::restore_model_over_dynamic_alias(&mut wire, effective_model);
+        let wire_model = wire["model"].as_str().unwrap_or(effective_model);
+        let keep_signature = strict_tool_call::consumes_thought_signature(wire_model);
         let mut out = Vec::with_capacity(messages.len());
         let keep_empty_reasoning =
             provider_profiles::echoes_empty_reasoning(profile, effective_model);
@@ -401,63 +408,39 @@ impl GenericProvider {
                     obj.remove("reasoning_content");
                 }
             }
-            if let Some(parts) = api_msg
-                .get("content")
-                .and_then(|v| v.as_str())
-                .and_then(parse_acp_multimodal_parts)
-            {
-                let is_tool_message = api_msg
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .is_some_and(|role| role.eq_ignore_ascii_case("tool"));
-                let supports_tool_multimodal = profile
-                    .map(provider_profiles::supports_vision_tool_messages)
-                    .unwrap_or(true);
-                api_msg["content"] =
-                    if model_supports_vision && (!is_tool_message || supports_tool_multimodal) {
-                        Value::Array(parts)
-                    } else {
-                        Value::String(flatten_multimodal_parts_text(&parts))
-                    };
-            }
-            if !enabled {
-                out.push(api_msg);
-                continue;
-            }
-            if let Some(tool_calls) = api_msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
-                for obj in tool_calls.iter_mut().filter_map(Value::as_object_mut) {
-                    let id = obj.get("id").cloned();
-                    let function = obj.get("function").cloned().or_else(|| {
-                        let name = obj.get("name").and_then(|v| v.as_str())?.to_string();
-                        let args_raw = obj
-                            .get("arguments")
-                            .cloned()
-                            .unwrap_or_else(|| Value::String("{}".to_string()));
-                        let (args, _) = arguments_value_to_string(Some(&args_raw));
-                        Some(serde_json::json!({
-                            "name": name,
-                            "arguments": args,
-                        }))
-                    });
-                    let mut stripped = serde_json::Map::new();
-                    if let Some(v) = id {
-                        stripped.insert("id".to_string(), v);
-                    }
-                    stripped.insert(
-                        "type".to_string(),
-                        obj.get("type")
-                            .cloned()
-                            .unwrap_or_else(|| Value::String("function".to_string())),
-                    );
-                    if let Some(v) = function {
-                        stripped.insert("function".to_string(), v);
-                    }
-                    *obj = stripped;
-                }
+            Self::decode_multimodal_content(&mut api_msg, model_supports_vision, profile);
+            if enabled {
+                strict_tool_call::sanitize_tool_calls(&mut api_msg, keep_signature);
             }
             out.push(api_msg);
         }
         Value::Array(out)
+    }
+
+    fn decode_multimodal_content(
+        api_msg: &mut Value,
+        model_supports_vision: bool,
+        profile: Option<&str>,
+    ) {
+        if let Some(parts) = api_msg
+            .get("content")
+            .and_then(|v| v.as_str())
+            .and_then(parse_acp_multimodal_parts)
+        {
+            let is_tool_message = api_msg
+                .get("role")
+                .and_then(Value::as_str)
+                .is_some_and(|role| role.eq_ignore_ascii_case("tool"));
+            let supports_tool_multimodal = profile
+                .map(provider_profiles::supports_vision_tool_messages)
+                .unwrap_or(true);
+            api_msg["content"] =
+                if model_supports_vision && (!is_tool_message || supports_tool_multimodal) {
+                    Value::Array(parts)
+                } else {
+                    Value::String(flatten_multimodal_parts_text(&parts))
+                };
+        }
     }
 
     fn supports_multimodal_tool_results(
@@ -493,6 +476,18 @@ impl GenericProvider {
         hermes_core::sanitize_tool_schemas(Some(&formatted)).unwrap_or(formatted)
     }
 
+    fn request_extra_body(
+        native_gemini: bool,
+        profile: Option<&str>,
+        extra_body: Option<&Value>,
+    ) -> Option<Value> {
+        if native_gemini {
+            provider_profiles::clean_extra_body_for_native_gemini(extra_body)
+        } else {
+            provider_profiles::clean_extra_body_for_profile(profile, extra_body)
+        }
+    }
+
     fn chat_request_body(&self, request: ChatRequestParams<'_>) -> Value {
         let ChatRequestParams {
             messages,
@@ -506,20 +501,16 @@ impl GenericProvider {
         let profile = self.profile_for_extra_body(extra_body);
         let native_gemini = provider_profiles::is_native_gemini_base_url(&self.base_url);
         let strict_tool_sanitize = Self::should_sanitize_tool_calls(extra_body);
-        let request_extra_body = if native_gemini {
-            provider_profiles::clean_extra_body_for_native_gemini(extra_body)
-        } else {
-            provider_profiles::clean_extra_body_for_profile(profile, extra_body)
-        };
+        let request_extra_body = Self::request_extra_body(native_gemini, profile, extra_body);
         let mut api_messages = Self::sanitize_messages_for_api(
             messages,
             strict_tool_sanitize,
             effective_model,
             profile,
             extra_body,
+            request_extra_body.as_ref(),
         );
         provider_profiles::normalize_messages_for_profile(profile, &mut api_messages);
-
         let mut body = serde_json::json!({
             "model": effective_model,
             "messages": api_messages,
@@ -527,17 +518,7 @@ impl GenericProvider {
         if stream {
             body["stream"] = Value::Bool(true);
         }
-
-        if let Some(mt) =
-            max_tokens.or_else(|| profile.and_then(provider_profiles::default_max_tokens))
-        {
-            body["max_tokens"] = serde_json::json!(mt);
-        }
-        if !profile.is_some_and(provider_profiles::omit_temperature) {
-            if let Some(temp) = temperature {
-                body["temperature"] = serde_json::json!(temp);
-            }
-        }
+        Self::apply_sampling_fields(&mut body, profile, max_tokens, temperature);
         if !tools.is_empty() {
             body["tools"] =
                 format_tools_for_openai_api_with_model(tools, effective_model, &self.base_url);
@@ -554,6 +535,29 @@ impl GenericProvider {
             );
         }
         self.apply_opencode_go_reasoning_controls(&mut body, effective_model);
+        Self::restore_model_over_dynamic_alias(&mut body, effective_model);
+        body
+    }
+
+    fn apply_sampling_fields(
+        body: &mut Value,
+        profile: Option<&str>,
+        max_tokens: Option<u32>,
+        temperature: Option<f64>,
+    ) {
+        if let Some(mt) =
+            max_tokens.or_else(|| profile.and_then(provider_profiles::default_max_tokens))
+        {
+            body["max_tokens"] = serde_json::json!(mt);
+        }
+        if !profile.is_some_and(provider_profiles::omit_temperature) {
+            if let Some(temp) = temperature {
+                body["temperature"] = serde_json::json!(temp);
+            }
+        }
+    }
+
+    fn restore_model_over_dynamic_alias(body: &mut Value, effective_model: &str) {
         if body
             .get("model")
             .and_then(Value::as_str)
@@ -562,7 +566,6 @@ impl GenericProvider {
         {
             body["model"] = serde_json::json!(effective_model);
         }
-        body
     }
 
     fn build_request(
