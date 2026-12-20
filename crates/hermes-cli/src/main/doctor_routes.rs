@@ -1283,7 +1283,7 @@ async fn run_legacy_elite_check(
     if json {
         cmdline.push_str(" --json");
     }
-    let output = tokio::process::Command::new("bash")
+    let output = tokio::process::Command::new(hermes_tools::tools::code_execution::host_bash())
         .args(["-lc", &cmdline])
         .suppress_windows_console()
         .output()

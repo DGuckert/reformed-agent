@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 
 use hermes_config::pinned_dir::PinnedDir;
 use hermes_core::AgentError;
@@ -275,6 +275,7 @@ fn stage_slot_sweep_removes_abandoned_slots_and_preserves_unrelated() {
 #[cfg(unix)]
 #[test]
 fn config_lock_refuses_symlink_lock_and_gen_and_sweep_skips_links() {
+    use std::io::Write as _;
     use std::os::unix::fs::symlink;
 
     let dir = tempfile::tempdir().expect("tempdir");

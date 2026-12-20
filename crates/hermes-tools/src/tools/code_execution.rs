@@ -204,6 +204,22 @@ fn find_git_sibling_shell(dir: &Path, shell: &str, is_file: fn(&Path) -> bool) -
         })
 }
 
+/// The `bash` to start for a command line. Windows searches its system folder
+/// before `PATH`, where WSL's launcher answers to bare `bash`, so on Windows
+/// this is the Git or MSYS2 `bash.exe` that `PATH` reaches, else `bash`.
+pub fn host_bash() -> String {
+    let env = std::env::var_os("PATH")
+        .map(|path| BTreeMap::from([("PATH".to_string(), path.to_string_lossy().into_owned())]))
+        .unwrap_or_default();
+    resolve_windows_shell_or_default(
+        "bash",
+        "bash",
+        &env,
+        cfg!(windows).then_some(';'),
+        Path::is_file,
+    )
+}
+
 /// Resolves a Windows shell binary (`bash.exe` or `sh.exe`) from `PATH`,
 /// skipping relative, UNC, `System32` (WSL), and `WindowsApps` entries.
 pub(crate) fn resolve_windows_shell_or_default(

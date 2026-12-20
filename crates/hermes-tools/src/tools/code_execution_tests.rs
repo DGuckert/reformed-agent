@@ -523,3 +523,24 @@ fn msix_git_rewrite_removes_duplicate_path_spellings() {
     assert!(env.contains_key("ProgramFiles"));
     assert_eq!(env["KEEP_ME"], "1");
 }
+
+#[test]
+fn shell_lookup_searches_past_a_lossy_non_unicode_path_entry() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    touch(&tmp.path().join("bash.exe"));
+    let lossy = String::from_utf8_lossy(b"/not-unicode-\xff");
+    let env = BTreeMap::from([("PATH".into(), format!("{lossy};{}", tmp.path().display()))]);
+    let shell = resolve_windows_shell_or_default("bash", "bash", &env, Some(';'), Path::is_file);
+    assert_eq!(Path::new(&shell), tmp.path().join("bash.exe"));
+}
+
+#[test]
+fn host_bash_names_a_bash_binary() {
+    let shell = host_bash();
+    assert!(
+        Path::new(&shell)
+            .file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("bash")),
+        "{shell}"
+    );
+}

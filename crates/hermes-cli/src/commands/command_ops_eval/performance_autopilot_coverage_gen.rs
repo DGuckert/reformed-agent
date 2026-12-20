@@ -115,6 +115,64 @@ async fn probe_command_spawn_failure_reports_error() {
         .starts_with("spawn failed:"));
 }
 
+static SHELL_LOOKUP_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Blocks until the test releases the gate; on an async worker it would panic.
+fn gated_shell_lookup() -> String {
+    drop(SHELL_LOOKUP_GATE.blocking_lock());
+    "bash".to_string()
+}
+
+#[test]
+fn probe_deadline_cuts_off_a_blocked_shell_lookup_and_frees_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let gate = SHELL_LOOKUP_GATE.blocking_lock();
+    let result = runtime.block_on(run_autopilot_probe_with_shell(
+        "echo hi",
+        dir.path(),
+        100,
+        std::time::Duration::from_millis(20),
+        gated_shell_lookup,
+    ));
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(runtime);
+        dropped_tx.send(()).unwrap();
+    });
+    let shutdown = dropped_rx.recv_timeout(std::time::Duration::from_secs(5));
+    drop(gate);
+    assert!(
+        shutdown.is_ok(),
+        "dropping the runtime waited for the still-blocked shell lookup"
+    );
+    assert_eq!(result["command"], "echo hi");
+    assert_eq!(result["exit_code"], -1);
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["stdout_tail"], "");
+    assert_eq!(result["stderr_tail"], "timed out after 20ms");
+}
+
+#[tokio::test]
+async fn probe_reports_a_panicked_shell_lookup_as_a_spawn_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = run_autopilot_probe_with_shell(
+        "echo hi",
+        dir.path(),
+        100,
+        std::time::Duration::from_secs(5),
+        || panic!("no shell"),
+    )
+    .await;
+    assert_eq!(result["exit_code"], -1);
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["stdout_tail"], "");
+    assert_eq!(result["stderr_tail"], "spawn failed: shell lookup panicked");
+}
+
 #[test]
 fn native_section_from_report_ok_and_failure() {
     if run_isolated("native_section_from_report_ok_and_failure") {
