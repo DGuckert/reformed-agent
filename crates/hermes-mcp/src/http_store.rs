@@ -10,7 +10,9 @@ use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use hermes_config::{atomic_write_owner_only, read_regular_file_no_follow, ConfigError};
+use hermes_config::{
+    atomic_write_owner_only, loader::lock_for_update, read_regular_file_no_follow, ConfigError,
+};
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 
@@ -173,6 +175,7 @@ impl HttpMcpServerStore {
         server: NamedHttpMcpServer,
     ) -> Result<NamedHttpMcpServerSummary, McpError> {
         validate_server_entry(&server)?;
+        let _lock = lock_for_update(&self.path).map_err(map_config_err)?;
         let mut servers = self.load_map()?;
         if !servers.contains_key(&server.name) && servers.len() >= MAX_SERVERS {
             return Err(McpError::Config(format!(
@@ -189,6 +192,7 @@ impl HttpMcpServerStore {
     /// an entry was deleted.
     pub fn remove(&self, name: &str) -> Result<bool, McpError> {
         validate_server_name(name)?;
+        let _lock = lock_for_update(&self.path).map_err(map_config_err)?;
         let mut servers = self.load_map()?;
         if servers.remove(name).is_none() {
             return Ok(false);
@@ -208,33 +212,9 @@ impl HttpMcpServerStore {
                 "MCP HTTP server store path must be a regular file".into(),
             ));
         }
-        if meta.len() > MAX_STORE_BYTES {
-            return Err(McpError::Config(format!(
-                "MCP HTTP server store exceeds {MAX_STORE_BYTES} bytes"
-            )));
-        }
+        check_store_size(meta.len())?;
         let read = read_regular_file_no_follow(&self.path).map_err(map_config_err)?;
-        let parsed: StoredServersFile = serde_json::from_str(&read.content)?;
-        if parsed.version != STORE_SCHEMA_VERSION {
-            return Err(McpError::Config(format!(
-                "Unsupported MCP HTTP server store version: {}",
-                parsed.version
-            )));
-        }
-        if parsed.servers.len() > MAX_SERVERS {
-            return Err(McpError::Config(format!(
-                "MCP HTTP server store exceeds {MAX_SERVERS} entries"
-            )));
-        }
-        for (key, entry) in &parsed.servers {
-            if key != &entry.name {
-                return Err(McpError::Config(
-                    "MCP HTTP server store key does not match entry name".into(),
-                ));
-            }
-            validate_server_entry(entry)?;
-        }
-        Ok(parsed.servers)
+        parse_stored_servers(&read.content)
     }
 
     fn save_map(&self, servers: &BTreeMap<String, NamedHttpMcpServer>) -> Result<(), McpError> {
@@ -243,8 +223,42 @@ impl HttpMcpServerStore {
             servers: servers.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&payload)?;
+        check_store_size(bytes.len() as u64)?;
         atomic_write_owner_only(&self.path, &bytes).map_err(map_config_err)
     }
+}
+
+fn parse_stored_servers(content: &str) -> Result<BTreeMap<String, NamedHttpMcpServer>, McpError> {
+    let parsed: StoredServersFile = serde_json::from_str(content)?;
+    if parsed.version != STORE_SCHEMA_VERSION {
+        return Err(McpError::Config(format!(
+            "Unsupported MCP HTTP server store version: {}",
+            parsed.version
+        )));
+    }
+    if parsed.servers.len() > MAX_SERVERS {
+        return Err(McpError::Config(format!(
+            "MCP HTTP server store exceeds {MAX_SERVERS} entries"
+        )));
+    }
+    for (key, entry) in &parsed.servers {
+        if key != &entry.name {
+            return Err(McpError::Config(
+                "MCP HTTP server store key does not match entry name".into(),
+            ));
+        }
+        validate_server_entry(entry)?;
+    }
+    Ok(parsed.servers)
+}
+
+fn check_store_size(bytes: u64) -> Result<(), McpError> {
+    if bytes > MAX_STORE_BYTES {
+        return Err(McpError::Config(format!(
+            "MCP HTTP server store exceeds {MAX_STORE_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
 fn map_config_err(err: ConfigError) -> McpError {
